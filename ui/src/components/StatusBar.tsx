@@ -1,0 +1,18 @@
+import type { AppStatus } from "@/lib/status";
+
+type StatusBarProps = {
+  status: AppStatus;
+};
+
+export function StatusBar({ status }: StatusBarProps) {
+  return (
+    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-[var(--color-line)] bg-[var(--color-panel)] px-3 font-mono text-[11px] text-[var(--color-muted)]">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="text-[var(--color-ask)]">LIVE OFF</span>
+        <span className="hidden sm:inline">dry-run default</span>
+        <span className="truncate">{status.engine}</span>
+      </div>
+      <span className="hidden shrink-0 md:inline">no broker · no secrets in repo</span>
+    </footer>
+  );
+}
