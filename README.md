@@ -37,6 +37,9 @@ libraries](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
 sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf pkg-config
 ```
 
+Window icons live in `apps/desktop/icons/*.b64`. `apps/desktop/build.rs` writes
+the PNG/ICO/ICNS files beside those sidecars before Tauri bundles them.
+
 Then, from `ui/` after `npm install`:
 
 ```bash
