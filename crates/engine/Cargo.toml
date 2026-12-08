@@ -1,0 +1,11 @@
+[package]
+name = "desk-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Thin OMS, market-data bus, and reconciliation (bootstrap stub)"
+
+[dependencies]
+desk-core.workspace = true
