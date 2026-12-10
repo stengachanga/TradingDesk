@@ -1,20 +1,33 @@
+import { formatPrice, quoteKey, type LiveQuote } from "@/lib/quotes";
 import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
 
 type WatchlistProps = {
   rows: WatchlistRow[];
+  quotes: Map<string, LiveQuote>;
+  feed: "loading" | "live" | "offline";
+  feedError: string | null;
   selected: WatchlistRow;
   onSelect: (row: WatchlistRow) => void;
 };
 
-export function Watchlist({ rows, selected, onSelect }: WatchlistProps) {
+export function Watchlist({
+  rows,
+  quotes,
+  feed,
+  feedError,
+  selected,
+  onSelect,
+}: WatchlistProps) {
   return (
     <aside className="flex min-h-0 flex-col border-b border-[var(--color-line)] bg-[var(--color-panel)] md:border-b-0 md:border-r">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--color-line)] px-3">
         <h1 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-muted)]">
           Watchlist
         </h1>
-        <span className="text-[10px] text-[var(--color-muted)]">sample</span>
+        <span className="text-[10px] text-[var(--color-muted)]">
+          {feed === "live" ? "live" : feed === "loading" ? "loading" : "offline"}
+        </span>
       </div>
       <div className="grid grid-cols-[1fr_auto_4.5rem_4.5rem] gap-x-2 px-3 py-1.5 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
         <span>Ticker</span>
@@ -24,6 +37,7 @@ export function Watchlist({ rows, selected, onSelect }: WatchlistProps) {
       </div>
       <ul className="min-h-0 flex-1 overflow-auto pb-2 md:max-h-none max-h-[40vh]">
         {rows.map((row) => {
+          const quote = quotes.get(quoteKey(row.ticker, row.venue));
           const active =
             row.ticker === selected.ticker && row.venue === selected.venue;
           return (
@@ -41,25 +55,36 @@ export function Watchlist({ rows, selected, onSelect }: WatchlistProps) {
                 <span className="flex min-w-0 flex-col">
                   <span className="font-semibold tracking-wide">{row.ticker}</span>
                   <span className="truncate font-sans text-[10px] text-[var(--color-muted)]">
-                    {row.name}
+                    {quote?.name || row.name}
                   </span>
                 </span>
                 <span className="text-[11px] text-[var(--color-muted)]">
                   {row.venue}
                 </span>
-                <span className="text-right text-[var(--color-muted)]">—</span>
-                <span className="text-right text-[var(--color-muted)]">—</span>
+                <span className="text-right text-[var(--color-bid)]">
+                  {formatPrice(quote?.bid)}
+                </span>
+                <span className="text-right text-[var(--color-ask)]">
+                  {formatPrice(quote?.ask)}
+                </span>
               </button>
             </li>
           );
         })}
       </ul>
       <p className="border-t border-[var(--color-line)] px-3 py-2 text-[10px] leading-snug text-[var(--color-muted)]">
-        Quotes stay empty until the T-Invest sandbox adapter lands. Identity is{" "}
-        <span className="font-mono text-[var(--color-text)]">
-          {instrumentLabel(selected)}
-        </span>
-        , never a FIGI in this pane.
+        {feedError ? (
+          feedError
+        ) : (
+          <>
+            Цены приходят одним потоком песочницы. Прочерк значит, что цены ещё
+            не было. Идентичность{" "}
+            <span className="font-mono text-[var(--color-text)]">
+              {instrumentLabel(selected)}
+            </span>
+            , не FIGI и не лестница стакана.
+          </>
+        )}
       </p>
     </aside>
   );

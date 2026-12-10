@@ -3,6 +3,7 @@ import { ChartPane } from "@/components/ChartPane";
 import { StatusBar } from "@/components/StatusBar";
 import { TopBar } from "@/components/TopBar";
 import { Watchlist } from "@/components/Watchlist";
+import { indexQuotes, type LiveQuote, type QuoteBoard } from "@/lib/quotes";
 import { readAppStatus, type AppStatus } from "@/lib/status";
 import {
   DEFAULT_WATCHLIST_ROW,
@@ -19,6 +20,9 @@ const FALLBACK_STATUS: AppStatus = {
 export default function App() {
   const [status, setStatus] = useState<AppStatus>(FALLBACK_STATUS);
   const [selected, setSelected] = useState<WatchlistRow>(DEFAULT_WATCHLIST_ROW);
+  const [quotes, setQuotes] = useState<Map<string, LiveQuote>>(new Map());
+  const [feed, setFeed] = useState<"loading" | "live" | "offline">("loading");
+  const [feedError, setFeedError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,18 +34,41 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const source = new EventSource("/api/stream");
+    const apply = (raw: string) => {
+      const board = JSON.parse(raw) as QuoteBoard;
+      setQuotes(indexQuotes(board.items));
+      setFeed(board.items.length > 0 ? "live" : "loading");
+      setFeedError(board.error);
+    };
+    source.onmessage = (event) => apply(event.data);
+    source.onerror = () => {
+      setFeed("offline");
+      setFeedError(
+        "Поток котировок недоступен. Запустите quote_feed и оставьте токен в локальном .env.",
+      );
+    };
+    return () => source.close();
+  }, []);
+
+  const selectedQuote = quotes.get(`${selected.ticker}:${selected.venue}`);
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg)]">
       <TopBar status={status} />
       <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[300px_minmax(0,1fr)]">
         <Watchlist
           rows={SAMPLE_WATCHLIST}
+          quotes={quotes}
+          feed={feed}
+          feedError={feedError}
           selected={selected}
           onSelect={setSelected}
         />
-        <ChartPane instrument={selected} />
+        <ChartPane instrument={selected} quote={selectedQuote} />
       </div>
-      <StatusBar status={status} />
+      <StatusBar status={status} feed={feed} />
     </div>
   );
 }

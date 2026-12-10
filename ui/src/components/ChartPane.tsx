@@ -1,11 +1,13 @@
+import { formatPrice, type LiveQuote } from "@/lib/quotes";
 import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
 
 type ChartPaneProps = {
   instrument: WatchlistRow;
+  quote?: LiveQuote;
 };
 
-export function ChartPane({ instrument }: ChartPaneProps) {
+export function ChartPane({ instrument, quote }: ChartPaneProps) {
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--color-bg)]">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--color-line)] px-3">
@@ -14,7 +16,10 @@ export function ChartPane({ instrument }: ChartPaneProps) {
             {instrumentLabel(instrument)}
           </h2>
           <span className="hidden text-[11px] text-[var(--color-muted)] sm:inline">
-            {instrument.name}
+            {quote?.name || instrument.name}
+          </span>
+          <span className="font-mono text-[11px] text-[var(--color-text)]">
+            {formatPrice(quote?.last)}
           </span>
         </div>
         <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
@@ -52,8 +57,10 @@ export function ChartPane({ instrument }: ChartPaneProps) {
         </div>
       </div>
       <div className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--color-line)] px-3 font-mono text-[11px] text-[var(--color-muted)]">
-        <span>BBO · bid — / ask —</span>
-        <span>Not a DOM. Level 2 is a later slice.</span>
+        <span>
+          BBO · bid {formatPrice(quote?.bid)} / ask {formatPrice(quote?.ask)}
+        </span>
+        <span>Не стакан. Лестница уровней будет отдельным срезом.</span>
       </div>
     </section>
   );
