@@ -9,3 +9,6 @@ description = "Domain types: instrument identity is ticker + venue, never a brok
 
 [dependencies]
 serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

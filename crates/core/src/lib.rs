@@ -3,9 +3,18 @@
 //! Instrument identity is `ticker` + `venue` (ISIN/FIGI are attributes).
 //! Broker numeric ids stay inside adapters and never leak to UI or MCP.
 //!
-//! This crate is a compile stub in bootstrap. Full types land in domain-core.
+//! Money, quotes, candles, accounts, and orders live next to that key.
 
 use serde::{Deserialize, Serialize};
+
+mod model;
+
+pub use model::{
+    decimal_from_units_nano, preview_submits_order, price_matches_step, venue_from_class_code,
+    Account, AccountAccess, AccountKind, AccountStatus, BrokerEnv, Candle, CandleInterval,
+    DecimalError, DecimalString, Order, OrderStatus, OrderType, QtyUnit, Quote, Side,
+    TradingStatus,
+};
 
 /// Live routing stays off until a later, explicit opt-in.
 pub const LIVE_TRADING_DEFAULT: bool = false;
