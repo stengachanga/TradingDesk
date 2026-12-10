@@ -30,4 +30,5 @@ apps/desktop/gen/
 .env.*
 !.env.example
 *.pem
+!crates/adapter-tinvest/russian_trusted_root_ca.pem
 *.key

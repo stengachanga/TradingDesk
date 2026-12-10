@@ -7,8 +7,8 @@ Public clone: [github.com/stengachanga/TradingDesk](https://github.com/stengacha
 This is **our** UI and product shell (watchlist, chart pane, later ticket, MCP).
 It is **not** a QUIK, TWS, or MetaTrader clone, and it does not fork StockSharp.
 
-Live trading is **off**. Orders will default to dry-run. A sandbox token is
-required later for T-Invest — **do not** put tokens in this repository.
+Live trading is **off**. Orders default to dry-run. A production T-Invest
+token is not used in this MVP. A sandbox token stays on your machine.
 
 Полная спецификация полей и возможностей (домен, MCP, UI, режимы live/dry-run):
 [docs/spec-ru.md](docs/spec-ru.md).
@@ -52,7 +52,27 @@ npx tauri dev --config ../apps/desktop/tauri.conf.json
 
 Or install `tauri-cli` and run `cargo tauri dev --manifest-path apps/desktop/Cargo.toml` from the repo root.
 
-`cargo test --workspace` runs the Rust stubs without opening a window.
+`cargo test --workspace` runs the Rust crates without opening a window.
+
+## Sandbox token
+
+The adapter can open a TLS channel to the sandbox without a token. Search,
+candles, and orders need a sandbox token that only you can issue.
+
+1. On a computer, open [Управление токенами Invest API](https://www.tbank.ru/invest/settings/api/) and sign in. The phone site often sends you to the app, where this page is missing. The page is on `tbank.ru`. If the certificate warning appears, install the Russian Trusted Root CA (Минцифры) or use a browser that already trusts it.
+2. You need a brokerage account with identification completed.
+3. Turn off «Подтверждение сделок кодом». Trades above the broker's confirmation threshold stay unavailable through the API.
+4. Issue the **sandbox** token. Leave the full-access production token for later. A sandbox token is rejected on the production host.
+5. Copy the token immediately. The site shows it once. You can issue another one later. It stays valid for about three months after the last use.
+6. Put it in a local `.env` (gitignored), copied from `.env.example`:
+
+```bash
+TINVEST_SANDBOX_TOKEN=paste-here
+```
+
+Do not commit that file, and do not paste the token into chat. Revoke a leaked token at [id.tbank.ru](https://id.tbank.ru/account).
+
+The sandbox account is virtual. The adapter creates it with `OpenSandboxAccount` and can add rubles only. Unfilled sandbox orders disappear at the end of the session. Fills there follow the last trade, not the production order book.
 
 ## What this repo is (bootstrap)
 
