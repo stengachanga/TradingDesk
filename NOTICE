@@ -13,3 +13,13 @@ it is added.
 
 This product includes software developed by the Tauri Programme within
 The Commons Conservancy (https://tauri.app/).
+
+This product includes T-Invest API contract files (Apache-2.0) published
+by T-Bank. The snapshot in crates/adapter-tinvest/proto is taken from
+commit 4a4490fd2991043b41a9a07520e8d6428a1de91a of
+https://github.com/artemevsevev/t-invest-sdk (MIT), which vendors those
+contracts. The generated client sets its own x-app-name.
+
+The file russian_trusted_root_ca.pem is the public Russian Trusted Root CA
+(The Ministry of Digital Development and Communications). The adapter uses
+it only to verify the T-Invest hosts.

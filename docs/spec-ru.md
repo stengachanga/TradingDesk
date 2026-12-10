@@ -1,7 +1,7 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 0.2.0  
-**Дата:** 8 декабря 2026 (Europe/Moscow)  
+**Версия документа:** 0.3.0  
+**Дата:** 10 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
 **Лицензия:** Apache-2.0 (`LICENSE`, `NOTICE`)  
@@ -170,7 +170,16 @@ NautilusTrader (LGPL-3.0) и LEAN (Apache-2.0, C#) **не входят в MVP**.
 2. `placeOrder({ dryRun: false })` при `liveTrading = false` → ошибка `LiveDisabled`.
 3. MCP не вызывает live place/cancel, пока оба тумблера не включены.
 4. Робот (фаза 4) требует **двух** тумблеров: «робот разрешён» и «live». Одного мало.
-5. Токен брокера — секрет машины пользователя. В git, CI и README — никогда.
+5. Токен брокера — секрет машины пользователя. В git, CI и чат его не кладут. Имя переменной — `TINVEST_SANDBOX_TOKEN` в `.env.example`, значение пустое.
+6. Sandbox-токен ходит только на `https://sandbox-invest-public-api.tbank.ru:443`. Тот же токен на боевой адрес `https://invest-public-api.tbank.ru:443` даёт отказ до создания поручения. Имена `*.tinkoff.ru` указывают на те же адреса; в коде константа — `tbank.ru`.
+7. Боевой токен в MVP не подключается: `grpc_endpoint` для него возвращает отказ.
+8. Проверка заявки (`preview`) считает лот, шаг цены и сумму локально и не вызывает `PostSandboxOrder` / `PostOrder`. Метод чтения предварительной стоимости вызывать можно: он не пишет книгу.
+9. Если виртуального счёта песочницы нет, адаптер создаёт его (`OpenSandboxAccount`) и пополняет только рублями (`SandboxPayIn`). Пополнение в другой валюте отклоняется до отправки.
+10. Неисполненная заявка песочницы после конца сессии, когда брокер её больше не возвращает, показывается как `cancelled` или `expired`.
+11. `classCode` `TQBR` отображается как venue `MOEX`. Любой другой код остаётся собственным venue и не подписывается как `MOEX`.
+12. Цена из `units` и `nano` собирается в `DecimalString`. Цена не кратная `priceStep` получает `PriceStep` до отправки.
+13. Котировка выбранной бумаги идёт потоком. Цикл отдельных запросов котировки экран не кормит. Исчерпание квоты — ошибка с `retryable`, повтор сразу не запускается.
+14. Сертификат `*.tbank.ru` выпущен от Russian Trusted Root CA (Минцифры). Адаптер доверяет этому корню только своему каналу к T-Invest, не всей операционной системе.
 
 | Поле | Тип | Обяз. | Статус | Описание |
 | --- | --- | --- | --- | --- |
@@ -264,7 +273,7 @@ MCP tool с ошибкой обязан выставить MCP `isError` (не 2
 | `isin` | string \| null | да (ключ есть, значение может быть null) | MVP | ISO 6166. Для фьючерсов часто `null`. Поиск по ISIN не должен падать: нет совпадений → `items: []`. |
 | `figi` | string \| null | да | MVP | FIGI как атрибут. UI не показывает его как основной id. |
 | `brokerInstrumentId` | string \| null | нет | MVP | Внутренний id брокера / UID. Только логи адаптера, в MCP можно вернуть в info, но **не принимать как единственный ключ** операций. |
-| `classCode` | string \| null | нет | MVP | Режим/класс: `TQBR`, `SPBFUT`, … Адаптер мапит в `venue`. |
+| `classCode` | string \| null | нет | MVP | Режим торгов. `TQBR` → venue `MOEX`. Код вне таблицы сам становится venue и не превращается в `MOEX`. |
 | `kind` | enum | да | MVP | `share` \| `bond` \| `etf` \| `future` \| `option` \| `currency` \| `metal` \| `index` \| `other`. |
 | `currency` | string | да | MVP | ISO 4217 номинала цены: `RUB`, `USD`, `EUR`. |
 | `lot` | integer | да | MVP | Размер лота в штуках актива. Заявка в **лотах**, не в штуках. |
@@ -330,7 +339,9 @@ MCP tool с ошибкой обязан выставить MCP `isError` (не 2
 | `asOf` | datetime | да | MVP | Момент снимка. |
 | `qtyUnit` | enum `lot` \| `unit` | да | MVP | В каких единицах qty. Для MOEX-акций MVP: `lot`. |
 
-Вход `getQuote`: `ticker` обязательно, `venue` рекомендуется. Без venue при нескольких листингах — `InvalidArgument` с подсказкой выбрать площадку, **не** молча первый попавшийся.
+Вход `getQuote`: `ticker` обязательно, `venue` рекомендуется. Без venue при нескольких листингах — `InvalidArgument` с подсказкой выбрать площадку. Молча брать первый листинг нельзя.
+
+Пока строка выбрана и поток жив, bid и ask этой строки приходят сообщениями потока. Отдельный unary-запрос на каждый тик для выбранной бумаги не используется. В ответе котировки есть last, bid и ask и нет массивов уровней стакана.
 
 Bootstrap UI рисует `bid — / ask —` и не подписывает это DOM.
 
@@ -516,7 +527,7 @@ MVP принимает **лимит**. Рынок/стопы — позже, п�
 
 ## 15. Preview / Dry-run
 
-Отдельный шаг **до** книги. UI: кнопка «Проверить» по умолчанию, «Выставить» активна только после успешного preview **и** включённого live (для sandbox-live — после opt-in).
+Отдельный шаг до книги. Кнопка «Проверить» считает лот, шаг цены и сумму локально и не создаёт поручение: `PostSandboxOrder` и `PostOrder` из preview не вызываются. Чтение предварительной стоимости и доступных лотов допустимо. «Выставить» активно только после успешного preview и включённого live.
 
 Вход `previewOrder` / `placeOrder` — одно тело:
 
@@ -742,7 +753,7 @@ Desktop: сайдбар 300px + график. Mobile/web preview: вочлист
 
 | Адаптер | ОС | Статус | Заметки |
 | --- | --- | --- | --- |
-| T-Invest sandbox | все | MVP | gRPC, публичный API Apache-2.0. Первый брокер. |
+| T-Invest sandbox | все | MVP | gRPC на `sandbox-invest-public-api.tbank.ru:443`. Proto зафиксированы в `crates/adapter-tinvest/proto` (снимок контрактов, commit `4a4490fd2991043b41a9a07520e8d6428a1de91a`). Заголовок `x-app-name`: `deskterminal.TradingDesk`. |
 | T-Invest prod | все | после MVP | Отдельный `brokerEnv`, live всё ещё opt-in. |
 | TRANSAQ | только Windows | фаза 5 | `TXmlConnector.dll` с машины пользователя, не в нашем source distro. На macOS/Linux: `AdapterUnavailable`. |
 | QUIK | Windows (клиент) | фаза 5 | Trans2QUIK / Lua `sendTransaction` / DDE к **уже установленному** QUIK. Не замена workstation. |
