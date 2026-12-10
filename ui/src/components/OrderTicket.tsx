@@ -16,13 +16,15 @@ type PreviewResponse = {
 type OrderTicketProps = {
   ticker: string;
   quote?: LiveQuote;
+  liveTrading: boolean;
 };
 
-export function OrderTicket({ ticker, quote }: OrderTicketProps) {
+export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
   const [qtyLots, setQtyLots] = useState("1");
   const [price, setPrice] = useState("");
   const [result, setResult] = useState<PreviewResponse | null>(null);
   const [pending, setPending] = useState(false);
+  const [placed, setPlaced] = useState<string | null>(null);
 
   const suggested = quote?.ask || quote?.last || "";
 
@@ -39,6 +41,35 @@ export function OrderTicket({ ticker, quote }: OrderTicketProps) {
         }),
       });
       setResult((await response.json()) as PreviewResponse);
+    } catch {
+      setResult({ code: "Unavailable", dryRun: true });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function place() {
+    setPending(true);
+    try {
+      const response = await fetch("/api/place", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ticker,
+          qtyLots: Number(qtyLots),
+          price: price || suggested,
+        }),
+      });
+      const body = (await response.json()) as PreviewResponse & {
+        orderId?: string;
+        status?: string;
+        dryRun?: boolean;
+      };
+      if (body.orderId) {
+        setPlaced(`Песочница приняла заявку ${body.orderId}, статус ${body.status ?? ""}.`);
+      } else {
+        setResult(body);
+      }
     } catch {
       setResult({ code: "Unavailable", dryRun: true });
     } finally {
@@ -82,13 +113,21 @@ export function OrderTicket({ ticker, quote }: OrderTicketProps) {
         </button>
         <button
           type="button"
-          disabled
-          title="Live выключен. Заявка в книгу не уходит."
-          className="h-8 cursor-not-allowed rounded-sm border border-[var(--color-line)] px-3 text-[var(--color-muted)]"
+          disabled={!liveTrading || pending || result?.ok !== true}
+          title={
+            liveTrading
+              ? "Лимит уйдёт в песочницу, не на боевой счёт."
+              : "Live выключен. Заявка в книгу не уходит."
+          }
+          onClick={() => void place()}
+          className="h-8 rounded-sm border border-[var(--color-line)] px-3 text-[var(--color-text)] disabled:cursor-not-allowed disabled:text-[var(--color-muted)]"
         >
           Выставить
         </button>
       </div>
+      {placed && (
+        <p className="font-mono text-[11px] leading-snug text-[var(--color-text)]">{placed}</p>
+      )}
       {result && (
         <p className="font-mono text-[11px] leading-snug text-[var(--color-muted)]">
           {result.code

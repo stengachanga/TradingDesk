@@ -23,12 +23,28 @@ export default function App() {
   const [quotes, setQuotes] = useState<Map<string, LiveQuote>>(new Map());
   const [feed, setFeed] = useState<"loading" | "live" | "offline">("loading");
   const [feedError, setFeedError] = useState<string | null>(null);
+  const [liveTrading, setLiveTrading] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     readAppStatus().then((next) => {
       if (!cancelled) setStatus(next);
     });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/status")
+      .then((response) => response.json())
+      .then((body: { liveTrading?: boolean }) => {
+        if (!cancelled) setLiveTrading(Boolean(body.liveTrading));
+      })
+      .catch(() => {
+        if (!cancelled) setLiveTrading(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -56,7 +72,7 @@ export default function App() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg)]">
-      <TopBar status={status} />
+      <TopBar status={{ ...status, liveTrading }} />
       <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[300px_minmax(0,1fr)]">
         <Watchlist
           rows={SAMPLE_WATCHLIST}
@@ -66,7 +82,11 @@ export default function App() {
           selected={selected}
           onSelect={setSelected}
         />
-        <ChartPane instrument={selected} quote={selectedQuote} />
+        <ChartPane
+          instrument={selected}
+          quote={selectedQuote}
+          liveTrading={liveTrading}
+        />
       </div>
       <StatusBar status={status} feed={feed} />
     </div>
