@@ -82,6 +82,14 @@ cargo run -p desk-adapter-tinvest --example sandbox_smoke
 
 The example reads `.env`, opens a sandbox account if you have none, finds `SBER` on `TQBR`, and prints the last trade plus a count of daily candles.
 
+Live bid and ask for the sample board use one sandbox stream. In another terminal:
+
+```bash
+cargo run -p desk-adapter-tinvest --example quote_feed
+```
+
+That listens on `127.0.0.1:3921`. `npm run dev` in `ui/` proxies `/api` to it, so the watchlist shows bid, ask, and last. Depth is 1 and is not drawn as a ladder.
+
 ## What this repo is (bootstrap)
 
 | Path | Role |

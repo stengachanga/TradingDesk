@@ -24,6 +24,9 @@ export default defineConfig({
     watch: {
       ignored: ["**/apps/desktop/**", "**/src-tauri/**"],
     },
+    proxy: {
+      "/api": "http://127.0.0.1:3921",
+    },
   },
   preview: {
     port,
