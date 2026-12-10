@@ -20,7 +20,7 @@ export function TopBar({ status }: TopBarProps) {
       </div>
       <div className="flex items-center gap-2">
         <Badge variant="accent">Sandbox</Badge>
-        <Badge variant="live">Live off</Badge>
+        <Badge variant="live">{status.liveTrading ? "Sandbox live" : "Live off"}</Badge>
         <Badge>Disconnected</Badge>
       </div>
     </header>

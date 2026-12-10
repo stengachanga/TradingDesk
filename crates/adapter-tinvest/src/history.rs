@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use desk_core::{decimal_from_units_nano, venue_from_class_code, DecimalString};
+use desk_core::{decimal_from_units_nano, venue_from_class_code};
 use prost_types::Timestamp;
 use serde::Serialize;
 use tonic::Request;

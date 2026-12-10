@@ -10,13 +10,15 @@ use serde::{Deserialize, Serialize};
 mod model;
 mod preview;
 
-pub use preview::{preview_limit_order, PreviewIssue, PreviewOutcome};
+pub use preview::{
+    allow_sandbox_place, preview_limit_order, PlaceBlock, PreviewIssue, PreviewOutcome,
+};
 
 pub use model::{
-    decimal_from_units_nano, preview_submits_order, price_matches_step, venue_from_class_code,
-    Account, AccountAccess, AccountKind, AccountStatus, BrokerEnv, Candle, CandleInterval,
-    DecimalError, DecimalString, Order, OrderStatus, OrderType, QtyUnit, Quote, Side,
-    TradingStatus,
+    decimal_from_units_nano, decimal_to_units_nano, preview_submits_order, price_matches_step,
+    venue_from_class_code, Account, AccountAccess, AccountKind, AccountStatus, BrokerEnv, Candle,
+    CandleInterval, DecimalError, DecimalString, Order, OrderStatus, OrderType, QtyUnit, Quote,
+    Side, TradingStatus,
 };
 
 /// Live routing stays off until a later, explicit opt-in.

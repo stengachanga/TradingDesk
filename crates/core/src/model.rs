@@ -24,6 +24,30 @@ impl DecimalString {
     }
 }
 
+/// Split a decimal string into a T-Invest quotation (`units` + `nano`).
+pub fn decimal_to_units_nano(text: &str) -> Result<(i64, i32), DecimalError> {
+    let parsed = DecimalString::parse(text)?;
+    let negative = parsed.as_str().starts_with('-');
+    let body = parsed.as_str().strip_prefix('-').unwrap_or(parsed.as_str());
+    let (whole, frac) = body.split_once('.').unwrap_or((body, ""));
+    if frac.len() > 9 {
+        return Err(DecimalError::NotADecimal);
+    }
+    let units: i64 = whole.parse().map_err(|_| DecimalError::NotADecimal)?;
+    let nano_abs: i32 = if frac.is_empty() {
+        0
+    } else {
+        format!("{frac:0<9}")
+            .parse()
+            .map_err(|_| DecimalError::NotADecimal)?
+    };
+    if negative {
+        Ok((-units, -nano_abs))
+    } else {
+        Ok((units, nano_abs))
+    }
+}
+
 /// Build a decimal from a T-Invest quotation.
 ///
 /// `nano` is the fractional part times 1e9 and must share the sign of `units`
@@ -315,6 +339,15 @@ mod tests {
     }
 
     #[test]
+    fn decimal_round_trips_through_quotation() {
+        let (units, nano) = decimal_to_units_nano("279.90").unwrap();
+        assert_eq!((units, nano), (279, 900_000_000));
+        assert_eq!(
+            decimal_from_units_nano(units, nano).unwrap().as_str(),
+            "279.9"
+        );
+    }
+
     fn price_step_rejects_a_non_multiple() {
         let price = DecimalString("273.971".into());
         let step = DecimalString("0.01".into());
