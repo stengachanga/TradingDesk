@@ -1,0 +1,143 @@
+//! Sandbox client for T-Invest.
+//!
+//! The channel trusts the Russian Trusted Root CA only for this endpoint.
+//! A sandbox token is never paired with the production host. A production
+//! token is refused for the whole MVP.
+
+use tonic::metadata::MetadataValue;
+use tonic::service::Interceptor;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig};
+use tonic::{Request, Status};
+
+pub const APP_NAME: &str = "deskterminal.TradingDesk";
+pub const SANDBOX_ENDPOINT: &str = "https://sandbox-invest-public-api.tbank.ru:443";
+pub const PRODUCTION_ENDPOINT: &str = "https://invest-public-api.tbank.ru:443";
+
+const RUSSIAN_TRUSTED_ROOT_CA: &[u8] = include_bytes!("../russian_trusted_root_ca.pem");
+
+pub mod api {
+    tonic::include_proto!("tinkoff.public.invest.api.contract.v1");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    Sandbox,
+    Production,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndpointError {
+    /// Sandbox token on the production host.
+    SandboxTokenOnProduction,
+    /// MVP does not open a channel with a production token.
+    ProductionTokenDisabled,
+}
+
+/// Choose the gRPC URL before any socket is opened.
+pub fn grpc_endpoint(token: TokenKind) -> Result<&'static str, EndpointError> {
+    authorize_endpoint(token, SANDBOX_ENDPOINT)?;
+    Ok(SANDBOX_ENDPOINT)
+}
+
+/// Refuse a sandbox token on the production host, and any production token.
+pub fn authorize_endpoint(token: TokenKind, endpoint: &str) -> Result<(), EndpointError> {
+    match token {
+        TokenKind::Production => Err(EndpointError::ProductionTokenDisabled),
+        TokenKind::Sandbox if endpoint == PRODUCTION_ENDPOINT => {
+            Err(EndpointError::SandboxTokenOnProduction)
+        }
+        TokenKind::Sandbox => Ok(()),
+    }
+}
+
+pub fn sandbox_tls() -> ClientTlsConfig {
+    let ca = Certificate::from_pem(RUSSIAN_TRUSTED_ROOT_CA);
+    ClientTlsConfig::new()
+        .ca_certificate(ca)
+        .domain_name("sandbox-invest-public-api.tbank.ru")
+}
+
+/// Headers on every RPC. An empty token still sends `x-app-name`.
+#[derive(Clone)]
+pub struct InvestHeaders {
+    token: String,
+}
+
+impl InvestHeaders {
+    pub fn sandbox(token: impl Into<String>) -> Self {
+        Self {
+            token: token.into(),
+        }
+    }
+}
+
+impl Interceptor for InvestHeaders {
+    fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
+        if !self.token.is_empty() {
+            let value = format!("Bearer {}", self.token)
+                .parse()
+                .map_err(|_| Status::internal("authorization header rejected"))?;
+            request.metadata_mut().insert("authorization", value);
+        }
+        let app: MetadataValue<_> = APP_NAME
+            .parse()
+            .map_err(|_| Status::internal("x-app-name rejected"))?;
+        request.metadata_mut().insert("x-app-name", app);
+        Ok(request)
+    }
+}
+
+pub async fn sandbox_channel() -> Result<Channel, tonic::transport::Error> {
+    Channel::from_static(SANDBOX_ENDPOINT)
+        .tls_config(sandbox_tls())?
+        .connect()
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonic::Code;
+
+    #[test]
+    fn sandbox_token_uses_the_sandbox_host() {
+        assert_eq!(grpc_endpoint(TokenKind::Sandbox).unwrap(), SANDBOX_ENDPOINT);
+    }
+
+    #[test]
+    fn production_token_does_not_open_a_channel() {
+        assert_eq!(
+            grpc_endpoint(TokenKind::Production),
+            Err(EndpointError::ProductionTokenDisabled)
+        );
+    }
+
+    #[test]
+    fn sandbox_token_is_refused_on_the_production_host() {
+        assert_eq!(
+            authorize_endpoint(TokenKind::Sandbox, PRODUCTION_ENDPOINT),
+            Err(EndpointError::SandboxTokenOnProduction)
+        );
+    }
+
+    #[tokio::test]
+    async fn sandbox_host_answers_grpc_without_a_token() {
+        let channel = sandbox_channel().await.expect("tls handshake");
+        let mut client = api::sandbox_service_client::SandboxServiceClient::with_interceptor(
+            channel,
+            InvestHeaders::sandbox(""),
+        );
+        let err = client
+            .get_sandbox_accounts(Request::new(api::GetAccountsRequest::default()))
+            .await
+            .expect_err("missing token");
+        assert!(
+            matches!(
+                err.code(),
+                Code::Unauthenticated | Code::InvalidArgument | Code::PermissionDenied
+            ),
+            "unexpected status {}",
+            err
+        );
+    }
+}

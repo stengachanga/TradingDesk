@@ -1,0 +1,18 @@
+[package]
+name = "desk-adapter-tinvest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "T-Invest sandbox gRPC client. Production tokens are refused."
+
+[dependencies]
+prost = "0.13"
+prost-types = "0.13"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tonic = { version = "0.12", features = ["transport", "tls", "tls-native-roots"] }
+
+[build-dependencies]
+protoc-bin-vendored = "3"
+tonic-build = "0.12"
