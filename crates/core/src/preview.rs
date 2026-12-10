@@ -15,7 +15,7 @@ pub struct PreviewIssue {
 #[serde(rename_all = "camelCase")]
 pub struct PreviewOutcome {
     pub ok: bool,
-    /// Always true. Placement is a different operation and is not available here.
+    /// True for a check. A sandbox place sets this to false only after the live gate allows it.
     pub dry_run: bool,
     pub notional: Option<DecimalString>,
     pub issues: Vec<PreviewIssue>,
@@ -71,6 +71,23 @@ pub fn preview_limit_order(
         notional,
         issues,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceBlock {
+    LiveDisabled,
+    ProductionDisabled,
+}
+
+/// Sandbox placement needs an explicit live opt-in. Production is refused.
+pub fn allow_sandbox_place(live_opt_in: bool, production: bool) -> Result<(), PlaceBlock> {
+    if production {
+        return Err(PlaceBlock::ProductionDisabled);
+    }
+    if !live_opt_in {
+        return Err(PlaceBlock::LiveDisabled);
+    }
+    Ok(())
 }
 
 fn invalid_price() -> PreviewIssue {
@@ -164,6 +181,18 @@ mod tests {
     }
 
     #[test]
+    fn live_gate_blocks_production_and_default_off() {
+        assert_eq!(
+            allow_sandbox_place(false, false),
+            Err(PlaceBlock::LiveDisabled)
+        );
+        assert_eq!(
+            allow_sandbox_place(true, true),
+            Err(PlaceBlock::ProductionDisabled)
+        );
+        assert_eq!(allow_sandbox_place(true, false), Ok(()));
+    }
+
     fn bad_price_text_is_invalid() {
         let outcome = preview_limit_order(1, "10,5", "0.01", 1);
         assert!(outcome
