@@ -49,7 +49,23 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
   }
 
   async function place() {
+    if (!liveTrading) {
+      setPlaced(null);
+      setResult({
+        code: "LiveDisabled",
+        dryRun: true,
+        issues: [
+          {
+            code: "LiveDisabled",
+            message:
+              "Live песочницы в этом окне выключен. Нужен quote_feed с TINVEST_SANDBOX_LIVE=1.",
+          },
+        ],
+      });
+      return;
+    }
     setPending(true);
+    setPlaced(null);
     try {
       const response = await fetch("/api/place", {
         method: "POST",
@@ -66,8 +82,12 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
         dryRun?: boolean;
       };
       if (body.orderId) {
-        setPlaced(`Песочница приняла заявку ${body.orderId}, статус ${body.status ?? ""}.`);
+        setResult(null);
+        setPlaced(
+          `Песочница приняла заявку ${body.orderId}, статус ${body.status ?? "new"}. Исполнение только внутри песочницы.`,
+        );
       } else {
+        setPlaced(null);
         setResult(body);
       }
     } catch {
@@ -113,16 +133,12 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
         </button>
         <button
           type="button"
-          disabled={!liveTrading || pending || result?.ok !== true}
-          title={
-            liveTrading
-              ? "Лимит уйдёт в песочницу, не на боевой счёт."
-              : "Live выключен. Заявка в книгу не уходит."
-          }
+          disabled={pending}
+          title="Лимит уйдёт в песочницу, не на боевой счёт."
           onClick={() => void place()}
-          className="h-8 rounded-sm border border-[var(--color-line)] px-3 text-[var(--color-text)] disabled:cursor-not-allowed disabled:text-[var(--color-muted)]"
+          className="h-8 rounded-sm border border-[var(--color-line)] px-3 text-[var(--color-text)] disabled:opacity-50"
         >
-          Выставить
+          {pending ? "Отправляю…" : "Выставить"}
         </button>
       </div>
       {placed && (
@@ -130,13 +146,13 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
       )}
       {result && (
         <p className="font-mono text-[11px] leading-snug text-[var(--color-muted)]">
-          {result.code
-            ? `Ошибка ${result.code}. Проверка остаётся dry-run.`
-            : result.ok
-              ? `Проверка прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Заявка не отправлена.`
-              : (result.issues ?? [])
-                  .map((issue) => `${issue.code}: ${issue.message}`)
-                  .join(" ")}
+          {(result.issues ?? []).length > 0
+            ? result.issues!.map((issue) => `${issue.code}: ${issue.message}`).join(" ")
+            : result.code
+              ? `Ошибка ${result.code}. Заявка не отправлена.`
+              : result.ok
+                ? `Проверка прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Нажмите «Выставить», чтобы отправить лимит в песочницу.`
+                : "Проверка не прошла."}
         </p>
       )}
     </form>

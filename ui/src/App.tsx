@@ -37,16 +37,21 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/status")
-      .then((response) => response.json())
-      .then((body: { liveTrading?: boolean }) => {
-        if (!cancelled) setLiveTrading(Boolean(body.liveTrading));
-      })
-      .catch(() => {
-        if (!cancelled) setLiveTrading(false);
-      });
+    const pull = () => {
+      fetch("/api/status")
+        .then((response) => response.json())
+        .then((body: { liveTrading?: boolean }) => {
+          if (!cancelled) setLiveTrading(Boolean(body.liveTrading));
+        })
+        .catch(() => {
+          if (!cancelled) setLiveTrading(false);
+        });
+    };
+    pull();
+    const timer = window.setInterval(pull, 2000);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, []);
 
@@ -88,7 +93,7 @@ export default function App() {
           liveTrading={liveTrading}
         />
       </div>
-      <StatusBar status={status} feed={feed} />
+      <StatusBar status={{ ...status, liveTrading }} feed={feed} />
     </div>
   );
 }
