@@ -19,6 +19,12 @@ pub mod api {
     tonic::include_proto!("tinkoff.public.invest.api.contract.v1");
 }
 
+mod session;
+
+pub use session::{
+    load_sandbox_token, sandbox_snapshot, FoundInstrument, LastTrade, SandboxSnapshot,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
     Sandbox,

@@ -74,6 +74,14 @@ Do not commit that file, and do not paste the token into chat. Revoke a leaked t
 
 The sandbox account is virtual. The adapter creates it with `OpenSandboxAccount` and can add rubles only. Unfilled sandbox orders disappear at the end of the session. Fills there follow the last trade, not the production order book.
 
+Check the token without printing it:
+
+```bash
+cargo run -p desk-adapter-tinvest --example sandbox_smoke
+```
+
+The example reads `.env`, opens a sandbox account if you have none, finds `SBER` on `TQBR`, and prints the last trade plus a count of daily candles.
+
 ## What this repo is (bootstrap)
 
 | Path | Role |
