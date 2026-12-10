@@ -1,0 +1,174 @@
+//! Local limit-order check. This module cannot submit an order.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{price_matches_step, DecimalString};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewIssue {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewOutcome {
+    pub ok: bool,
+    /// Always true. Placement is a different operation and is not available here.
+    pub dry_run: bool,
+    pub notional: Option<DecimalString>,
+    pub issues: Vec<PreviewIssue>,
+}
+
+/// Check a limit order against lot size and price step.
+///
+/// `qty_lots` is the number of lots. `lot` is the share count of one lot.
+/// Notional is price × lot × qty_lots. Nothing is sent to a broker.
+pub fn preview_limit_order(
+    qty_lots: u32,
+    price: &str,
+    price_step: &str,
+    lot: u32,
+) -> PreviewOutcome {
+    let mut issues = Vec::new();
+    if qty_lots == 0 || lot == 0 {
+        issues.push(PreviewIssue {
+            code: "LotSize".into(),
+            message: "Количество лотов должно быть не меньше 1, а лот инструмента больше нуля."
+                .into(),
+        });
+    }
+    let parsed_price = DecimalString::parse(price);
+    let parsed_step = DecimalString::parse(price_step);
+    match (&parsed_price, &parsed_step) {
+        (Ok(price), Ok(step)) => match price_matches_step(price, step) {
+            Ok(true) => {}
+            Ok(false) => issues.push(PreviewIssue {
+                code: "PriceStep".into(),
+                message: format!(
+                    "Цена {price_text} не кратна шагу {step_text}.",
+                    price_text = price.as_str(),
+                    step_text = step.as_str()
+                ),
+            }),
+            Err(_) => issues.push(invalid_price()),
+        },
+        _ => issues.push(invalid_price()),
+    }
+
+    let notional = if issues.is_empty() {
+        parsed_price
+            .ok()
+            .and_then(|price| multiply_lots(&price, lot.saturating_mul(qty_lots)))
+    } else {
+        None
+    };
+
+    PreviewOutcome {
+        ok: issues.is_empty(),
+        dry_run: true,
+        notional,
+        issues,
+    }
+}
+
+fn invalid_price() -> PreviewIssue {
+    PreviewIssue {
+        code: "InvalidArgument".into(),
+        message: "Цена и шаг цены должны быть десятичными строками.".into(),
+    }
+}
+
+fn multiply_lots(price: &DecimalString, factor: u32) -> Option<DecimalString> {
+    let scaled = parse_for_mul(price.as_str())?;
+    let value = scaled.value.checked_mul(i128::from(factor))?;
+    Some(format_scaled(value, scaled.scale))
+}
+
+struct ScaledMul {
+    value: i128,
+    scale: u32,
+}
+
+fn parse_for_mul(text: &str) -> Option<ScaledMul> {
+    let negative = text.starts_with('-');
+    let body = text.strip_prefix('-').unwrap_or(text);
+    let (whole, frac) = body.split_once('.').unwrap_or((body, ""));
+    if whole.is_empty() || !whole.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if !frac.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let digits = format!("{whole}{frac}");
+    let mut value: i128 = digits.parse().ok()?;
+    if negative {
+        value = -value;
+    }
+    Some(ScaledMul {
+        value,
+        scale: u32::try_from(frac.len()).ok()?,
+    })
+}
+
+fn format_scaled(value: i128, scale: u32) -> DecimalString {
+    let negative = value < 0;
+    let digits = value.unsigned_abs().to_string();
+    let scale = scale as usize;
+    let mut owned = if scale == 0 || digits.len() > scale {
+        digits
+    } else {
+        format!("{:0>width$}", digits, width = scale + 1)
+    };
+    if scale > 0 {
+        owned.insert(owned.len() - scale, '.');
+        while owned.ends_with('0') {
+            owned.pop();
+        }
+        if owned.ends_with('.') {
+            owned.pop();
+        }
+    }
+    if negative && owned != "0" {
+        owned.insert(0, '-');
+    }
+    DecimalString::parse(&owned).unwrap_or_else(|_| DecimalString::parse("0").expect("zero"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview_submits_order;
+
+    #[test]
+    fn off_step_price_is_rejected_and_stays_dry_run() {
+        let outcome = preview_limit_order(1, "273.971", "0.01", 1);
+        assert!(!outcome.ok);
+        assert!(outcome.dry_run);
+        assert!(outcome.issues.iter().any(|issue| issue.code == "PriceStep"));
+        assert!(!preview_submits_order());
+    }
+
+    #[test]
+    fn zero_lots_are_rejected() {
+        let outcome = preview_limit_order(0, "273.97", "0.01", 10);
+        assert!(outcome.issues.iter().any(|issue| issue.code == "LotSize"));
+    }
+
+    #[test]
+    fn aligned_price_reports_notional() {
+        let outcome = preview_limit_order(2, "10.50", "0.01", 10);
+        assert!(outcome.ok, "{outcome:?}");
+        assert_eq!(outcome.notional.unwrap().as_str(), "210");
+    }
+
+    #[test]
+    fn bad_price_text_is_invalid() {
+        let outcome = preview_limit_order(1, "10,5", "0.01", 1);
+        assert!(outcome
+            .issues
+            .iter()
+            .any(|issue| issue.code == "InvalidArgument"));
+    }
+}
