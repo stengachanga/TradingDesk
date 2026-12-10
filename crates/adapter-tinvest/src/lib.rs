@@ -20,8 +20,13 @@ pub mod api {
 }
 
 mod bbo;
+mod history;
+mod route;
 mod session;
 mod stream;
+
+pub use history::{load_candles, load_share, CandleBar, ShareFacts};
+pub use route::{classify_request, FeedRoute};
 
 pub use stream::{run_quote_stream, snapshot, BoardHandle, LiveQuote, QuoteBoard, WATCH};
 

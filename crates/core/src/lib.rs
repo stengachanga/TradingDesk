@@ -8,6 +8,9 @@
 use serde::{Deserialize, Serialize};
 
 mod model;
+mod preview;
+
+pub use preview::{preview_limit_order, PreviewIssue, PreviewOutcome};
 
 pub use model::{
     decimal_from_units_nano, preview_submits_order, price_matches_step, venue_from_class_code,
