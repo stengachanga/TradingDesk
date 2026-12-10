@@ -21,12 +21,15 @@ pub mod api {
 
 mod bbo;
 mod history;
+mod orders;
 mod route;
 mod session;
 mod stream;
 
 pub use history::{load_candles, load_share, CandleBar, ShareFacts};
+pub use orders::{cancel_sandbox_order, place_sandbox_limit, PlacedOrder};
 pub use route::{classify_request, FeedRoute};
+pub use session::sandbox_live_opt_in;
 
 pub use stream::{run_quote_stream, snapshot, BoardHandle, LiveQuote, QuoteBoard, WATCH};
 

@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use desk_adapter_tinvest::{
-    classify_request, load_candles, load_share, run_quote_stream, snapshot, BoardHandle, FeedRoute,
+    cancel_sandbox_order, classify_request, load_candles, load_share, place_sandbox_limit,
+    run_quote_stream, sandbox_live_opt_in, snapshot, BoardHandle, FeedRoute,
 };
 use desk_core::preview_limit_order;
 use serde::Deserialize;
@@ -17,6 +18,12 @@ struct PreviewBody {
     ticker: String,
     qty_lots: u32,
     price: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelBody {
+    order_id: String,
 }
 
 #[tokio::main]
@@ -81,9 +88,31 @@ async fn handle(
             write_candles(&mut socket, &ticker, &interval).await
         }
         FeedRoute::Instrument { ticker } => write_instrument(&mut socket, &ticker).await,
+        FeedRoute::Status => {
+            let body = serde_json::json!({
+                "liveTrading": sandbox_live_opt_in(),
+                "brokerEnv": "sandbox",
+                "product": "Desk Terminal",
+            });
+            write_status(
+                &mut socket,
+                200,
+                "application/json",
+                body.to_string().as_bytes(),
+            )
+            .await
+        }
         FeedRoute::Preview => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
             write_preview(&mut socket, body).await
+        }
+        FeedRoute::Place => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            write_place(&mut socket, body).await
+        }
+        FeedRoute::Cancel => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            write_cancel(&mut socket, body).await
         }
         FeedRoute::NotFound => {
             write_status(
@@ -204,6 +233,104 @@ async fn write_preview(
         "priceStep": share.price_step,
     });
     write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
+}
+
+async fn write_place(socket: &mut tokio::net::TcpStream, body: &str) -> Result<(), std::io::Error> {
+    let parsed: PreviewBody = match serde_json::from_str(body) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return write_status(
+                socket,
+                400,
+                "application/json",
+                b"{\"code\":\"InvalidArgument\",\"dryRun\":true}",
+            )
+            .await;
+        }
+    };
+    match place_sandbox_limit(
+        &parsed.ticker,
+        parsed.qty_lots,
+        &parsed.price,
+        sandbox_live_opt_in(),
+    )
+    .await
+    {
+        Ok(Ok(order)) => {
+            write_status(
+                socket,
+                200,
+                "application/json",
+                serde_json::to_string(&order)
+                    .unwrap_or_else(|_| "{}".into())
+                    .as_bytes(),
+            )
+            .await
+        }
+        Ok(Err(preview)) => {
+            write_status(
+                socket,
+                200,
+                "application/json",
+                serde_json::to_string(&preview)
+                    .unwrap_or_else(|_| "{}".into())
+                    .as_bytes(),
+            )
+            .await
+        }
+        Err(err) => {
+            eprintln!("place failed: {err}");
+            write_status(
+                socket,
+                502,
+                "application/json",
+                b"{\"code\":\"Unavailable\",\"dryRun\":true}",
+            )
+            .await
+        }
+    }
+}
+
+async fn write_cancel(
+    socket: &mut tokio::net::TcpStream,
+    body: &str,
+) -> Result<(), std::io::Error> {
+    let parsed: CancelBody = match serde_json::from_str(body) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return write_status(
+                socket,
+                400,
+                "application/json",
+                b"{\"code\":\"InvalidArgument\"}",
+            )
+            .await;
+        }
+    };
+    match cancel_sandbox_order(&parsed.order_id, sandbox_live_opt_in()).await {
+        Ok(()) => {
+            write_status(
+                socket,
+                200,
+                "application/json",
+                b"{\"ok\":true,\"dryRun\":false}",
+            )
+            .await
+        }
+        Err(err) if err == "LiveDisabled" || err == "ProductionDisabled" => {
+            let body = format!("{{\"code\":\"{err}\",\"dryRun\":true}}");
+            write_status(socket, 200, "application/json", body.as_bytes()).await
+        }
+        Err(_) => {
+            write_status(
+                socket,
+                502,
+                "application/json",
+                b"{\"code\":\"Unavailable\"}",
+            )
+            .await
+        }
+    }
 }
 
 async fn current_json(board: &BoardHandle) -> String {

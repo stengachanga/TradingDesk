@@ -4,9 +4,12 @@
 pub enum FeedRoute {
     Quotes,
     Stream,
+    Status,
     Candles { ticker: String, interval: String },
     Instrument { ticker: String },
     Preview,
+    Place,
+    Cancel,
     NotFound,
 }
 
@@ -14,6 +17,7 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     match (method, path) {
         ("GET" | "HEAD", "/api/quotes") => FeedRoute::Quotes,
+        ("GET" | "HEAD", "/api/status") => FeedRoute::Status,
         ("GET" | "HEAD", "/api/stream") => FeedRoute::Stream,
         ("GET" | "HEAD", "/api/candles") => FeedRoute::Candles {
             ticker: query_value(query, "ticker").unwrap_or_default(),
@@ -23,6 +27,8 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
             ticker: query_value(query, "ticker").unwrap_or_default(),
         },
         ("POST", "/api/preview") => FeedRoute::Preview,
+        ("POST", "/api/place") => FeedRoute::Place,
+        ("POST", "/api/cancel") => FeedRoute::Cancel,
         _ => FeedRoute::NotFound,
     }
 }
@@ -40,12 +46,7 @@ mod tests {
 
     #[test]
     fn place_paths_are_not_routes() {
-        for target in [
-            "/api/order",
-            "/api/orders",
-            "/api/place",
-            "/api/preview/place",
-        ] {
+        for target in ["/api/order", "/api/orders", "/api/preview/place"] {
             assert_eq!(
                 classify_request("POST", target),
                 FeedRoute::NotFound,
@@ -55,6 +56,11 @@ mod tests {
     }
 
     #[test]
+    fn place_route_is_explicit_and_other_order_paths_are_absent() {
+        assert_eq!(classify_request("POST", "/api/place"), FeedRoute::Place);
+        assert_eq!(classify_request("POST", "/api/order"), FeedRoute::NotFound);
+    }
+
     fn preview_and_candles_are_explicit() {
         assert_eq!(classify_request("POST", "/api/preview"), FeedRoute::Preview);
         assert_eq!(

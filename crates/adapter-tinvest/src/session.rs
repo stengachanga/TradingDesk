@@ -20,6 +20,7 @@ use crate::api::{
 use crate::{sandbox_channel, InvestHeaders};
 
 const TOKEN_KEY: &str = "TINVEST_SANDBOX_TOKEN";
+const LIVE_KEY: &str = "TINVEST_SANDBOX_LIVE";
 
 /// Load the sandbox token from the process environment or a `.env` file walked
 /// up from this crate. Returns only whether it was found when logging.
@@ -58,6 +59,33 @@ pub fn load_sandbox_token() -> Result<String, String> {
     Err(format!(
         "{TOKEN_KEY} is empty. Put it in a gitignored .env file."
     ))
+}
+
+/// Explicit sandbox opt-in. Absent or any value other than `1` stays off.
+/// Production is never enabled by this flag.
+pub fn sandbox_live_opt_in() -> bool {
+    if std::env::var(LIVE_KEY).ok().as_deref() == Some("1") {
+        return true;
+    }
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for _ in 0..5 {
+        let path = dir.join(".env");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with('#') || line.is_empty() {
+                    continue;
+                }
+                if let Some(value) = line.strip_prefix(&format!("{LIVE_KEY}=")) {
+                    return value.trim().trim_matches('"') == "1";
+                }
+            }
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    false
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
