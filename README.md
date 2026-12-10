@@ -13,6 +13,10 @@ required later for T-Invest — **do not** put tokens in this repository.
 Полная спецификация полей и возможностей (домен, MCP, UI, режимы live/dry-run):
 [docs/spec-ru.md](docs/spec-ru.md).
 
+Ревью спеки ведётся в OpenSpec, не в Speckit. Текущее ревью старта:
+`openspec/changes/review-mvp-start`. Список дыр до первой строки адаптера:
+[docs/start-gap-ru.md](docs/start-gap-ru.md). Проверка: `npx openspec validate --all --strict`.
+
 ## How to run
 
 ### Web UI preview (no native window)

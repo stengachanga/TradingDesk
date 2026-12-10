@@ -1,0 +1,33 @@
+schema: spec-driven
+
+context: |
+  Language: ru
+  All artifacts must be written in ru.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Product spec for humans: docs/spec-ru.md (Desk Terminal / TradingDesk, Apache-2.0).
+  Review tool is OpenSpec. Speckit is not used.
+  Live trading stays off until an explicit opt-in. Orders default to dry-run.
+  Instrument identity is ticker plus venue. Broker numeric ids stay inside adapters.
+  MVP broker is T-Invest sandbox only. Do not start DOM, robots, TRANSAQ, or QUIK before the MVP cycle is closed.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
