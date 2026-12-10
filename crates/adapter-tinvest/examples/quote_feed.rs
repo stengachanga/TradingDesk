@@ -1,0 +1,116 @@
+//! Loopback quote feed. The browser talks to Vite, which proxies `/api` here.
+
+use std::sync::Arc;
+
+use desk_adapter_tinvest::{run_quote_stream, snapshot, BoardHandle};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, RwLock};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let board: BoardHandle = Arc::new(RwLock::new(Default::default()));
+    let (notify, _) = broadcast::channel(32);
+    let stream_board = board.clone();
+    let stream_notify = notify.clone();
+    tokio::spawn(async move {
+        run_quote_stream(stream_board, stream_notify).await;
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:3921").await?;
+    eprintln!("quote feed on http://127.0.0.1:3921");
+    loop {
+        let (socket, _) = listener.accept().await?;
+        let board = board.clone();
+        let notify = notify.clone();
+        tokio::spawn(async move {
+            if let Err(err) = handle(socket, board, notify).await {
+                eprintln!("feed client: {err}");
+            }
+        });
+    }
+}
+
+async fn handle(
+    mut socket: tokio::net::TcpStream,
+    board: BoardHandle,
+    notify: broadcast::Sender<()>,
+) -> Result<(), std::io::Error> {
+    let mut buf = vec![0_u8; 2048];
+    let n = socket.read(&mut buf).await?;
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let mut lines = text.lines();
+    let request = lines.next().unwrap_or("");
+    let cross_site = text.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("sec-fetch-site:")
+            && !lower.contains("same-origin")
+            && !lower.contains("none")
+    });
+    if cross_site || !(request.starts_with("GET ") || request.starts_with("HEAD ")) {
+        return write_status(
+            &mut socket,
+            403,
+            "application/json",
+            b"{\"error\":\"forbidden\"}",
+        )
+        .await;
+    }
+    if request.starts_with("GET /api/stream") {
+        return write_stream(&mut socket, board, notify).await;
+    }
+    if request.starts_with("GET /api/quotes") {
+        let body = current_json(&board).await;
+        return write_status(&mut socket, 200, "application/json", body.as_bytes()).await;
+    }
+    write_status(
+        &mut socket,
+        404,
+        "application/json",
+        b"{\"error\":\"not found\"}",
+    )
+    .await
+}
+
+async fn current_json(board: &BoardHandle) -> String {
+    let guard = board.read().await;
+    let body = snapshot(&guard, !guard.is_empty(), None);
+    serde_json::to_string(&body).unwrap_or_else(|_| "{\"connected\":false,\"items\":[]}".into())
+}
+
+async fn write_stream(
+    socket: &mut tokio::net::TcpStream,
+    board: BoardHandle,
+    notify: broadcast::Sender<()>,
+) -> Result<(), std::io::Error> {
+    let header = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: keep-alive\r\n\r\n";
+    socket.write_all(header.as_bytes()).await?;
+    let mut rx = notify.subscribe();
+    loop {
+        let payload = current_json(&board).await;
+        socket
+            .write_all(format!("data: {payload}\n\n").as_bytes())
+            .await?;
+        socket.flush().await?;
+        if rx.recv().await.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn write_status(
+    socket: &mut tokio::net::TcpStream,
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+) -> Result<(), std::io::Error> {
+    let reason = if code == 200 { "OK" } else { "Error" };
+    let header = format!(
+        "HTTP/1.1 {code} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    socket.write_all(header.as_bytes()).await?;
+    socket.write_all(body).await?;
+    Ok(())
+}
