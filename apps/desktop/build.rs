@@ -41,7 +41,10 @@ fn materialize_icons() {
 
 fn decode_base64(text: &str) -> Vec<u8> {
     let mut alphabet = [0u8; 256];
-    for (i, byte) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().enumerate() {
+    for (i, byte) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        .iter()
+        .enumerate()
+    {
         alphabet[*byte as usize] = i as u8;
     }
     let cleaned: Vec<u8> = text
