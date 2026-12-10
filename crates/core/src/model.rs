@@ -14,6 +14,14 @@ impl DecimalString {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn parse(text: &str) -> Result<Self, DecimalError> {
+        let scaled = parse_scaled(text)?;
+        if scaled.scale > 18 {
+            return Err(DecimalError::NotADecimal);
+        }
+        Ok(DecimalString(text.to_string()))
+    }
 }
 
 /// Build a decimal from a T-Invest quotation.

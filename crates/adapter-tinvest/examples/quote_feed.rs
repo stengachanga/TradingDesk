@@ -2,10 +2,22 @@
 
 use std::sync::Arc;
 
-use desk_adapter_tinvest::{run_quote_stream, snapshot, BoardHandle};
+use desk_adapter_tinvest::{
+    classify_request, load_candles, load_share, run_quote_stream, snapshot, BoardHandle, FeedRoute,
+};
+use desk_core::preview_limit_order;
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewBody {
+    ticker: String,
+    qty_lots: u32,
+    price: String,
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -41,13 +53,16 @@ async fn handle(
     let text = String::from_utf8_lossy(&buf[..n]);
     let mut lines = text.lines();
     let request = lines.next().unwrap_or("");
+    let mut parts = request.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
     let cross_site = text.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
         lower.starts_with("sec-fetch-site:")
             && !lower.contains("same-origin")
             && !lower.contains("none")
     });
-    if cross_site || !(request.starts_with("GET ") || request.starts_with("HEAD ")) {
+    if cross_site {
         return write_status(
             &mut socket,
             403,
@@ -56,20 +71,139 @@ async fn handle(
         )
         .await;
     }
-    if request.starts_with("GET /api/stream") {
-        return write_stream(&mut socket, board, notify).await;
+    match classify_request(method, target) {
+        FeedRoute::Stream => write_stream(&mut socket, board, notify).await,
+        FeedRoute::Quotes => {
+            let body = current_json(&board).await;
+            write_status(&mut socket, 200, "application/json", body.as_bytes()).await
+        }
+        FeedRoute::Candles { ticker, interval } => {
+            write_candles(&mut socket, &ticker, &interval).await
+        }
+        FeedRoute::Instrument { ticker } => write_instrument(&mut socket, &ticker).await,
+        FeedRoute::Preview => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            write_preview(&mut socket, body).await
+        }
+        FeedRoute::NotFound => {
+            write_status(
+                &mut socket,
+                404,
+                "application/json",
+                b"{\"error\":\"not found\"}",
+            )
+            .await
+        }
     }
-    if request.starts_with("GET /api/quotes") {
-        let body = current_json(&board).await;
-        return write_status(&mut socket, 200, "application/json", body.as_bytes()).await;
+}
+
+async fn write_candles(
+    socket: &mut tokio::net::TcpStream,
+    ticker: &str,
+    interval: &str,
+) -> Result<(), std::io::Error> {
+    if ticker.is_empty() {
+        return write_status(
+            socket,
+            400,
+            "application/json",
+            b"{\"code\":\"InvalidArgument\",\"items\":[]}",
+        )
+        .await;
     }
-    write_status(
-        &mut socket,
-        404,
-        "application/json",
-        b"{\"error\":\"not found\"}",
-    )
-    .await
+    match load_candles(ticker, interval).await {
+        Ok(bars) => {
+            let body = serde_json::json!({ "items": bars });
+            write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
+        }
+        Err(err) if err == "InvalidArgument" => {
+            write_status(
+                socket,
+                400,
+                "application/json",
+                b"{\"code\":\"InvalidArgument\",\"items\":[]}",
+            )
+            .await
+        }
+        Err(_) => {
+            write_status(
+                socket,
+                502,
+                "application/json",
+                b"{\"code\":\"Unavailable\",\"items\":[]}",
+            )
+            .await
+        }
+    }
+}
+
+async fn write_instrument(
+    socket: &mut tokio::net::TcpStream,
+    ticker: &str,
+) -> Result<(), std::io::Error> {
+    match load_share(ticker).await {
+        Ok(share) => {
+            write_status(
+                socket,
+                200,
+                "application/json",
+                serde_json::to_string(&share)
+                    .unwrap_or_else(|_| "{}".into())
+                    .as_bytes(),
+            )
+            .await
+        }
+        Err(_) => {
+            write_status(
+                socket,
+                502,
+                "application/json",
+                b"{\"code\":\"Unavailable\"}",
+            )
+            .await
+        }
+    }
+}
+
+async fn write_preview(
+    socket: &mut tokio::net::TcpStream,
+    body: &str,
+) -> Result<(), std::io::Error> {
+    let parsed: PreviewBody = match serde_json::from_str(body) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return write_status(
+                socket,
+                400,
+                "application/json",
+                b"{\"code\":\"InvalidArgument\",\"dryRun\":true}",
+            )
+            .await;
+        }
+    };
+    let share = match load_share(&parsed.ticker).await {
+        Ok(share) => share,
+        Err(_) => {
+            return write_status(
+                socket,
+                502,
+                "application/json",
+                b"{\"code\":\"Unavailable\",\"dryRun\":true}",
+            )
+            .await;
+        }
+    };
+    let lot = u32::try_from(share.lot).unwrap_or(0);
+    let outcome = preview_limit_order(parsed.qty_lots, &parsed.price, &share.price_step, lot);
+    let body = serde_json::json!({
+        "ok": outcome.ok,
+        "dryRun": outcome.dry_run,
+        "notional": outcome.notional.as_ref().map(|value| value.as_str()),
+        "issues": outcome.issues,
+        "lot": share.lot,
+        "priceStep": share.price_step,
+    });
+    write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
 }
 
 async fn current_json(board: &BoardHandle) -> String {
