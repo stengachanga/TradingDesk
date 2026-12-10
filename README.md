@@ -88,7 +88,7 @@ Live bid and ask for the sample board use one sandbox stream. In another termina
 cargo run -p desk-adapter-tinvest --example quote_feed
 ```
 
-That listens on `127.0.0.1:3921`. `npm run dev` in `ui/` proxies `/api` to it, so the watchlist shows bid, ask, and last. Depth is 1 and is not drawn as a ladder.
+That listens on `127.0.0.1:3921`. `npm run dev` in `ui/` proxies `/api` to it, so the watchlist shows bid, ask, and last, and the chart loads candles. Depth is 1 and is not drawn as a ladder. «Проверить» only previews a limit order. «Выставить» stays disabled.
 
 ## What this repo is (bootstrap)
 

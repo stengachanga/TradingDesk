@@ -7,9 +7,8 @@ See the LICENSE file in the project root.
 This product includes software developed by TradingView, Inc.
 (https://www.tradingview.com/). Lightweight Charts
 (https://github.com/tradingview/lightweight-charts) is licensed under
-Apache-2.0 and requires this attribution. The charting library is not
-wired into the UI in the bootstrap slice; the notice applies as soon as
-it is added.
+Apache-2.0 and requires this attribution. The chart pane uses
+Lightweight Charts to draw candles.
 
 This product includes software developed by the Tauri Programme within
 The Commons Conservancy (https://tauri.app/).
