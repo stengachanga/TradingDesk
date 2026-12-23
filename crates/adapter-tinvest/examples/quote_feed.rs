@@ -1,21 +1,27 @@
-//! Loopback quote feed. The browser talks to Vite, which proxies `/api` here.
+//! Loopback quote feed. The browser talks to Vite, which proxies /api here.
 
 use std::sync::Arc;
 
 use desk_adapter_tinvest::{
-    cancel_sandbox_order, classify_request, load_candles, load_share, place_sandbox_limit,
-    run_quote_stream, sandbox_live_opt_in, snapshot, BoardHandle, FeedRoute,
+    cancel_sandbox_order, classify_request, list_sandbox_orders, load_candles, load_share,
+    place_sandbox_limit, run_quote_stream, sandbox_live_opt_in, snapshot, BoardHandle, FeedRoute,
 };
-use desk_core::preview_limit_order;
+use desk_core::{preview_limit_order_with_side, Side};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 
+fn default_buy() -> Side {
+    Side::Buy
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PreviewBody {
     ticker: String,
+    #[serde(default = "default_buy")]
+    side: Side,
     qty_lots: u32,
     price: String,
 }
@@ -55,7 +61,7 @@ async fn handle(
     board: BoardHandle,
     notify: broadcast::Sender<()>,
 ) -> Result<(), std::io::Error> {
-    let mut buf = vec![0_u8; 2048];
+    let mut buf = vec![0_u8; 4096];
     let n = socket.read(&mut buf).await?;
     let text = String::from_utf8_lossy(&buf[..n]);
     let mut lines = text.lines();
@@ -84,6 +90,7 @@ async fn handle(
             let body = current_json(&board).await;
             write_status(&mut socket, 200, "application/json", body.as_bytes()).await
         }
+        FeedRoute::Orders => write_orders(&mut socket).await,
         FeedRoute::Candles { ticker, interval } => {
             write_candles(&mut socket, &ticker, &interval).await
         }
@@ -120,6 +127,25 @@ async fn handle(
                 404,
                 "application/json",
                 b"{\"error\":\"not found\"}",
+            )
+            .await
+        }
+    }
+}
+
+async fn write_orders(socket: &mut tokio::net::TcpStream) -> Result<(), std::io::Error> {
+    match list_sandbox_orders().await {
+        Ok(items) => {
+            let body = serde_json::json!({ "items": items });
+            write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
+        }
+        Err(err) => {
+            eprintln!("orders failed: {err}");
+            write_status(
+                socket,
+                502,
+                "application/json",
+                b"{\"code\":\"Unavailable\",\"items\":[]}",
             )
             .await
         }
@@ -223,10 +249,17 @@ async fn write_preview(
         }
     };
     let lot = u32::try_from(share.lot).unwrap_or(0);
-    let outcome = preview_limit_order(parsed.qty_lots, &parsed.price, &share.price_step, lot);
+    let outcome = preview_limit_order_with_side(
+        parsed.side,
+        parsed.qty_lots,
+        &parsed.price,
+        &share.price_step,
+        lot,
+    );
     let body = serde_json::json!({
         "ok": outcome.ok,
         "dryRun": outcome.dry_run,
+        "side": parsed.side,
         "notional": outcome.notional.as_ref().map(|value| value.as_str()),
         "issues": outcome.issues,
         "lot": share.lot,
@@ -250,6 +283,7 @@ async fn write_place(socket: &mut tokio::net::TcpStream, body: &str) -> Result<(
     };
     match place_sandbox_limit(
         &parsed.ticker,
+        parsed.side,
         parsed.qty_lots,
         &parsed.price,
         sandbox_live_opt_in(),
@@ -302,7 +336,7 @@ async fn write_cancel(
                 socket,
                 400,
                 "application/json",
-                b"{\"code\":\"InvalidArgument\"}",
+                b"{\"code\":\"InvalidArgument\",\"dryRun\":true}",
             )
             .await;
         }
@@ -317,11 +351,21 @@ async fn write_cancel(
             )
             .await
         }
+        Err(err) if err == "InvalidArgument" => {
+            write_status(
+                socket,
+                400,
+                "application/json",
+                b"{\"code\":\"InvalidArgument\",\"dryRun\":true}",
+            )
+            .await
+        }
         Err(err) if err == "LiveDisabled" || err == "ProductionDisabled" => {
             let body = format!("{{\"code\":\"{err}\",\"dryRun\":true}}");
             write_status(socket, 200, "application/json", body.as_bytes()).await
         }
-        Err(_) => {
+        Err(err) => {
+            eprintln!("cancel failed: {err}");
             write_status(
                 socket,
                 502,

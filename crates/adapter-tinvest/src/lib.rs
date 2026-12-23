@@ -27,7 +27,10 @@ mod session;
 mod stream;
 
 pub use history::{load_candles, load_share, CandleBar, ShareFacts};
-pub use orders::{cancel_sandbox_order, place_sandbox_limit, PlacedOrder};
+pub use orders::{
+    cancel_sandbox_order, list_sandbox_orders, map_order_state, order_direction,
+    place_sandbox_limit, PlacedOrder, SandboxOrder,
+};
 pub use route::{classify_request, FeedRoute};
 pub use session::sandbox_live_opt_in;
 

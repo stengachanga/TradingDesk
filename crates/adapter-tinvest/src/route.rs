@@ -1,12 +1,14 @@
-//! HTTP routes for the loopback feed. `POST /api/place` and `POST /api/cancel` exist,
-//! but they reach the sandbox only when the explicit opt-in `TINVEST_SANDBOX_LIVE=1` is set.
-//! The production host stays closed.
+//! HTTP routes for the loopback feed.
+//! `GET /api/orders` reads active/recent sandbox orders for the blotter.
+//! `POST /api/place` and `POST /api/cancel` reach the sandbox only when the explicit
+//! opt-in `TINVEST_SANDBOX_LIVE=1` is set. The production host stays closed.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeedRoute {
     Quotes,
     Stream,
     Status,
+    Orders,
     Candles { ticker: String, interval: String },
     Instrument { ticker: String },
     Preview,
@@ -21,6 +23,7 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("GET" | "HEAD", "/api/quotes") => FeedRoute::Quotes,
         ("GET" | "HEAD", "/api/status") => FeedRoute::Status,
         ("GET" | "HEAD", "/api/stream") => FeedRoute::Stream,
+        ("GET" | "HEAD", "/api/orders") => FeedRoute::Orders,
         ("GET" | "HEAD", "/api/candles") => FeedRoute::Candles {
             ticker: query_value(query, "ticker").unwrap_or_default(),
             interval: query_value(query, "interval").unwrap_or_else(|| "D".into()),
@@ -58,9 +61,27 @@ mod tests {
     }
 
     #[test]
-    fn place_route_is_explicit_and_other_order_paths_are_absent() {
+    fn place_and_cancel_routes_are_explicit_and_other_order_paths_are_absent() {
         assert_eq!(classify_request("POST", "/api/place"), FeedRoute::Place);
+        assert_eq!(classify_request("POST", "/api/cancel"), FeedRoute::Cancel);
         assert_eq!(classify_request("POST", "/api/order"), FeedRoute::NotFound);
+        assert_eq!(classify_request("GET", "/api/place"), FeedRoute::NotFound);
+        assert_eq!(classify_request("GET", "/api/cancel"), FeedRoute::NotFound);
+    }
+
+    #[test]
+    fn orders_route_is_read_only_get_or_head() {
+        assert_eq!(classify_request("GET", "/api/orders"), FeedRoute::Orders);
+        assert_eq!(classify_request("HEAD", "/api/orders"), FeedRoute::Orders);
+        assert_eq!(
+            classify_request("GET", "/api/orders?accountId=abc"),
+            FeedRoute::Orders
+        );
+        assert_eq!(classify_request("POST", "/api/orders"), FeedRoute::NotFound);
+        assert_eq!(
+            classify_request("DELETE", "/api/orders"),
+            FeedRoute::NotFound
+        );
     }
 
     #[test]

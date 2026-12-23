@@ -11,7 +11,8 @@ mod model;
 mod preview;
 
 pub use preview::{
-    allow_sandbox_place, preview_limit_order, PlaceBlock, PreviewIssue, PreviewOutcome,
+    allow_sandbox_place, preview_limit_order, preview_limit_order_with_side, PlaceBlock,
+    PreviewIssue, PreviewOutcome,
 };
 
 pub use model::{

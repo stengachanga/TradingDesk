@@ -26,9 +26,10 @@ type ChartPaneProps = {
   instrument: WatchlistRow;
   quote?: LiveQuote;
   liveTrading: boolean;
+  onOrderPlaced?: () => void;
 };
 
-export function ChartPane({ instrument, quote, liveTrading }: ChartPaneProps) {
+export function ChartPane({ instrument, quote, liveTrading, onOrderPlaced }: ChartPaneProps) {
   const [interval, setInterval] = useState<Interval>("D");
   const [bars, setBars] = useState<CandleBar[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "empty" | "error">(
@@ -171,7 +172,7 @@ export function ChartPane({ instrument, quote, liveTrading }: ChartPaneProps) {
         </span>
         <span>Не стакан. Лестница уровней будет отдельным срезом.</span>
       </div>
-      <OrderTicket ticker={instrument.ticker} quote={quote} liveTrading={liveTrading} />
+      <OrderTicket ticker={instrument.ticker} quote={quote} liveTrading={liveTrading} onOrderPlaced={onOrderPlaced} />
     </section>
   );
 }

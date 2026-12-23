@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{price_matches_step, DecimalString};
+use crate::{price_matches_step, DecimalString, Side};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +17,8 @@ pub struct PreviewOutcome {
     pub ok: bool,
     /// True for a check. A sandbox place sets this to false only after the live gate allows it.
     pub dry_run: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
     pub notional: Option<DecimalString>,
     pub issues: Vec<PreviewIssue>,
 }
@@ -68,9 +70,23 @@ pub fn preview_limit_order(
     PreviewOutcome {
         ok: issues.is_empty(),
         dry_run: true,
+        side: None,
         notional,
         issues,
     }
+}
+
+/// Same local limit-order check as [`preview_limit_order`], recording the order direction.
+pub fn preview_limit_order_with_side(
+    side: Side,
+    qty_lots: u32,
+    price: &str,
+    price_step: &str,
+    lot: u32,
+) -> PreviewOutcome {
+    let mut outcome = preview_limit_order(qty_lots, price, price_step, lot);
+    outcome.side = Some(side);
+    outcome
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +194,24 @@ mod tests {
         let outcome = preview_limit_order(2, "10.50", "0.01", 10);
         assert!(outcome.ok, "{outcome:?}");
         assert_eq!(outcome.notional.unwrap().as_str(), "210");
+    }
+
+    #[test]
+    fn buy_and_sell_preview_preserve_side_and_stay_dry_run() {
+        let buy = preview_limit_order_with_side(Side::Buy, 1, "270.50", "0.01", 10);
+        assert!(buy.ok);
+        assert!(buy.dry_run);
+        assert_eq!(buy.side, Some(Side::Buy));
+        assert_eq!(buy.notional.as_ref().unwrap().as_str(), "2705");
+
+        let sell = preview_limit_order_with_side(Side::Sell, 3, "270.50", "0.01", 10);
+        assert!(sell.ok);
+        assert!(sell.dry_run);
+        assert_eq!(sell.side, Some(Side::Sell));
+        assert_eq!(sell.notional.as_ref().unwrap().as_str(), "8115");
+
+        let json = serde_json::to_string(&sell).unwrap();
+        assert!(json.contains(r#""side":"sell""#), "{json}");
     }
 
     #[test]

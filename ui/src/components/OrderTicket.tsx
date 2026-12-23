@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
+import { cn } from "@/lib/utils";
+
+export type OrderSide = "buy" | "sell";
 
 type PreviewIssue = { code: string; message: string };
 
 type PreviewResponse = {
   ok?: boolean;
   dryRun?: boolean;
+  side?: OrderSide;
   notional?: string | null;
   issues?: PreviewIssue[];
   lot?: number;
@@ -17,16 +21,28 @@ type OrderTicketProps = {
   ticker: string;
   quote?: LiveQuote;
   liveTrading: boolean;
+  onOrderPlaced?: () => void;
 };
 
-/** The exact order a preview was run for, so a changed ticket needs a new check. */
+/** Exact order parameters checked by preview; changing any of them requires a new check. */
 type PreviewKey = string;
 
-function previewKey(ticker: string, qtyLots: string, price: string): PreviewKey {
-  return JSON.stringify([ticker, qtyLots.trim(), price.trim()]);
+function previewKey(
+  ticker: string,
+  side: OrderSide,
+  qtyLots: string,
+  price: string,
+): PreviewKey {
+  return JSON.stringify([ticker, side, qtyLots.trim(), price.trim()]);
 }
 
-export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
+export function OrderTicket({
+  ticker,
+  quote,
+  liveTrading,
+  onOrderPlaced,
+}: OrderTicketProps) {
+  const [side, setSide] = useState<OrderSide>("buy");
   const [qtyLots, setQtyLots] = useState("1");
   const [price, setPrice] = useState("");
   const [result, setResult] = useState<PreviewResponse | null>(null);
@@ -34,9 +50,12 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
   const [pending, setPending] = useState(false);
   const [placed, setPlaced] = useState<string | null>(null);
 
-  const suggested = quote?.ask || quote?.last || "";
+  const suggested =
+    side === "buy"
+      ? quote?.ask || quote?.last || ""
+      : quote?.bid || quote?.last || "";
   const effectivePrice = price || suggested;
-  const currentKey = previewKey(ticker, qtyLots, effectivePrice);
+  const currentKey = previewKey(ticker, side, qtyLots, effectivePrice);
 
   // Another instrument is another order: drop the old check and placement note.
   useEffect(() => {
@@ -47,12 +66,13 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
 
   const previewOk = result?.ok === true && checkedKey === currentKey;
   const canPlace = liveTrading && previewOk && !pending;
+  const sideLabel = side === "buy" ? "покупку" : "продажу";
 
   const placeHint = !liveTrading
     ? "«Выставить» недоступно: live песочницы выключен. Нужен quote_feed с TINVEST_SANDBOX_LIVE=1."
     : !previewOk
-      ? "«Выставить» станет доступно после успешной проверки «Проверить» для текущих лотов и цены."
-      : "«Выставить» отправит этот лимит в песочницу, не на боевой счёт.";
+      ? `«Выставить» станет доступно после успешной проверки «Проверить» для текущих стороны (${side === "buy" ? "покупка" : "продажа"}), лотов и цены.`
+      : `«Выставить» отправит лимит на ${sideLabel} в песочницу, не на боевой счёт.`;
 
   async function check() {
     setPending(true);
@@ -64,6 +84,7 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           ticker,
+          side,
           qtyLots: Number(qtyLots),
           price: effectivePrice,
         }),
@@ -88,6 +109,7 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           ticker,
+          side,
           qtyLots: Number(qtyLots),
           price: effectivePrice,
         }),
@@ -101,8 +123,9 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
         setResult(null);
         setCheckedKey(null);
         setPlaced(
-          `Песочница приняла заявку ${body.orderId}, статус ${body.status ?? "new"}. Исполнение только внутри песочницы.`,
+          `Песочница приняла заявку на ${sideLabel} ${body.orderId}, статус ${body.status ?? "new"}. Исполнение только внутри песочницы.`,
         );
+        onOrderPlaced?.();
       } else {
         setPlaced(null);
         setResult(body);
@@ -125,6 +148,41 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
       }}
     >
       <div className="flex flex-wrap items-end gap-2">
+        <div className="flex flex-col gap-1 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
+          <span>Сторона</span>
+          <div
+            role="group"
+            aria-label="Сторона заявки"
+            className="flex h-8 overflow-hidden rounded-sm border border-[var(--color-line)] bg-[var(--color-panel)]"
+          >
+            <button
+              type="button"
+              aria-pressed={side === "buy"}
+              onClick={() => setSide("buy")}
+              className={cn(
+                "px-2.5 text-[12px] font-medium transition-colors",
+                side === "buy"
+                  ? "bg-[var(--color-bid)]/20 text-[var(--color-bid)]"
+                  : "text-[var(--color-muted)] hover:text-[var(--color-text)]",
+              )}
+            >
+              Купить
+            </button>
+            <button
+              type="button"
+              aria-pressed={side === "sell"}
+              onClick={() => setSide("sell")}
+              className={cn(
+                "border-l border-[var(--color-line)] px-2.5 text-[12px] font-medium transition-colors",
+                side === "sell"
+                  ? "bg-[var(--color-ask)]/20 text-[var(--color-ask)]"
+                  : "text-[var(--color-muted)] hover:text-[var(--color-text)]",
+              )}
+            >
+              Продать
+            </button>
+          </div>
+        </div>
         <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
           Лоты
           <input
@@ -156,9 +214,18 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
           title={placeHint}
           aria-describedby="place-hint"
           onClick={() => void place()}
-          className="h-8 rounded-sm border border-[var(--color-line)] px-3 text-[var(--color-text)] disabled:cursor-not-allowed disabled:text-[var(--color-muted)]"
+          className={cn(
+            "h-8 rounded-sm border px-3 font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--color-line)] disabled:bg-transparent disabled:text-[var(--color-muted)]",
+            side === "buy"
+              ? "border-[var(--color-bid)]/60 bg-[var(--color-bid)]/15 text-[var(--color-bid)] hover:bg-[var(--color-bid)]/25"
+              : "border-[var(--color-ask)]/60 bg-[var(--color-ask)]/15 text-[var(--color-ask)] hover:bg-[var(--color-ask)]/25",
+          )}
         >
-          {pending ? "Отправляю…" : "Выставить"}
+          {pending
+            ? "Отправляю…"
+            : side === "buy"
+              ? "Выставить покупку"
+              : "Выставить продажу"}
         </button>
       </div>
       <p id="place-hint" className="text-[11px] leading-snug text-[var(--color-muted)]">
@@ -174,10 +241,12 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
             : result.code
               ? `Ошибка ${result.code}. Заявка не отправлена.`
               : result.ok && checkedKey !== currentKey
-                ? "Лоты, цена или бумага изменились после проверки. Нажмите «Проверить» ещё раз."
+                ? "Сторона, лоты, цена или бумага изменились после проверки. Нажмите «Проверить» ещё раз."
                 : result.ok
-                  ? `Проверка прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Заявка не отправлена.${
-                      liveTrading ? " Нажмите «Выставить», чтобы отправить лимит в песочницу." : ""
+                  ? `Проверка (${side === "buy" ? "покупка" : "продажа"}) прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Заявка не отправлена.${
+                      liveTrading
+                        ? ` Нажмите «Выставить ${sideLabel}», чтобы отправить лимит в песочницу.`
+                        : ""
                     }`
                   : "Проверка не прошла."}
         </p>
