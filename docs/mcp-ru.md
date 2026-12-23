@@ -1,0 +1,174 @@
+# TradingDesk — MCP v1 сервер (`desk-mcp`)
+
+**Версия:** 1.0.0 (MVP M11)  
+**Транспорт:** stdio (JSON-RPC 2.0, MCP protocol `2024-11-05`)  
+**Крейт / бинарник:** `crates/mcp` (`desk-mcp`)  
+**Спецификация контракта:** [docs/spec-ru.md](spec-ru.md) (§5.4, §6, §16)
+
+---
+
+## 1. Архитектура и модель безопасности
+
+`desk-mcp` поднимает локальный MCP-сервер поверх `stdin`/`stdout` (строковый JSON-RPC 2.0). Вся диагностика пишется строго в `stderr`, поэтому `stdout` остаётся чистым протокольным каналом.
+
+Сервер использует те же доменные типы и адаптер, что UI и `quote_feed` (`desk-core`, `desk-engine`, `desk-adapter-tinvest`). Агент не получает «особой» семантики заявок:
+
+- **Идентичность инструмента:** `ticker` + `venue` (`TQBR` → `MOEX`), не FIGI и не числовой ID брокера.
+- **Деньги и цены:** десятичные строки (`"273.97"`), не IEEE-754 float.
+- **Только песочница:** боевой хост T-Invest закрыт на уровне адаптера.
+- **Dry-run по умолчанию:** `place_order` и `cancel_order` по умолчанию работают с `dryRun: true` и не трогают книгу заявок.
+- **Двойной замок для sandbox-live:** реальная заявка или отмена в песочнице проходит только когда одновременно передано `dryRun: false` **и** процесс запущен с `TINVEST_SANDBOX_LIVE=1`. Иначе возвращается MCP-ошибка `isError: true` с кодом `LiveDisabled`.
+- **Единый конверт ошибок (§5.4 и §6):** при любой ошибке tool возвращает MCP `isError: true` и JSON `ApiError` (`{ isError: true, code, message, retryable, details? }`) без токенов и стектрейсов.
+
+---
+
+## 2. Переменные окружения и запуск
+
+Сервер читает настройки из окружения процесса или локального gitignored-файла `.env` в корне репозитория:
+
+| Переменная | Обязательность | Назначение |
+| --- | --- | --- |
+| `TINVEST_SANDBOX_TOKEN` | Для вызовов брокера | Токен **песочницы** T-Invest. Никогда не логируется и не возвращается в ответах. |
+| `TINVEST_SANDBOX_LIVE` | Опционально (по умолчанию выкл.) | Установите `1`, только если хотите разрешить `place_order`/`cancel_order` с `dryRun: false` в песочнице. |
+
+Сборка и запуск вручную:
+
+```bash
+cargo build --release -p desk-mcp
+./target/release/desk-mcp
+```
+
+Быстрая проверка протокола через pipe (без токена):
+
+```bash
+printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_status","arguments":{}}}
+' | cargo run --quiet -p desk-mcp
+```
+
+---
+
+## 3. Подключение в MCP-клиентах
+
+### Claude Desktop (`claude_desktop_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "tradingdesk": {
+      "command": "/path/to/TradingDesk/target/release/desk-mcp",
+      "args": [],
+      "env": {
+        "TINVEST_SANDBOX_TOKEN": "your-sandbox-token",
+        "TINVEST_SANDBOX_LIVE": ""
+      }
+    }
+  }
+}
+```
+
+### Cursor (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "tradingdesk": {
+      "command": "cargo",
+      "args": ["run", "--quiet", "-p", "desk-mcp"],
+      "cwd": "/path/to/TradingDesk",
+      "env": {
+        "TINVEST_SANDBOX_LIVE": ""
+      }
+    }
+  }
+}
+```
+
+---
+
+## 4. Каталог MCP tools (§16.1)
+
+Поддерживаются методы JSON-RPC 2.0: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+
+| Tool | Режим | Входные аргументы | Назначение |
+| --- | --- | --- | --- |
+| `get_status` | read | `{}` | Статус терминала: `liveTrading`, `brokerEnv`, `engine`, `product`, `connected`, `tokenConfigured`. |
+| `get_accounts` | read | `{}` | Список счетов песочницы `{ items: Account[] }`. |
+| `find_instruments` | read | `{ query?, ticker?, isin?, venue?, kind?, limit? }` | Поиск бумаг. Пустой результат → `{ items: [] }`. Невалидный ISIN → `InvalidFilter`. |
+| `get_instrument` | read | `{ ticker, venue? }` | Полная карточка инструмента (lot, priceStep, currency, ISIN, tradingStatus, вторичный FIGI). |
+| `get_quote` | read | `{ ticker, venue? }` | Котировка BBO (`last`, `bid`, `ask`, `bidQty`, `askQty`). **Не стакан** (без массивов `bids`/`asks`). |
+| `get_orderbook` | read | `{ ticker, venue?, depth? }` | Лестница стакана (`bids`/`asks`), глубина ограничена `1..=50`. |
+| `get_candles` | read | `{ ticker, interval? }` | Исторические свечи OHLCV (`1m`, `5m`, `1h`, `D`, `1d`). |
+| `get_balances` | read | `{ accountId? }` | Денежные балансы (`available`, `blocked`, `total`) по валютам. |
+| `get_positions` | read | `{ accountId? }` | Открытые позиции счёта песочницы. |
+| `get_portfolio` | read | `{ accountId? }` | Сводка портфеля: оценка, доходность, деньги и позиции. |
+| `get_orders` | read | `{ accountId?, status?, ticker? }` | Снимок заявок блоттера с фильтрами по счёту, статусу и тикеру. |
+| `preview_order` | read | `{ ticker, side?, type?, qtyLots, price }` | Локальная проверка лимитной заявки (лот, шаг цены, сумма) без отправки брокеру. |
+| `place_order` | dry-run / opt-in live | `{ ticker, side?, type?, qtyLots, price, dryRun? }` | По умолчанию `dryRun: true` (preview). При `dryRun: false` требует `TINVEST_SANDBOX_LIVE=1`. |
+| `cancel_order` | dry-run / opt-in live | `{ orderId, dryRun? }` | По умолчанию `dryRun: true`. При `dryRun: false` требует `TINVEST_SANDBOX_LIVE=1`. |
+
+---
+
+## 5. Примеры вызовов и ошибок
+
+### Успешный `get_quote` (BBO, без стакана)
+
+Запрос:
+
+```json
+{ "name": "get_quote", "arguments": { "ticker": "SBER", "venue": "MOEX" } }
+```
+
+Ответ (`isError: false`, `content[0].text`):
+
+```json
+{
+  "ticker": "SBER",
+  "venue": "MOEX",
+  "last": "273.97",
+  "bid": "273.97",
+  "ask": "273.98",
+  "bidQty": "120",
+  "askQty": "80",
+  "tradingStatus": "unknown",
+  "qtyUnit": "lot",
+  "asOf": "2026-12-24T10:00:00Z"
+}
+```
+
+### Отказ `place_order` при выключенном `liveTrading`
+
+Запрос:
+
+```json
+{
+  "name": "place_order",
+  "arguments": { "ticker": "SBER", "side": "buy", "qtyLots": 1, "price": "270.00", "dryRun": false }
+}
+```
+
+Ответ (`isError: true`, `content[0].text`):
+
+```json
+{
+  "isError": true,
+  "code": "LiveDisabled",
+  "message": "live trading is off; retry with dryRun true or enable TINVEST_SANDBOX_LIVE=1",
+  "details": { "dryRun": "false", "liveTrading": "false" },
+  "retryable": false
+}
+```
+
+### Некорректный фильтр ISIN в `find_instruments`
+
+Ответ (`isError: true`):
+
+```json
+{
+  "isError": true,
+  "code": "InvalidFilter",
+  "message": "isin is not a valid ISO 6166 value",
+  "details": { "field": "isin" },
+  "retryable": false
+}
+```

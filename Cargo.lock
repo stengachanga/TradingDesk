@@ -680,6 +680,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk-mcp"
+version = "0.1.0"
+dependencies = [
+ "desk-adapter-tinvest",
+ "desk-core",
+ "desk-engine",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
