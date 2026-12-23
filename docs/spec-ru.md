@@ -1,7 +1,7 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 0.5.0  
-**Дата:** 23 декабря 2026 (Europe/Moscow)  
+**Версия документа:** 0.6.0  
+**Дата:** 24 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
 **Лицензия:** Apache-2.0 (`LICENSE`, `NOTICE`)  
@@ -46,10 +46,10 @@
 | --- | --- | --- |
 | Оболочка | Tauri 2 и web preview, sample-вочлист, TopBar, StatusBar | `apps/desktop`, `ui` |
 | Адаптер песочницы | Свой gRPC-клиент T-Invest sandbox: поиск `SBER`/`TQBR`, последняя цена, свечи, один поток BBO глубины 1, выставление и снятие лимита в песочнице | `crates/adapter-tinvest` |
-| Локальный feed | `quote_feed` на `127.0.0.1:3921`: `GET /api/status`, `/api/quotes`, `/api/stream`, `/api/candles`, `/api/instrument`, `GET /api/orders`, `POST /api/preview`, `/api/place`, `/api/cancel` (подробно: [docs/local-feed-api-ru.md](local-feed-api-ru.md)) | `crates/adapter-tinvest/examples/quote_feed.rs` |
-| Экран | Живые bid/ask/last в вочлисте и на графике, свечи с выбором интервала, тикет с выбором Buy/Sell («Проверить» / «Выставить покупку» / «Выставить продажу»), блоттер заявок с автообновлением и кнопкой «Отменить» | `ui/src` |
+| Локальный feed | `quote_feed` на `127.0.0.1:3921`: `GET /api/status`, `/api/quotes`, `/api/stream`, `/api/candles`, `/api/instrument`, `GET /api/accounts`, `GET /api/portfolio`, `GET /api/orders`, `POST /api/preview`, `/api/place`, `/api/cancel` (подробно: [docs/local-feed-api-ru.md](local-feed-api-ru.md)) | `crates/adapter-tinvest/examples/quote_feed.rs` |
+| Экран | Живые bid/ask/last в вочлисте и на графике, свечи с выбором интервала, тикет с выбором Buy/Sell, нижняя панель со вкладками «Заявки» (блоттер с отменой) и «Портфель» (счета, оценка, деньги, позиции) | `ui/src` |
 | Sandbox-live | Выключен по умолчанию. Включается только `TINVEST_SANDBOX_LIVE=1` в окружении или локальном `.env`. Боевой хост закрыт | `session.rs`, `orders.rs` |
-| Ещё нет | Поиск инструментов (`W-search`), карточка (`W-card`), счета (`W-account`), портфель и позиции (M7), OMS с реконсиляцией (M8), настройки (`W-settings`), MCP v1 (M11) | — |
+| Ещё нет | Поиск инструментов (`W-search`), карточка (`W-card`), OMS с реконсиляцией (M8), настройки (`W-settings`), MCP v1 (M11) | — |
 
 Прогресс фич MVP — в §25.1, колонка «Состояние».
 
@@ -548,6 +548,8 @@ MVP принимает **лимит**. Рынок/стопы — позже, п�
 
 | Маршрут | Что делает | Условие записи |
 | --- | --- | --- |
+| `GET /api/accounts` | Список счетов песочницы (`GetSandboxAccounts`) | Только чтение |
+| `GET /api/portfolio` | Сводка портфеля, денежные балансы и позиции (`GetSandboxPortfolio` + `GetSandboxPositions`, опц. `?accountId=…`) | Только чтение |
 | `GET /api/orders` | Чтение заявок песочницы для блоттера (`GetSandboxOrders`) | Только чтение |
 | `POST /api/preview` | Локальная проверка лота, шага цены и суммы для `side` (`buy`/`sell`) | Не пишет книгу |
 | `POST /api/place` | Лимитная заявка в песочницу (`buy` или `sell`, `day`) | Только `TINVEST_SANDBOX_LIVE=1`, иначе `LiveDisabled` |
@@ -737,9 +739,9 @@ Place без live:
 
 Колонки: время, инструмент (`ticker` + `venue`), сторона (`Купить` / `Продать`), тип (`limit`), лоты (`filledQtyLots/qtyLots`), цена, статус, `orderId`, действие («Отменить» для активных и частично исполненных заявок). Кнопка «Отменить» заблокирована при выключенном live (`TINVEST_SANDBOX_LIVE=1`), показывает состояние загрузки, ошибку или подтверждение и сразу обновляет список. Есть ручная кнопка «Обновить», автообновление раз в 5 с при живом потоке и немедленное обновление после выставления заявки из тикета. Пусто: «Нет заявок за сессию».
 
-### 17.7. Портфель (MVP)
+### 17.7. Портфель (MVP, реализовано в `ui/src/components/Portfolio.tsx`)
 
-Сводка `Portfolio` + таблица `Position`: ticker, venue, qty, avgPrice, currentPrice, expectedYield. Пусто: «Позиций нет».
+Вкладка «Портфель» в нижней панели рядом с «Заявки». Показывает счёт (переключатель, если счетов больше одного), общую оценку портфеля, относительную доходность, денежные остатки по валютам (`available` / `blocked`) и таблицу позиций (`ticker · venue`, `kind`, `qty`, `avgPrice`, `currentPrice`, `expectedYield` в зелёном/красном цвете). Есть кнопка «Обновить» и опрос раз в 10 с при живом потоке. Пусто: «Позиций нет».
 
 ### 17.8. Адаптив
 
@@ -925,8 +927,8 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 | M3 | Карточка инструмента | `get_instrument` отдаёт lot, priceStep, isin, figi, tradingStatus | `W-card` | частично: `ShareBy` даёт lot и priceStep для preview; карточки в UI нет |
 | M4 | Свечи | `get_candles`, интервалы §10, график Lightweight Charts, пустое окно остаётся пустым состоянием | `W-chart` | сделано |
 | M5 | BBO | `get_quote` заполняет bid/ask/last. В ответе нет лестницы `bids`/`asks` | `W-watch`, `W-chart` | сделано: один поток глубины 1, лестницы нет |
-| M6 | Счета | `get_accounts`. Выбранный `accountId` фильтрует деньги и позиции той же строкой, что «все счета» | `W-account` | не начато |
-| M7 | Портфель | `get_balances`, `get_portfolio`, `get_positions`. Пустой счёт — пустые таблицы | `W-portfolio` | не начато |
+| M6 | Счета | `get_accounts`. Выбранный `accountId` фильтрует деньги и позиции той же строкой, что «все счета» | `W-account` | сделано: `GET /api/accounts`, маппинг `map_account` и выбор счёта во вкладке «Портфель» |
+| M7 | Портфель | `get_balances`, `get_portfolio`, `get_positions`. Пустой счёт — пустые таблицы | `W-portfolio` | сделано: `GET /api/portfolio` (опц. `?accountId=…`), мапперы `map_balances`/`map_portfolio`/`map_position`, вкладка «Портфель» в UI |
 | M8 | OMS лимитной заявки | Состояния §14.1. После реконнекта снимок с брокера, не из памяти UI | — (движок) | не начато |
 | M9 | Проверка заявки | `preview_order` / `place_order` с `dryRun: true` считает лот, шаг цены, деньги и площадку. Книга не меняется | `W-ticket` | сделано: `POST /api/preview` и кнопка «Проверить» |
 | M10 | Заявка в sandbox | `place_order` с `dryRun: false` проходит только при `liveTrading`. Иначе `LiveDisabled`. Снятие — `cancel_order`, тоже dry-run по умолчанию | `W-ticket`, `W-blotter`, `W-settings` | сделано: Buy/Sell в тикете и API, `POST /api/place`, `GET /api/orders`, `POST /api/cancel` за `TINVEST_SANDBOX_LIVE=1`, блоттер с кнопкой «Отменить» (`W-settings` остаётся в M1) |

@@ -4,7 +4,7 @@ Open-source desktop trading terminal for Windows, macOS, and Linux. Apache-2.0.
 
 Public repository: [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk).
 
-This is **our** UI and product shell (watchlist, candle chart, order ticket, blotter, and later portfolio & MCP).
+This is **our** UI and product shell (watchlist, candle chart, Buy/Sell order ticket, blotter, accounts & portfolio, and later MCP).
 It is **not** a QUIK, TWS, or MetaTrader clone, and it does not fork StockSharp.
 
 Live trading is **off** by default. Orders default to dry-run. A production T-Invest
@@ -12,7 +12,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v0.5.0)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v0.6.0)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
 - **Ревью спецификаций в OpenSpec:** завершённые change лежат в `openspec/changes/archive/`, актуальные требования — в `openspec/specs/`. Проверка: `npx openspec validate --all --strict`.
@@ -96,10 +96,14 @@ Or from the repo root with `tauri-cli`: `cargo tauri dev --manifest-path apps/de
    - Enabled **only** when `TINVEST_SANDBOX_LIVE=1` is set in the feed process **and** the last preview succeeded for the exact current ticker, side, lots, and price.
    - Changing any field (ticker, side, lots, price) or finishing a placement resets the preview so you cannot accidentally submit an unchecked order.
    - A hint line under the buttons always explains why the button is disabled or what it will send.
-5. **Inspect & cancel orders in the Blotter** (`GET /api/orders`):
+5. **Inspect & cancel orders in the Blotter** («Заявки» tab, `GET /api/orders`):
    - Displays active/recent sandbox orders (time, instrument, side, type, filled/requested lots, price, status, order ID).
    - Refreshes automatically right after placing an order, polls every 5 seconds while the quote stream is live, and has a manual **«Обновить»** button.
    - Click **«Отменить»** on any `new` or `partiallyFilled` order (`POST /api/cancel`, requires `TINVEST_SANDBOX_LIVE=1`) to cancel it in the sandbox and refresh the table.
+
+6. **Inspect Accounts & Portfolio** («Портфель» tab, `GET /api/accounts` + `GET /api/portfolio`):
+   - Shows the sandbox account (with a selector when more than one account exists), total valuation, expected yield %, cash balances (`available` / `blocked` per currency), and open positions (instrument, kind, qty, average price, current price, expected yield in green/red).
+   - Polls every 10 seconds while the quote stream is live, refreshes automatically after placing an order, and has a manual **«Обновить»** button.
 
 ## Testing & verification
 
@@ -131,7 +135,7 @@ npx openspec validate --all --strict
 | `openspec/` | Spec review: active `openspec/specs/` and archived changes. |
 | `strategies/` | Future examples; not the engine. |
 
-Accounts switcher (M6), portfolio & positions (M7), OMS reconciliation (M8), MCP v1 (M11), DOM, robots, and TRANSAQ/QUIK are **not** in this slice yet. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
+OMS reconciliation (M8), MCP v1 (M11), DOM, robots, and TRANSAQ/QUIK are **not** in this slice yet. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
 
 ## License
 
