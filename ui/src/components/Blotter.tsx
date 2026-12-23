@@ -129,7 +129,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
   }
 
   return (
-    <section className="flex max-h-56 shrink-0 flex-col border-t border-[var(--color-line)] bg-[var(--color-panel)]">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--color-line)] px-3 text-[11px]">
         <div className="flex items-center gap-2">
           <span className="font-medium uppercase tracking-wider text-[var(--color-muted)]">
@@ -261,6 +261,6 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
           </table>
         )}
       </div>
-    </section>
+    </div>
   );
 }

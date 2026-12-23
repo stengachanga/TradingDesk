@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Blotter } from "@/components/Blotter";
+import { Portfolio } from "@/components/Portfolio";
 import { ChartPane } from "@/components/ChartPane";
 import { StatusBar } from "@/components/StatusBar";
 import { TopBar } from "@/components/TopBar";
@@ -26,6 +27,7 @@ export default function App() {
   const [feedError, setFeedError] = useState<string | null>(null);
   const [liveTrading, setLiveTrading] = useState(false);
   const [ordersRefresh, setOrdersRefresh] = useState(0);
+  const [bottomTab, setBottomTab] = useState<"orders" | "portfolio">("orders");
 
   useEffect(() => {
     let cancelled = false;
@@ -96,11 +98,41 @@ export default function App() {
             liveTrading={liveTrading}
             onOrderPlaced={() => setOrdersRefresh((n) => n + 1)}
           />
-          <Blotter
-            liveTrading={liveTrading}
-            feed={feed}
-            refreshNonce={ordersRefresh}
-          />
+          <section className="flex h-56 shrink-0 flex-col border-t border-[var(--color-line)] bg-[var(--color-panel)]">
+            <div className="flex h-8 shrink-0 items-center gap-1 border-b border-[var(--color-line)] px-3 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setBottomTab("orders")}
+                className={
+                  bottomTab === "orders"
+                    ? "rounded-sm bg-[var(--color-panel-2)] px-2.5 py-0.5 font-medium text-[var(--color-text)]"
+                    : "rounded-sm px-2.5 py-0.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"
+                }
+              >
+                Заявки
+              </button>
+              <button
+                type="button"
+                onClick={() => setBottomTab("portfolio")}
+                className={
+                  bottomTab === "portfolio"
+                    ? "rounded-sm bg-[var(--color-panel-2)] px-2.5 py-0.5 font-medium text-[var(--color-text)]"
+                    : "rounded-sm px-2.5 py-0.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"
+                }
+              >
+                Портфель
+              </button>
+            </div>
+            {bottomTab === "orders" ? (
+              <Blotter
+                liveTrading={liveTrading}
+                feed={feed}
+                refreshNonce={ordersRefresh}
+              />
+            ) : (
+              <Portfolio feed={feed} refreshNonce={ordersRefresh} />
+            )}
+          </section>
         </div>
       </div>
       <StatusBar status={{ ...status, liveTrading }} feed={feed} />

@@ -1,7 +1,7 @@
 # Локальный HTTP-feed (`quote_feed`) — справочник API и модель безопасности
 
-**Версия:** 0.5.0  
-**Дата:** 23 декабря 2026 (Europe/Moscow)  
+**Версия:** 0.6.0  
+**Дата:** 24 декабря 2026 (Europe/Moscow)  
 **Процесс:** `cargo run -p desk-adapter-tinvest --example quote_feed`  
 **Адрес:** `http://127.0.0.1:3921` (только loopback)
 
@@ -30,6 +30,8 @@
 | `GET` | `/api/stream` | Поток SSE с обновлениями BBO (глубина 1, не стакан) | Нет |
 | `GET` | `/api/candles?ticker=…&interval=…` | Исторические свечи (`1m`, `5m`, `1h`, `D`) | Нет |
 | `GET` | `/api/instrument?ticker=…` | Карточка акции `TQBR` (`lot`, `priceStep`, `ticker`, `venue`) | Нет |
+| `GET` | `/api/accounts` | Список счетов песочницы (`GetSandboxAccounts`) | Нет |
+| `GET` | `/api/portfolio?accountId=…` | Сводка портфеля, денежные балансы и позиции (`accountId` опционален) | Нет |
 | `GET` | `/api/orders` | Список активных/недавних заявок песочницы для блоттера | Нет |
 | `POST` | `/api/preview` | Локальная проверка лимитной заявки (Buy/Sell) без записи в книгу | Нет |
 | `POST` | `/api/place` | Выставление лимитной заявки (Buy/Sell) в песочницу | **Да** |
@@ -103,6 +105,68 @@
   "classCode": "TQBR",
   "lot": 10,
   "priceStep": "0.01"
+}
+```
+
+### `GET /api/accounts`
+
+Возвращает список счетов песочницы через `SandboxService/GetSandboxAccounts`. Не-GET запросы (`POST`, `DELETE`) возвращают `404`.
+
+```json
+{
+  "items": [
+    {
+      "accountId": "a1b2c3d4-...",
+      "name": "Песочница",
+      "kind": "brokerage",
+      "brokerEnv": "sandbox",
+      "status": "active",
+      "access": "full"
+    }
+  ]
+}
+```
+
+### `GET /api/portfolio` (опционально `?accountId=…`)
+
+Возвращает сводку портфеля, денежные балансы (`available`, `blocked`, `total`, по валютам с `RUB` на первом месте) и список позиций через `GetSandboxPortfolio` + `GetSandboxPositions`. Если `accountId` не передан, используется первый счёт песочницы. Если счетов песочницы нет, возвращается пустой снимок (`valuation: "0"`, `balances: []`, `positions: []`). Все суммы и цены передаются десятичными строками (`DecimalString`), `class_code` `TQBR` преобразуется в `MOEX`.
+
+```json
+{
+  "accountId": "a1b2c3d4-...",
+  "valuation": "125430.5",
+  "valuationCurrency": "RUB",
+  "totalShares": "27397",
+  "totalBonds": "0",
+  "totalEtf": "0",
+  "totalCurrencies": "98033.5",
+  "totalFutures": "0",
+  "expectedYieldPct": "-1.25",
+  "dailyYield": "-340.1",
+  "dailyYieldPct": "-0.27",
+  "balances": [
+    {
+      "currency": "RUB",
+      "available": "95533",
+      "blocked": "2500.5",
+      "total": "98033.5"
+    }
+  ],
+  "positions": [
+    {
+      "accountId": "a1b2c3d4-...",
+      "ticker": "SBER",
+      "venue": "MOEX",
+      "kind": "share",
+      "qty": "100",
+      "avgPrice": "275",
+      "currentPrice": "273.97",
+      "currency": "RUB",
+      "expectedYield": "-103",
+      "dailyYield": "-50.5",
+      "blocked": false
+    }
+  ]
 }
 ```
 
@@ -283,10 +347,14 @@ curl -s -X POST http://127.0.0.1:3921/api/place \
   -H 'content-type: application/json' \
   -d '{"ticker":"SBER","side":"buy","qtyLots":1,"price":"250.00"}'
 
-# 4. Список заявок песочницы (блоттер)
+# 4. Список счетов и портфель песочницы
+curl -s http://127.0.0.1:3921/api/accounts
+curl -s http://127.0.0.1:3921/api/portfolio
+
+# 5. Список заявок песочницы (блоттер)
 curl -s http://127.0.0.1:3921/api/orders
 
-# 5. Снятие заявки в песочнице (работает только при TINVEST_SANDBOX_LIVE=1)
+# 6. Снятие заявки в песочнице (работает только при TINVEST_SANDBOX_LIVE=1)
 curl -s -X POST http://127.0.0.1:3921/api/cancel \
   -H 'content-type: application/json' \
   -d '{"orderId":"<ID_ИЗ_ОТВЕТА>"}'

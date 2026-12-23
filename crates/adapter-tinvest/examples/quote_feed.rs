@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use desk_adapter_tinvest::{
-    cancel_sandbox_order, classify_request, list_sandbox_orders, load_candles, load_share,
-    place_sandbox_limit, run_quote_stream, sandbox_live_opt_in, snapshot, BoardHandle, FeedRoute,
+    cancel_sandbox_order, classify_request, list_sandbox_accounts, list_sandbox_orders,
+    load_candles, load_sandbox_portfolio, load_share, place_sandbox_limit, run_quote_stream,
+    sandbox_live_opt_in, snapshot, BoardHandle, FeedRoute,
 };
 use desk_core::{preview_limit_order_with_side, Side};
 use serde::Deserialize;
@@ -91,6 +92,10 @@ async fn handle(
             write_status(&mut socket, 200, "application/json", body.as_bytes()).await
         }
         FeedRoute::Orders => write_orders(&mut socket).await,
+        FeedRoute::Accounts => write_accounts(&mut socket).await,
+        FeedRoute::Portfolio { account_id } => {
+            write_portfolio(&mut socket, account_id.as_deref()).await
+        }
         FeedRoute::Candles { ticker, interval } => {
             write_candles(&mut socket, &ticker, &interval).await
         }
@@ -127,6 +132,70 @@ async fn handle(
                 404,
                 "application/json",
                 b"{\"error\":\"not found\"}",
+            )
+            .await
+        }
+    }
+}
+
+async fn write_accounts(socket: &mut tokio::net::TcpStream) -> Result<(), std::io::Error> {
+    match list_sandbox_accounts().await {
+        Ok(items) => {
+            let body = serde_json::json!({ "items": items });
+            write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
+        }
+        Err(err) => {
+            eprintln!("accounts failed: {err}");
+            write_status(
+                socket,
+                502,
+                "application/json",
+                b"{\"code\":\"Unavailable\",\"items\":[]}",
+            )
+            .await
+        }
+    }
+}
+
+async fn write_portfolio(
+    socket: &mut tokio::net::TcpStream,
+    account_id: Option<&str>,
+) -> Result<(), std::io::Error> {
+    match load_sandbox_portfolio(account_id).await {
+        Ok(Some(snapshot)) => {
+            write_status(
+                socket,
+                200,
+                "application/json",
+                serde_json::to_string(&snapshot)
+                    .unwrap_or_else(|_| "{}".into())
+                    .as_bytes(),
+            )
+            .await
+        }
+        Ok(None) => {
+            let empty = serde_json::json!({
+                "accountId": null,
+                "valuation": "0",
+                "valuationCurrency": "RUB",
+                "balances": [],
+                "positions": [],
+            });
+            write_status(
+                socket,
+                200,
+                "application/json",
+                empty.to_string().as_bytes(),
+            )
+            .await
+        }
+        Err(err) => {
+            eprintln!("portfolio failed: {err}");
+            write_status(
+                socket,
+                502,
+                "application/json",
+                b"{\"code\":\"Unavailable\"}",
             )
             .await
         }

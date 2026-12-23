@@ -9,6 +9,8 @@ pub enum FeedRoute {
     Stream,
     Status,
     Orders,
+    Accounts,
+    Portfolio { account_id: Option<String> },
     Candles { ticker: String, interval: String },
     Instrument { ticker: String },
     Preview,
@@ -24,6 +26,10 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("GET" | "HEAD", "/api/status") => FeedRoute::Status,
         ("GET" | "HEAD", "/api/stream") => FeedRoute::Stream,
         ("GET" | "HEAD", "/api/orders") => FeedRoute::Orders,
+        ("GET" | "HEAD", "/api/accounts") => FeedRoute::Accounts,
+        ("GET" | "HEAD", "/api/portfolio") => FeedRoute::Portfolio {
+            account_id: query_value(query, "accountId").filter(|v| !v.is_empty()),
+        },
         ("GET" | "HEAD", "/api/candles") => FeedRoute::Candles {
             ticker: query_value(query, "ticker").unwrap_or_default(),
             interval: query_value(query, "interval").unwrap_or_else(|| "D".into()),
@@ -80,6 +86,44 @@ mod tests {
         assert_eq!(classify_request("POST", "/api/orders"), FeedRoute::NotFound);
         assert_eq!(
             classify_request("DELETE", "/api/orders"),
+            FeedRoute::NotFound
+        );
+    }
+
+    #[test]
+    fn accounts_and_portfolio_routes_are_read_only() {
+        assert_eq!(
+            classify_request("GET", "/api/accounts"),
+            FeedRoute::Accounts
+        );
+        assert_eq!(
+            classify_request("HEAD", "/api/accounts"),
+            FeedRoute::Accounts
+        );
+        assert_eq!(
+            classify_request("POST", "/api/accounts"),
+            FeedRoute::NotFound
+        );
+        assert_eq!(
+            classify_request("GET", "/api/portfolio"),
+            FeedRoute::Portfolio { account_id: None }
+        );
+        assert_eq!(
+            classify_request("GET", "/api/portfolio?accountId="),
+            FeedRoute::Portfolio { account_id: None }
+        );
+        assert_eq!(
+            classify_request("GET", "/api/portfolio?accountId=acc-99"),
+            FeedRoute::Portfolio {
+                account_id: Some("acc-99".into()),
+            }
+        );
+        assert_eq!(
+            classify_request("POST", "/api/portfolio"),
+            FeedRoute::NotFound
+        );
+        assert_eq!(
+            classify_request("DELETE", "/api/portfolio"),
             FeedRoute::NotFound
         );
     }
