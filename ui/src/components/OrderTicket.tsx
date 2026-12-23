@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
 
 type PreviewIssue = { code: string; message: string };
@@ -19,17 +19,45 @@ type OrderTicketProps = {
   liveTrading: boolean;
 };
 
+/** The exact order a preview was run for, so a changed ticket needs a new check. */
+type PreviewKey = string;
+
+function previewKey(ticker: string, qtyLots: string, price: string): PreviewKey {
+  return JSON.stringify([ticker, qtyLots.trim(), price.trim()]);
+}
+
 export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
   const [qtyLots, setQtyLots] = useState("1");
   const [price, setPrice] = useState("");
   const [result, setResult] = useState<PreviewResponse | null>(null);
+  const [checkedKey, setCheckedKey] = useState<PreviewKey | null>(null);
   const [pending, setPending] = useState(false);
   const [placed, setPlaced] = useState<string | null>(null);
 
   const suggested = quote?.ask || quote?.last || "";
+  const effectivePrice = price || suggested;
+  const currentKey = previewKey(ticker, qtyLots, effectivePrice);
+
+  // Another instrument is another order: drop the old check and placement note.
+  useEffect(() => {
+    setResult(null);
+    setCheckedKey(null);
+    setPlaced(null);
+  }, [ticker]);
+
+  const previewOk = result?.ok === true && checkedKey === currentKey;
+  const canPlace = liveTrading && previewOk && !pending;
+
+  const placeHint = !liveTrading
+    ? "«Выставить» недоступно: live песочницы выключен. Нужен quote_feed с TINVEST_SANDBOX_LIVE=1."
+    : !previewOk
+      ? "«Выставить» станет доступно после успешной проверки «Проверить» для текущих лотов и цены."
+      : "«Выставить» отправит этот лимит в песочницу, не на боевой счёт.";
 
   async function check() {
     setPending(true);
+    setPlaced(null);
+    const key = currentKey;
     try {
       const response = await fetch("/api/preview", {
         method: "POST",
@@ -37,33 +65,21 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
         body: JSON.stringify({
           ticker,
           qtyLots: Number(qtyLots),
-          price: price || suggested,
+          price: effectivePrice,
         }),
       });
       setResult((await response.json()) as PreviewResponse);
+      setCheckedKey(key);
     } catch {
       setResult({ code: "Unavailable", dryRun: true });
+      setCheckedKey(null);
     } finally {
       setPending(false);
     }
   }
 
   async function place() {
-    if (!liveTrading) {
-      setPlaced(null);
-      setResult({
-        code: "LiveDisabled",
-        dryRun: true,
-        issues: [
-          {
-            code: "LiveDisabled",
-            message:
-              "Live песочницы в этом окне выключен. Нужен quote_feed с TINVEST_SANDBOX_LIVE=1.",
-          },
-        ],
-      });
-      return;
-    }
+    if (!canPlace) return;
     setPending(true);
     setPlaced(null);
     try {
@@ -73,7 +89,7 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
         body: JSON.stringify({
           ticker,
           qtyLots: Number(qtyLots),
-          price: price || suggested,
+          price: effectivePrice,
         }),
       });
       const body = (await response.json()) as PreviewResponse & {
@@ -83,15 +99,18 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
       };
       if (body.orderId) {
         setResult(null);
+        setCheckedKey(null);
         setPlaced(
           `Песочница приняла заявку ${body.orderId}, статус ${body.status ?? "new"}. Исполнение только внутри песочницы.`,
         );
       } else {
         setPlaced(null);
         setResult(body);
+        setCheckedKey(null);
       }
     } catch {
       setResult({ code: "Unavailable", dryRun: true });
+      setCheckedKey(null);
     } finally {
       setPending(false);
     }
@@ -133,14 +152,18 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
         </button>
         <button
           type="button"
-          disabled={pending}
-          title="Лимит уйдёт в песочницу, не на боевой счёт."
+          disabled={!canPlace}
+          title={placeHint}
+          aria-describedby="place-hint"
           onClick={() => void place()}
-          className="h-8 rounded-sm border border-[var(--color-line)] px-3 text-[var(--color-text)] disabled:opacity-50"
+          className="h-8 rounded-sm border border-[var(--color-line)] px-3 text-[var(--color-text)] disabled:cursor-not-allowed disabled:text-[var(--color-muted)]"
         >
           {pending ? "Отправляю…" : "Выставить"}
         </button>
       </div>
+      <p id="place-hint" className="text-[11px] leading-snug text-[var(--color-muted)]">
+        {placeHint}
+      </p>
       {placed && (
         <p className="font-mono text-[11px] leading-snug text-[var(--color-text)]">{placed}</p>
       )}
@@ -150,9 +173,13 @@ export function OrderTicket({ ticker, quote, liveTrading }: OrderTicketProps) {
             ? result.issues!.map((issue) => `${issue.code}: ${issue.message}`).join(" ")
             : result.code
               ? `Ошибка ${result.code}. Заявка не отправлена.`
-              : result.ok
-                ? `Проверка прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Нажмите «Выставить», чтобы отправить лимит в песочницу.`
-                : "Проверка не прошла."}
+              : result.ok && checkedKey !== currentKey
+                ? "Лоты, цена или бумага изменились после проверки. Нажмите «Проверить» ещё раз."
+                : result.ok
+                  ? `Проверка прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Заявка не отправлена.${
+                      liveTrading ? " Нажмите «Выставить», чтобы отправить лимит в песочницу." : ""
+                    }`
+                  : "Проверка не прошла."}
         </p>
       )}
     </form>

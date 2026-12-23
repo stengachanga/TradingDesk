@@ -13,8 +13,9 @@ token is not used in this MVP. A sandbox token stays on your machine.
 Полная спецификация полей и возможностей (домен, MCP, UI, режимы live/dry-run):
 [docs/spec-ru.md](docs/spec-ru.md).
 
-Ревью спеки ведётся в OpenSpec, не в Speckit. Текущее ревью старта:
-`openspec/changes/review-mvp-start`. Список дыр до первой строки адаптера:
+Ревью спеки ведётся в OpenSpec, не в Speckit. Выполненные ревью, включая
+`review-mvp-start` и `sandbox-live-orders`, лежат в `openspec/changes/archive/`,
+а их требования — в `openspec/specs/`. Список дыр до первой строки адаптера:
 [docs/start-gap-ru.md](docs/start-gap-ru.md). Проверка: `npx openspec validate --all --strict`.
 
 ## How to run
@@ -90,18 +91,21 @@ cargo run -p desk-adapter-tinvest --example quote_feed
 
 That listens on `127.0.0.1:3921`. `npm run dev` in `ui/` proxies `/api` to it, so the watchlist shows bid, ask, and last, and the chart loads candles. Depth is 1 and is not drawn as a ladder. «Проверить» only previews a limit order. «Выставить» sends a sandbox limit when `TINVEST_SANDBOX_LIVE=1` in the local `.env`. The production host stays closed.
 
-## What this repo is (bootstrap)
+## What this repo is
 
 | Path | Role |
 | --- | --- |
-| `crates/core` | Domain types. Instrument = `ticker` + `venue`. |
+| `crates/core` | Domain types. Instrument = `ticker` + `venue`. Limit-order preview (lot, price step, notional). |
 | `crates/engine` | OMS / market-data bus stub. Live routing hardcoded off. |
+| `crates/adapter-tinvest` | T-Invest **sandbox** gRPC client: search, last price, candles, one BBO stream, sandbox limit place/cancel behind `TINVEST_SANDBOX_LIVE=1`. The `quote_feed` example serves the local feed on `127.0.0.1:3921`. |
 | `apps/desktop` | Tauri 2 shell (Win / macOS / Linux). |
-| `ui` | React + TypeScript + Tailwind. |
+| `ui` | React + TypeScript + Tailwind: watchlist, candle chart, order ticket («Проверить» / «Выставить»). |
+| `docs/` | Russian specification (`spec-ru.md`) and the start-gap note. |
+| `openspec/` | Spec review: main specs and changes. |
 | `strategies/` | Future examples; not the engine. |
 
-T-Invest adapter, MCP, DOM, robots, and TRANSAQ/QUIK are **not** in this
-slice. CI checks the workspace on three OSes and rejects AGPL dependencies.
+MCP, the blotter, portfolio, DOM, robots, and TRANSAQ/QUIK are **not** in this
+slice yet. CI checks the workspace on three OSes and rejects AGPL dependencies.
 
 ## License
 

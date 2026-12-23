@@ -193,6 +193,7 @@ mod tests {
         assert_eq!(allow_sandbox_place(true, false), Ok(()));
     }
 
+    #[test]
     fn bad_price_text_is_invalid() {
         let outcome = preview_limit_order(1, "10,5", "0.01", 1);
         assert!(outcome

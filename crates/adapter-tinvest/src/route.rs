@@ -1,4 +1,6 @@
-//! HTTP routes for the loopback feed. There is no order-placement path.
+//! HTTP routes for the loopback feed. `POST /api/place` and `POST /api/cancel` exist,
+//! but they reach the sandbox only when the explicit opt-in `TINVEST_SANDBOX_LIVE=1` is set.
+//! The production host stays closed.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeedRoute {
@@ -61,6 +63,7 @@ mod tests {
         assert_eq!(classify_request("POST", "/api/order"), FeedRoute::NotFound);
     }
 
+    #[test]
     fn preview_and_candles_are_explicit() {
         assert_eq!(classify_request("POST", "/api/preview"), FeedRoute::Preview);
         assert_eq!(
