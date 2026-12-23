@@ -12,7 +12,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v0.6.0)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v0.7.0)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
 - **Ревью спецификаций в OpenSpec:** завершённые change лежат в `openspec/changes/archive/`, актуальные требования — в `openspec/specs/`. Проверка: `npx openspec validate --all --strict`.
@@ -62,7 +62,7 @@ cargo run -p desk-adapter-tinvest --example sandbox_smoke
 cargo run -p desk-adapter-tinvest --example quote_feed
 ```
 
-Listens on `http://127.0.0.1:3921` (loopback only). Serves live BBO (`/api/stream`, depth 1 — not a DOM), candles (`/api/candles`), sandbox orders (`/api/orders`), local order preview (`/api/preview`), and sandbox limit place/cancel (`/api/place`, `/api/cancel` behind `TINVEST_SANDBOX_LIVE=1`).
+Listens on `http://127.0.0.1:3921` (loopback only). Serves live BBO (`/api/stream`, depth 1 — not a DOM), instrument search (`/api/instruments/search`), full instrument cards (`/api/instrument`), candles (`/api/candles`), sandbox accounts & portfolio (`/api/accounts`, `/api/portfolio`), sandbox orders (`/api/orders`), local order preview (`/api/preview`), and sandbox limit place/cancel (`/api/place`, `/api/cancel` behind `TINVEST_SANDBOX_LIVE=1`), all using the unified `ApiError` envelope.
 
 ### 2. Start the Web UI preview (browser)
 
@@ -126,16 +126,16 @@ npx openspec validate --all --strict
 
 | Path | Role |
 | --- | --- |
-| `crates/core` | Domain types (`InstrumentId` = `ticker` + `venue`, `Side`, `DecimalString`) and local limit-order preview (`preview_limit_order_with_side`). |
-| `crates/engine` | OMS / market-data bus stub. Live routing hardcoded off. |
+| `crates/core` | Domain types (`InstrumentId` = `ticker` + `venue`, `Instrument`, `Side`, `DecimalString`, `ApiError`/`ErrorCode`) and local limit-order preview (`preview_limit_order_with_side`). |
+| `crates/engine` | OMS state machine (`OmsStore`, §14.1 transitions, `reconcile_snapshot` from authoritative broker snapshots). Live routing hardcoded off. |
 | `crates/adapter-tinvest` | T-Invest **sandbox** gRPC client: search, last price, candles, single BBO stream, order listing (`GetSandboxOrders`), and sandbox limit place/cancel (Buy/Sell) behind `TINVEST_SANDBOX_LIVE=1`. Includes `quote_feed` and `sandbox_smoke` examples. |
 | `apps/desktop` | Tauri 2 shell (Windows / macOS / Linux). |
-| `ui` | React + TypeScript + Tailwind: watchlist, Lightweight Charts candle pane, Buy/Sell order ticket, and sandbox order blotter with cancel. |
+| `ui` | React + TypeScript + Tailwind: TopBar connection status, instrument search + watchlist, full instrument card, Lightweight Charts candle pane, Buy/Sell order ticket, blotter with status filters/details/cancel, portfolio tab, and unified `ErrorBanner`. |
 | `docs/` | Russian specification (`spec-ru.md`), local feed API guide (`local-feed-api-ru.md`), and start-gap note. |
 | `openspec/` | Spec review: active `openspec/specs/` and archived changes. |
 | `strategies/` | Future examples; not the engine. |
 
-OMS reconciliation (M8), MCP v1 (M11), DOM, robots, and TRANSAQ/QUIK are **not** in this slice yet. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
+Only **MCP v1 (M11)** remains for full MVP completion; DOM, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
 
 ## License
 

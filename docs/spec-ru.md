@@ -1,6 +1,6 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 0.6.0  
+**Версия документа:** 0.7.0  
 **Дата:** 24 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
@@ -40,16 +40,16 @@
 
 **Время** — ISO-8601 UTC с суффиксом `Z` (`2026-12-08T16:24:00.000Z`).
 
-### 0.1. Текущее состояние (факт кода на 23 декабря 2026)
+### 0.1. Текущее состояние (факт кода на 24 декабря 2026)
 
 | Область | Что есть в коде | Где |
 | --- | --- | --- |
 | Оболочка | Tauri 2 и web preview, sample-вочлист, TopBar, StatusBar | `apps/desktop`, `ui` |
-| Адаптер песочницы | Свой gRPC-клиент T-Invest sandbox: поиск `SBER`/`TQBR`, последняя цена, свечи, один поток BBO глубины 1, выставление и снятие лимита в песочнице | `crates/adapter-tinvest` |
-| Локальный feed | `quote_feed` на `127.0.0.1:3921`: `GET /api/status`, `/api/quotes`, `/api/stream`, `/api/candles`, `/api/instrument`, `GET /api/accounts`, `GET /api/portfolio`, `GET /api/orders`, `POST /api/preview`, `/api/place`, `/api/cancel` (подробно: [docs/local-feed-api-ru.md](local-feed-api-ru.md)) | `crates/adapter-tinvest/examples/quote_feed.rs` |
-| Экран | Живые bid/ask/last в вочлисте и на графике, свечи с выбором интервала, тикет с выбором Buy/Sell, нижняя панель со вкладками «Заявки» (блоттер с отменой) и «Портфель» (счета, оценка, деньги, позиции) | `ui/src` |
+| Адаптер песочницы | Свой gRPC-клиент T-Invest sandbox: поиск инструментов (`FindInstrument`), полная карточка (`GetInstrumentBy`), последняя цена, свечи, один поток BBO глубины 1, счета, портфель/позиции, снимок заявок, выставление и снятие лимита в песочнице, единый конверт ошибок `ApiError` | `crates/adapter-tinvest` |
+| Локальный feed | `quote_feed` на `127.0.0.1:3921`: `GET /api/status`, `/api/quotes`, `/api/stream`, `/api/instruments/search`, `/api/instrument`, `/api/candles`, `/api/accounts`, `/api/portfolio`, `/api/orders`, `POST /api/preview`, `/api/place`, `/api/cancel` с единым конвертом ошибок §5.4 (подробно: [docs/local-feed-api-ru.md](local-feed-api-ru.md)) | `crates/adapter-tinvest/examples/quote_feed.rs` |
+| Экран | Статус подключения в TopBar, поиск инструментов (`InstrumentSearch`) с добавлением в вочлист, полная карточка бумаги (`InstrumentCard`), живые bid/ask/last, свечи, тикет Buy/Sell, вкладки «Заявки» (блоттер с фильтрами статусов, деталями и отменой) и «Портфель», единый `ErrorBanner` | `ui/src` |
 | Sandbox-live | Выключен по умолчанию. Включается только `TINVEST_SANDBOX_LIVE=1` в окружении или локальном `.env`. Боевой хост закрыт | `session.rs`, `orders.rs` |
-| Ещё нет | Поиск инструментов (`W-search`), карточка (`W-card`), OMS с реконсиляцией (M8), настройки (`W-settings`), MCP v1 (M11) | — |
+| Ещё нет | MCP v1 (M11) — единственный оставшийся срез до полного завершения MVP | — |
 
 Прогресс фич MVP — в §25.1, колонка «Состояние».
 
@@ -922,18 +922,18 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 
 | ID | Фича | Сдано, когда | Виджет | Состояние |
 | --- | --- | --- | --- | --- |
-| M1 | Подключение sandbox-токена | Токен в keychain или локальном файле вне git. Статус `connected`. Ошибка `Unauthenticated` с кодом | `W-settings` | частично: токен читается из локального `.env` или окружения; keychain и `W-settings` нет; статус `connected` в UI не показан |
-| M2 | Поиск инструмента | `find_instruments` по ticker / isin / venue / kind. Пусто → `{ items: [] }`. Несколько листингов — несколько строк | `W-search`, `W-watch` | частично: адаптер ищет тикер на `TQBR`; виджета поиска нет, вочлист — sample |
-| M3 | Карточка инструмента | `get_instrument` отдаёт lot, priceStep, isin, figi, tradingStatus | `W-card` | частично: `ShareBy` даёт lot и priceStep для preview; карточки в UI нет |
+| M1 | Подключение sandbox-токена | Токен в keychain или локальном файле вне git. Статус `connected`. Ошибка `Unauthenticated` с кодом | `W-top`, `W-settings` | сделано: токен из локального `.env`/окружения, `/api/status` отдаёт `tokenConfigured`, в `TopBar` показаны `Connected`/`Connecting`/`Disconnected` и бейдж `No token`, ошибка маппится в `Unauthenticated` |
+| M2 | Поиск инструмента | `find_instruments` по ticker / isin / venue / kind. Пусто → `{ items: [] }`. Несколько листингов — несколько строк | `W-search`, `W-watch` | сделано: `search_instruments` + `GET /api/instruments/search`, виджет `InstrumentSearch` добавляет бумаги в вочлист по `ticker:venue` |
+| M3 | Карточка инструмента | `get_instrument` отдаёт lot, priceStep, isin, figi, tradingStatus | `W-card` | сделано: `load_instrument_card` (`GetInstrumentBy`) + `GET /api/instrument?ticker=…&venue=…`, панель `InstrumentCard` с lot, priceStep, currency, classCode, ISIN, tradingStatus и вторичным FIGI |
 | M4 | Свечи | `get_candles`, интервалы §10, график Lightweight Charts, пустое окно остаётся пустым состоянием | `W-chart` | сделано |
 | M5 | BBO | `get_quote` заполняет bid/ask/last. В ответе нет лестницы `bids`/`asks` | `W-watch`, `W-chart` | сделано: один поток глубины 1, лестницы нет |
 | M6 | Счета | `get_accounts`. Выбранный `accountId` фильтрует деньги и позиции той же строкой, что «все счета» | `W-account` | сделано: `GET /api/accounts`, маппинг `map_account` и выбор счёта во вкладке «Портфель» |
 | M7 | Портфель | `get_balances`, `get_portfolio`, `get_positions`. Пустой счёт — пустые таблицы | `W-portfolio` | сделано: `GET /api/portfolio` (опц. `?accountId=…`), мапперы `map_balances`/`map_portfolio`/`map_position`, вкладка «Портфель» в UI |
-| M8 | OMS лимитной заявки | Состояния §14.1. После реконнекта снимок с брокера, не из памяти UI | — (движок) | не начато |
+| M8 | OMS лимитной заявки | Состояния §14.1. После реконнекта снимок с брокера, не из памяти UI | `W-blotter`, `crates/engine` | сделано: `OmsStore` в `crates/engine` с машиной состояний §14.1 и `reconcile_snapshot`, `GET /api/orders?accountId=…`, в `Blotter` — бейджи статусов, фильтры и панель деталей заявки |
 | M9 | Проверка заявки | `preview_order` / `place_order` с `dryRun: true` считает лот, шаг цены, деньги и площадку. Книга не меняется | `W-ticket` | сделано: `POST /api/preview` и кнопка «Проверить» |
 | M10 | Заявка в sandbox | `place_order` с `dryRun: false` проходит только при `liveTrading`. Иначе `LiveDisabled`. Снятие — `cancel_order`, тоже dry-run по умолчанию | `W-ticket`, `W-blotter`, `W-settings` | сделано: Buy/Sell в тикете и API, `POST /api/place`, `GET /api/orders`, `POST /api/cancel` за `TINVEST_SANDBOX_LIVE=1`, блоттер с кнопкой «Отменить» (`W-settings` остаётся в M1) |
 | M11 | MCP v1 | Tools §16.1 с теми же полями, что UI. Ошибка — `isError` и код §6 | — (stdio) | не начато |
-| M12 | Конверт ошибок в UI | Баннер виджета показывает `code` и `message`, sample-список при ошибке сети не подменяется | все виджеты MVP | частично: тикет и вочлист показывают код и текст ошибки; общего баннера нет |
+| M12 | Конверт ошибок в UI | Баннер виджета показывает `code` и `message`, sample-список при ошибке сети не подменяется | все виджеты MVP (`ErrorBanner`) | сделано: `ApiError` / `ErrorCode` в `crates/core`, маппинг на всех `/api/*` маршрутах, общий `ErrorBanner` во всех виджетах UI без подмены sample-вочлиста |
 
 | ID | Виджет | Поведение, которое появляется в MVP |
 | --- | --- | --- |

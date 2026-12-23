@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Blotter } from "@/components/Blotter";
-import { Portfolio } from "@/components/Portfolio";
 import { ChartPane } from "@/components/ChartPane";
+import { Portfolio } from "@/components/Portfolio";
 import { StatusBar } from "@/components/StatusBar";
 import { TopBar } from "@/components/TopBar";
 import { Watchlist } from "@/components/Watchlist";
+import type { ApiErrorEnvelope } from "@/lib/errors";
 import { indexQuotes, type LiveQuote, type QuoteBoard } from "@/lib/quotes";
 import { readAppStatus, type AppStatus } from "@/lib/status";
 import {
@@ -21,13 +22,25 @@ const FALLBACK_STATUS: AppStatus = {
 
 export default function App() {
   const [status, setStatus] = useState<AppStatus>(FALLBACK_STATUS);
+  const [rows, setRows] = useState<WatchlistRow[]>(SAMPLE_WATCHLIST);
   const [selected, setSelected] = useState<WatchlistRow>(DEFAULT_WATCHLIST_ROW);
   const [quotes, setQuotes] = useState<Map<string, LiveQuote>>(new Map());
   const [feed, setFeed] = useState<"loading" | "live" | "offline">("loading");
-  const [feedError, setFeedError] = useState<string | null>(null);
+  const [feedError, setFeedError] = useState<ApiErrorEnvelope | null>(null);
   const [liveTrading, setLiveTrading] = useState(false);
+  const [tokenConfigured, setTokenConfigured] = useState<boolean | null>(null);
   const [ordersRefresh, setOrdersRefresh] = useState(0);
   const [bottomTab, setBottomTab] = useState<"orders" | "portfolio">("orders");
+
+  const handleAddAndSelect = useCallback((row: WatchlistRow) => {
+    setRows((prev) => {
+      const exists = prev.some(
+        (item) => item.ticker === row.ticker && item.venue === row.venue,
+      );
+      return exists ? prev : [row, ...prev];
+    });
+    setSelected(row);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -44,11 +57,19 @@ export default function App() {
     const pull = () => {
       fetch("/api/status")
         .then((response) => response.json())
-        .then((body: { liveTrading?: boolean }) => {
-          if (!cancelled) setLiveTrading(Boolean(body.liveTrading));
+        .then((body: { liveTrading?: boolean; tokenConfigured?: boolean }) => {
+          if (!cancelled) {
+            setLiveTrading(Boolean(body.liveTrading));
+            if (typeof body.tokenConfigured === "boolean") {
+              setTokenConfigured(body.tokenConfigured);
+            }
+          }
         })
         .catch(() => {
-          if (!cancelled) setLiveTrading(false);
+          if (!cancelled) {
+            setLiveTrading(false);
+            setTokenConfigured(null);
+          }
         });
     };
     pull();
@@ -65,14 +86,27 @@ export default function App() {
       const board = JSON.parse(raw) as QuoteBoard;
       setQuotes(indexQuotes(board.items));
       setFeed(board.items.length > 0 ? "live" : "loading");
-      setFeedError(board.error);
+      setFeedError(
+        board.error
+          ? {
+              isError: true,
+              code: "Unavailable",
+              message: board.error,
+              retryable: true,
+            }
+          : null,
+      );
     };
     source.onmessage = (event) => apply(event.data);
     source.onerror = () => {
       setFeed("offline");
-      setFeedError(
-        "Поток котировок недоступен. Запустите quote_feed и оставьте токен в локальном .env.",
-      );
+      setFeedError({
+        isError: true,
+        code: "Unavailable",
+        message:
+          "Поток котировок недоступен. Запустите quote_feed и проверьте токен в локальном .env.",
+        retryable: true,
+      });
     };
     return () => source.close();
   }, []);
@@ -80,16 +114,21 @@ export default function App() {
   const selectedQuote = quotes.get(`${selected.ticker}:${selected.venue}`);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg)]">
-      <TopBar status={{ ...status, liveTrading }} />
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[300px_minmax(0,1fr)]">
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--color-bg)] text-[var(--color-text)]">
+      <TopBar
+        status={{ ...status, liveTrading }}
+        feed={feed}
+        tokenConfigured={tokenConfigured}
+      />
+      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[280px_1fr]">
         <Watchlist
-          rows={SAMPLE_WATCHLIST}
+          rows={rows}
           quotes={quotes}
           feed={feed}
           feedError={feedError}
           selected={selected}
           onSelect={setSelected}
+          onAddAndSelect={handleAddAndSelect}
         />
         <div className="flex min-h-0 flex-col">
           <ChartPane

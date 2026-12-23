@@ -1,3 +1,6 @@
+import { ErrorBanner } from "@/components/ErrorBanner";
+import { InstrumentSearch } from "@/components/InstrumentSearch";
+import type { ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice, quoteKey, type LiveQuote } from "@/lib/quotes";
 import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
@@ -6,9 +9,10 @@ type WatchlistProps = {
   rows: WatchlistRow[];
   quotes: Map<string, LiveQuote>;
   feed: "loading" | "live" | "offline";
-  feedError: string | null;
+  feedError: ApiErrorEnvelope | null;
   selected: WatchlistRow;
   onSelect: (row: WatchlistRow) => void;
+  onAddAndSelect: (row: WatchlistRow) => void;
 };
 
 export function Watchlist({
@@ -18,6 +22,7 @@ export function Watchlist({
   feedError,
   selected,
   onSelect,
+  onAddAndSelect,
 }: WatchlistProps) {
   return (
     <aside className="flex min-h-0 flex-col border-b border-[var(--color-line)] bg-[var(--color-panel)] md:border-b-0 md:border-r">
@@ -29,6 +34,8 @@ export function Watchlist({
           {feed === "live" ? "live" : feed === "loading" ? "loading" : "offline"}
         </span>
       </div>
+      <InstrumentSearch onAddAndSelect={onAddAndSelect} />
+      {feedError && <ErrorBanner error={feedError} />}
       <div className="grid grid-cols-[1fr_auto_4.5rem_4.5rem] gap-x-2 px-3 py-1.5 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
         <span>Ticker</span>
         <span>Venue</span>
@@ -73,18 +80,12 @@ export function Watchlist({
         })}
       </ul>
       <p className="border-t border-[var(--color-line)] px-3 py-2 text-[10px] leading-snug text-[var(--color-muted)]">
-        {feedError ? (
-          feedError
-        ) : (
-          <>
-            Цены приходят одним потоком песочницы. Прочерк значит, что цены ещё
-            не было. Идентичность{" "}
-            <span className="font-mono text-[var(--color-text)]">
-              {instrumentLabel(selected)}
-            </span>
-            , не FIGI и не лестница стакана.
-          </>
-        )}
+        Цены приходят одним потоком песочницы. Прочерк значит, что цены ещё не
+        было. Идентичность{" "}
+        <span className="font-mono text-[var(--color-text)]">
+          {instrumentLabel(selected)}
+        </span>
+        , не FIGI и не лестница стакана.
       </p>
     </aside>
   );

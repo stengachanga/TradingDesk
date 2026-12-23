@@ -20,14 +20,22 @@ pub mod api {
 }
 
 mod bbo;
+mod errors;
 mod history;
+mod instruments;
 mod orders;
 mod portfolio;
 mod route;
 mod session;
 mod stream;
 
+pub use errors::{classify_adapter_error, map_tonic_status};
 pub use history::{load_candles, load_share, CandleBar, ShareFacts};
+pub use instruments::{
+    class_code_for_venue, filter_instruments, load_instrument_card, map_full_instrument,
+    map_instrument_kind, map_instrument_short, map_trading_status, parse_instrument_kind,
+    search_instruments, InstrumentSearchFilter,
+};
 pub use orders::{
     cancel_sandbox_order, list_sandbox_orders, map_order_state, order_direction,
     place_sandbox_limit, PlacedOrder, SandboxOrder,

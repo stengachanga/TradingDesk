@@ -21,6 +21,31 @@
 
 ---
 
+## 1.1. Единый конверт ошибок (§5.4 и §6)
+
+Все маршруты локального feed при ошибке возвращают единый JSON-конверт `ApiError` с соответствующим HTTP-статусом (`400`, `401`, `403`, `404`, `409`, `503`, `504`, `500`):
+
+```json
+{
+  "isError": true,
+  "code": "Unauthenticated",
+  "message": "Токен песочницы не задан или отклонён брокером. Проверьте TINVEST_SANDBOX_TOKEN в локальном .env.",
+  "details": {
+    "operation": "get_instrument",
+    "ticker": "SBER"
+  },
+  "retryable": false
+}
+```
+
+- `isError`: всегда `true`.
+- `code`: машинный код из §6 (`NotFound`, `InvalidArgument`, `InvalidFilter`, `Timeout`, `Unavailable`, `Unauthenticated`, `PermissionDenied`, `LiveDisabled`, `Rejected`, `Internal` и др.).
+- `message`: человекочитаемый текст на русском языке без токенов, секретов и стектрейсов.
+- `details`: опциональный словарь уточнений (`operation`, `ticker`, `orderId`).
+- `retryable`: `true` только для `Timeout`, `Unavailable`, `Internal`.
+
+---
+
 ## 2. Таблица маршрутов
 
 | Метод | Путь | Назначение | Требует `TINVEST_SANDBOX_LIVE=1` |
@@ -358,4 +383,80 @@ curl -s http://127.0.0.1:3921/api/orders
 curl -s -X POST http://127.0.0.1:3921/api/cancel \
   -H 'content-type: application/json' \
   -d '{"orderId":"<ID_ИЗ_ОТВЕТА>"}'
+```
+
+
+### `GET /api/instruments/search` (M2)
+
+Поиск инструментов в песочнице T-Invest через `FindInstrument`. Поддерживает параметры запроса: `q` (или `query`), `ticker`, `isin`, `venue`, `kind` (`share`, `bond`, `etf`, `future`, `option`, `currency`, `metal`, `index`, `other`), `limit` (по умолчанию 50, максимум 200). Несколько листингов одного ISIN не сливаются. Отсутствие совпадений возвращает `200` с `{"items": []}`.
+
+```bash
+curl -s "http://127.0.0.1:3921/api/instruments/search?q=SBER&kind=share&limit=10"
+```
+
+Пример ответа:
+
+```json
+{
+  "items": [
+    {
+      "ticker": "SBER",
+      "venue": "MOEX",
+      "name": "Сбер Банк",
+      "isin": "RU0009029540",
+      "figi": "BBG004730N88",
+      "brokerInstrumentId": "e6123145-9665-43e0-8413-cd61b8aa9b13",
+      "classCode": "TQBR",
+      "kind": "share",
+      "currency": "",
+      "lot": 10,
+      "tradingStatus": "unknown",
+      "apiTradeAvailable": true,
+      "forQualInvestor": false
+    }
+  ]
+}
+```
+
+### `GET /api/instrument?ticker=SBER&venue=MOEX` (M3)
+
+Полная карточка инструмента через `GetInstrumentBy`. Параметр `venue` опционален (`MOEX` или отсутствие маппятся в `TQBR`; иные площадки передаются как `class_code` без подмены).
+
+```bash
+curl -s "http://127.0.0.1:3921/api/instrument?ticker=SBER&venue=MOEX"
+```
+
+Пример ответа:
+
+```json
+{
+  "ticker": "SBER",
+  "venue": "MOEX",
+  "name": "Сбер Банк",
+  "isin": "RU0009029540",
+  "figi": "BBG004730N88",
+  "brokerInstrumentId": "e6123145-9665-43e0-8413-cd61b8aa9b13",
+  "classCode": "TQBR",
+  "kind": "share",
+  "currency": "RUB",
+  "lot": 10,
+  "priceStep": "0.01",
+  "tradingStatus": "trading",
+  "apiTradeAvailable": true,
+  "forQualInvestor": false,
+  "exchange": "MOEX_EVENING_WEEKEND"
+}
+```
+
+### `GET /api/status` (обновлено в M1/M12)
+
+Дополнительно возвращает булево поле `tokenConfigured` (`true`/`false`), никогда не раскрывая само значение токена:
+
+```json
+{
+  "liveTrading": false,
+  "brokerEnv": "sandbox",
+  "product": "Desk Terminal",
+  "tokenConfigured": true
+}
 ```

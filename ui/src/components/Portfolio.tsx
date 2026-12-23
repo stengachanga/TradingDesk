@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { ErrorBanner } from "@/components/ErrorBanner";
+import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
 
@@ -79,7 +81,7 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [snapshot, setSnapshot] = useState<PortfolioSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiErrorEnvelope | null>(null);
 
   const loadAll = useCallback(
     async (accountOverride?: string, silent = false) => {
@@ -106,16 +108,25 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
           : "/api/portfolio";
         const portResp = await fetch(url);
         const portBody = (await portResp.json()) as PortfolioSnapshot;
-        if (!portResp.ok || portBody.code) {
+        if (!portResp.ok || isApiErrorBody(portBody)) {
           setError(
-            `Ошибка ${portBody.code ?? "Unavailable"}: не удалось загрузить портфель песочницы.`,
+            extractApiError(
+              portBody,
+              "Unavailable",
+              "Не удалось загрузить портфель песочницы.",
+            ),
           );
         } else {
           setSnapshot(portBody);
           setError(null);
         }
       } catch {
-        setError("Unavailable: локальный feed не отвечает на /api/portfolio.");
+        setError({
+          isError: true,
+          code: "Unavailable",
+          message: "Локальный feed не отвечает на /api/portfolio.",
+          retryable: true,
+        });
       } finally {
         if (!silent) setLoading(false);
       }
@@ -208,9 +219,10 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
       </div>
 
       {error && (
-        <p className="border-b border-[var(--color-line)] px-3 py-1 font-mono text-[11px] text-[var(--color-ask)]">
-          {error}
-        </p>
+        <ErrorBanner
+          error={error}
+          onRetry={() => void loadAll(selectedAccountId, false)}
+        />
       )}
 
       <div className="min-h-0 flex-1 overflow-auto">
