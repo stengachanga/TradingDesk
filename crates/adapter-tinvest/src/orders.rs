@@ -25,9 +25,20 @@ pub struct PlacedOrder {
 }
 
 pub fn new_client_order_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u64(seq);
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(seq.wrapping_add(1));
+
     let mut bytes = [0_u8; 16];
-    let mut file = std::fs::File::open("/dev/urandom").expect("urandom");
-    std::io::Read::read_exact(&mut file, &mut bytes).expect("urandom read");
+    bytes[..8].copy_from_slice(&h1.finish().to_le_bytes());
+    bytes[8..].copy_from_slice(&h2.finish().to_le_bytes());
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     format!(

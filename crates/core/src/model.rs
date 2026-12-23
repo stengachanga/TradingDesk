@@ -348,6 +348,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn price_step_rejects_a_non_multiple() {
         let price = DecimalString("273.971".into());
         let step = DecimalString("0.01".into());
