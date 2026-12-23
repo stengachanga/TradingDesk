@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Blotter } from "@/components/Blotter";
 import { ChartPane } from "@/components/ChartPane";
 import { StatusBar } from "@/components/StatusBar";
 import { TopBar } from "@/components/TopBar";
@@ -24,6 +25,7 @@ export default function App() {
   const [feed, setFeed] = useState<"loading" | "live" | "offline">("loading");
   const [feedError, setFeedError] = useState<string | null>(null);
   const [liveTrading, setLiveTrading] = useState(false);
+  const [ordersRefresh, setOrdersRefresh] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -87,11 +89,19 @@ export default function App() {
           selected={selected}
           onSelect={setSelected}
         />
-        <ChartPane
-          instrument={selected}
-          quote={selectedQuote}
-          liveTrading={liveTrading}
-        />
+        <div className="flex min-h-0 flex-col">
+          <ChartPane
+            instrument={selected}
+            quote={selectedQuote}
+            liveTrading={liveTrading}
+            onOrderPlaced={() => setOrdersRefresh((n) => n + 1)}
+          />
+          <Blotter
+            liveTrading={liveTrading}
+            feed={feed}
+            refreshNonce={ordersRefresh}
+          />
+        </div>
       </div>
       <StatusBar status={{ ...status, liveTrading }} feed={feed} />
     </div>

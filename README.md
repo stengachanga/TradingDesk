@@ -2,27 +2,71 @@
 
 Open-source desktop trading terminal for Windows, macOS, and Linux. Apache-2.0.
 
-Public clone: [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk).
+Public repository: [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk).
 
-This is **our** UI and product shell (watchlist, chart pane, later ticket, MCP).
+This is **our** UI and product shell (watchlist, candle chart, order ticket, blotter, and later portfolio & MCP).
 It is **not** a QUIK, TWS, or MetaTrader clone, and it does not fork StockSharp.
 
-Live trading is **off**. Orders default to dry-run. A production T-Invest
-token is not used in this MVP. A sandbox token stays on your machine.
+Live trading is **off** by default. Orders default to dry-run. A production T-Invest
+token is not used in this MVP and is refused before opening a socket. A sandbox token stays on your machine.
 
-Полная спецификация полей и возможностей (домен, MCP, UI, режимы live/dry-run):
-[docs/spec-ru.md](docs/spec-ru.md).
+## Documentation
 
-Ревью спеки ведётся в OpenSpec, не в Speckit. Выполненные ревью, включая
-`review-mvp-start` и `sandbox-live-orders`, лежат в `openspec/changes/archive/`,
-а их требования — в `openspec/specs/`. Список дыр до первой строки адаптера:
-[docs/start-gap-ru.md](docs/start-gap-ru.md). Проверка: `npx openspec validate --all --strict`.
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v0.5.0)
+- **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
+- **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
+- **Ревью спецификаций в OpenSpec:** завершённые change лежат в `openspec/changes/archive/`, актуальные требования — в `openspec/specs/`. Проверка: `npx openspec validate --all --strict`.
+
+## Prerequisites
+
+- **Rust:** 1.92+ (pinned in `rust-toolchain.toml` / CI: `1.100.1`)
+- **Node.js:** 22+
+- **Desktop (Tauri 2) only:** [Tauri 2 OS webview libraries](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf pkg-config
+```
+
+## Sandbox token & safety opt-in (`.env`)
+
+The adapter can open a TLS channel to the T-Invest sandbox without a token. Search,
+candles, quotes, order listing, and sandbox orders need a **sandbox** token that only you can issue:
+
+1. On a computer, open [Управление токенами Invest API](https://www.tbank.ru/invest/settings/api/) and sign in. (The phone site often redirects to the app, where this page is missing. If a certificate warning appears, install the Russian Trusted Root CA / Минцифры or use a browser that already trusts it.)
+2. Make sure your brokerage account has completed identification and turn off «Подтверждение сделок кодом».
+3. Issue a **sandbox** token (do not use a production token — it is rejected by the adapter).
+4. Copy `.env.example` to a local `.env` (gitignored) and paste the token:
+
+```bash
+cp .env.example .env
+# Edit .env:
+TINVEST_SANDBOX_TOKEN=paste-here
+# Optional: set to 1 only when you want to place/cancel limit orders in the sandbox.
+# Leave empty for dry-run only. Production stays closed regardless.
+TINVEST_SANDBOX_LIVE=
+```
+
+Do not commit `.env` and do not paste the token into chat. Revoke a leaked token at [id.tbank.ru](https://id.tbank.ru/account).
+
+Smoke-test the token without printing it:
+
+```bash
+cargo run -p desk-adapter-tinvest --example sandbox_smoke
+```
 
 ## How to run
 
-### Web UI preview (no native window)
+### 1. Start the local sandbox feed
 
-The React shell can run in a browser. This is the same UI Tauri loads.
+```bash
+cargo run -p desk-adapter-tinvest --example quote_feed
+```
+
+Listens on `http://127.0.0.1:3921` (loopback only). Serves live BBO (`/api/stream`, depth 1 — not a DOM), candles (`/api/candles`), sandbox orders (`/api/orders`), local order preview (`/api/preview`), and sandbox limit place/cancel (`/api/place`, `/api/cancel` behind `TINVEST_SANDBOX_LIVE=1`).
+
+### 2. Start the Web UI preview (browser)
+
+In a second terminal:
 
 ```bash
 cd ui
@@ -30,84 +74,66 @@ npm install
 npm run dev
 ```
 
-Opens [http://127.0.0.1:3847](http://127.0.0.1:3847): dark watchlist + empty
-chart pane. Quotes are placeholders. No broker connection.
+Opens [http://127.0.0.1:3847](http://127.0.0.1:3847). Vite proxies `/api/*` to `http://127.0.0.1:3921`.
 
-### Desktop app (Tauri 2)
+### 3. Or run the Desktop app (Tauri 2)
 
-Prerequisites: Rust 1.92+ (CI uses 1.100.1), Node 22+, and the [Tauri 2 OS webview
-libraries](https://tauri.app/start/prerequisites/). On Debian/Ubuntu:
+Window icons live in `apps/desktop/icons/*.b64`; `apps/desktop/build.rs` materializes them before bundling.
 
 ```bash
-sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf pkg-config
-```
-
-Window icons live in `apps/desktop/icons/*.b64`. `apps/desktop/build.rs` writes
-the PNG/ICO/ICNS files beside those sidecars before Tauri bundles them.
-
-Then, from `ui/` after `npm install`:
-
-```bash
+cd ui && npm install
 npx tauri dev --config ../apps/desktop/tauri.conf.json
 ```
 
-Or install `tauri-cli` and run `cargo tauri dev --manifest-path apps/desktop/Cargo.toml` from the repo root.
+Or from the repo root with `tauri-cli`: `cargo tauri dev --manifest-path apps/desktop/Cargo.toml`.
 
-`cargo test --workspace` runs the Rust crates without opening a window.
+## Using the Order Ticket (Buy/Sell) & Blotter
 
-## Sandbox token
+1. **Select an instrument** in the watchlist (e.g. `SBER · MOEX`). The chart loads candles (`1m`, `5m`, `1h`, `D`) and shows the live BBO strip.
+2. **Choose side («Купить» / «Продать»)** in the order ticket, enter **lots** and **limit price** (placeholder suggests `ask` for Buy and `bid` for Sell).
+3. **Click «Проверить»** (`POST /api/preview`): checks lot size, price step, and notional locally without touching the broker book.
+4. **Click «Выставить покупку» / «Выставить продажу»** (`POST /api/place`):
+   - Enabled **only** when `TINVEST_SANDBOX_LIVE=1` is set in the feed process **and** the last preview succeeded for the exact current ticker, side, lots, and price.
+   - Changing any field (ticker, side, lots, price) or finishing a placement resets the preview so you cannot accidentally submit an unchecked order.
+   - A hint line under the buttons always explains why the button is disabled or what it will send.
+5. **Inspect & cancel orders in the Blotter** (`GET /api/orders`):
+   - Displays active/recent sandbox orders (time, instrument, side, type, filled/requested lots, price, status, order ID).
+   - Refreshes automatically right after placing an order, polls every 5 seconds while the quote stream is live, and has a manual **«Обновить»** button.
+   - Click **«Отменить»** on any `new` or `partiallyFilled` order (`POST /api/cancel`, requires `TINVEST_SANDBOX_LIVE=1`) to cancel it in the sandbox and refresh the table.
 
-The adapter can open a TLS channel to the sandbox without a token. Search,
-candles, and orders need a sandbox token that only you can issue.
-
-1. On a computer, open [Управление токенами Invest API](https://www.tbank.ru/invest/settings/api/) and sign in. The phone site often sends you to the app, where this page is missing. The page is on `tbank.ru`. If the certificate warning appears, install the Russian Trusted Root CA (Минцифры) or use a browser that already trusts it.
-2. You need a brokerage account with identification completed.
-3. Turn off «Подтверждение сделок кодом». Trades above the broker's confirmation threshold stay unavailable through the API.
-4. Issue the **sandbox** token. Leave the full-access production token for later. A sandbox token is rejected on the production host.
-5. Copy the token immediately. The site shows it once. You can issue another one later. It stays valid for about three months after the last use.
-6. Put it in a local `.env` (gitignored), copied from `.env.example`:
-
-```bash
-TINVEST_SANDBOX_TOKEN=paste-here
-```
-
-Do not commit that file, and do not paste the token into chat. Revoke a leaked token at [id.tbank.ru](https://id.tbank.ru/account).
-
-The sandbox account is virtual. The adapter creates it with `OpenSandboxAccount` and can add rubles only. Unfilled sandbox orders disappear at the end of the session. Fills there follow the last trade, not the production order book.
-
-Check the token without printing it:
+## Testing & verification
 
 ```bash
-cargo run -p desk-adapter-tinvest --example sandbox_smoke
+# Rust unit tests (workspace or individual crates if WebKitGTK is not installed)
+cargo test --workspace --locked
+cargo fmt --all -- --check
+
+# UI typecheck + production bundle
+npm run build:ui
+
+# License check (fails on AGPL npm packages)
+npm run check:licenses
+
+# OpenSpec validation
+npx openspec validate --all --strict
 ```
 
-The example reads `.env`, opens a sandbox account if you have none, finds `SBER` on `TQBR`, and prints the last trade plus a count of daily candles.
-
-Live bid and ask for the sample board use one sandbox stream. In another terminal:
-
-```bash
-cargo run -p desk-adapter-tinvest --example quote_feed
-```
-
-That listens on `127.0.0.1:3921`. `npm run dev` in `ui/` proxies `/api` to it, so the watchlist shows bid, ask, and last, and the chart loads candles. Depth is 1 and is not drawn as a ladder. «Проверить» only previews a limit order. «Выставить» sends a sandbox limit when `TINVEST_SANDBOX_LIVE=1` in the local `.env`. The production host stays closed.
-
-## What this repo is
+## Repository layout
 
 | Path | Role |
 | --- | --- |
-| `crates/core` | Domain types. Instrument = `ticker` + `venue`. Limit-order preview (lot, price step, notional). |
+| `crates/core` | Domain types (`InstrumentId` = `ticker` + `venue`, `Side`, `DecimalString`) and local limit-order preview (`preview_limit_order_with_side`). |
 | `crates/engine` | OMS / market-data bus stub. Live routing hardcoded off. |
-| `crates/adapter-tinvest` | T-Invest **sandbox** gRPC client: search, last price, candles, one BBO stream, sandbox limit place/cancel behind `TINVEST_SANDBOX_LIVE=1`. The `quote_feed` example serves the local feed on `127.0.0.1:3921`. |
-| `apps/desktop` | Tauri 2 shell (Win / macOS / Linux). |
-| `ui` | React + TypeScript + Tailwind: watchlist, candle chart, order ticket («Проверить» / «Выставить»). |
-| `docs/` | Russian specification (`spec-ru.md`) and the start-gap note. |
-| `openspec/` | Spec review: main specs and changes. |
+| `crates/adapter-tinvest` | T-Invest **sandbox** gRPC client: search, last price, candles, single BBO stream, order listing (`GetSandboxOrders`), and sandbox limit place/cancel (Buy/Sell) behind `TINVEST_SANDBOX_LIVE=1`. Includes `quote_feed` and `sandbox_smoke` examples. |
+| `apps/desktop` | Tauri 2 shell (Windows / macOS / Linux). |
+| `ui` | React + TypeScript + Tailwind: watchlist, Lightweight Charts candle pane, Buy/Sell order ticket, and sandbox order blotter with cancel. |
+| `docs/` | Russian specification (`spec-ru.md`), local feed API guide (`local-feed-api-ru.md`), and start-gap note. |
+| `openspec/` | Spec review: active `openspec/specs/` and archived changes. |
 | `strategies/` | Future examples; not the engine. |
 
-MCP, the blotter, portfolio, DOM, robots, and TRANSAQ/QUIK are **not** in this
-slice yet. CI checks the workspace on three OSes and rejects AGPL dependencies.
+Accounts switcher (M6), portfolio & positions (M7), OMS reconciliation (M8), MCP v1 (M11), DOM, robots, and TRANSAQ/QUIK are **not** in this slice yet. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
 
 ## License
 
 Apache License 2.0. See `LICENSE` and `NOTICE` (includes the Lightweight
-Charts attribution required when that library is added).
+Charts attribution).

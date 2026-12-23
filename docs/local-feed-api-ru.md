@@ -1,0 +1,293 @@
+# Локальный HTTP-feed (`quote_feed`) — справочник API и модель безопасности
+
+**Версия:** 0.5.0  
+**Дата:** 23 декабря 2026 (Europe/Moscow)  
+**Процесс:** `cargo run -p desk-adapter-tinvest --example quote_feed`  
+**Адрес:** `http://127.0.0.1:3921` (только loopback)
+
+Локальный feed связывает веб-оболочку (`ui/`, Vite проксирует `/api/*` на `127.0.0.1:3921`) и gRPC-клиент песочницы T-Invest (`crates/adapter-tinvest`).
+
+---
+
+## 1. Модель безопасности
+
+1. **Только loopback.** Сервер слушает строго `127.0.0.1:3921`. Внешние интерфейсы не открываются.
+2. **Защита от cross-site запросов.** Любой запрос с заголовком `Sec-Fetch-Site`, отличным от `same-origin` и `none`, получает `403 Forbidden` (`{"error":"forbidden"}`).
+3. **Только песочница.** Адаптер подключается исключительно к `https://sandbox-invest-public-api.tbank.ru:443`. Боевой хост и боевой токен отклоняются в коде до открытия сокета.
+4. **Dry-run по умолчанию.** Без явной переменной `TINVEST_SANDBOX_LIVE=1` (в окружении или в локальном gitignored `.env`) оба мутирующих маршрута — `POST /api/place` и `POST /api/cancel` — возвращают `{"code":"LiveDisabled","dryRun":true}` и не обращаются к брокеру.
+5. **Повторная проверка на сервере.** Перед `PostSandboxOrder` сервер сам повторяет локальную проверку лота и шага цены (`preview_limit_order_with_side`). Даже при ручном вызове `POST /api/place` некорректная заявка не уйдёт в песочницу.
+6. **Явные маршруты.** `POST /api/order`, `POST /api/orders`, `DELETE /api/orders` и `POST /api/preview/place` не существуют и всегда возвращают `404`.
+7. **Секреты не печатаются.** Токен `TINVEST_SANDBOX_TOKEN` не попадает в логи, ответы API и git.
+
+---
+
+## 2. Таблица маршрутов
+
+| Метод | Путь | Назначение | Требует `TINVEST_SANDBOX_LIVE=1` |
+| --- | --- | --- | --- |
+| `GET` | `/api/status` | Текущий режим (`liveTrading`, `brokerEnv`, `product`) | Нет |
+| `GET` | `/api/quotes` | Снимок последних котировок BBO вочлиста | Нет |
+| `GET` | `/api/stream` | Поток SSE с обновлениями BBO (глубина 1, не стакан) | Нет |
+| `GET` | `/api/candles?ticker=…&interval=…` | Исторические свечи (`1m`, `5m`, `1h`, `D`) | Нет |
+| `GET` | `/api/instrument?ticker=…` | Карточка акции `TQBR` (`lot`, `priceStep`, `ticker`, `venue`) | Нет |
+| `GET` | `/api/orders` | Список активных/недавних заявок песочницы для блоттера | Нет |
+| `POST` | `/api/preview` | Локальная проверка лимитной заявки (Buy/Sell) без записи в книгу | Нет |
+| `POST` | `/api/place` | Выставление лимитной заявки (Buy/Sell) в песочницу | **Да** |
+| `POST` | `/api/cancel` | Снятие активной заявки в песочнице по `orderId` | **Да** |
+
+---
+
+## 3. Описание маршрутов
+
+### `GET /api/status`
+
+Возвращает состояние флага live-торговли песочницы. UI опрашивает этот маршрут каждые 2 секунды.
+
+```json
+{
+  "liveTrading": false,
+  "brokerEnv": "sandbox",
+  "product": "Desk Terminal"
+}
+```
+
+### `GET /api/quotes` и `GET /api/stream`
+
+- `GET /api/quotes` возвращает JSON-снимок доски BBO.
+- `GET /api/stream` держит `text/event-stream` (SSE) и шлёт тот же JSON в событиях `data: ...\n\n` при каждом обновлении из `MarketDataServerSideStream` (глубина стакана = 1, лестница не строится).
+
+```json
+{
+  "connected": true,
+  "error": null,
+  "items": [
+    {
+      "ticker": "SBER",
+      "venue": "MOEX",
+      "last": "273.97",
+      "bid": "273.95",
+      "ask": "273.98"
+    }
+  ]
+}
+```
+
+### `GET /api/candles?ticker=SBER&interval=D`
+
+Допустимые интервалы: `1m`, `5m`, `1h`, `D` (по умолчанию `D`). Неизвестный интервал или пустой `ticker` возвращают `400` с `{"code":"InvalidArgument","items":[]}`.
+
+```json
+{
+  "items": [
+    {
+      "time": 1765324800,
+      "open": "272.1",
+      "high": "275.4",
+      "low": "271.8",
+      "close": "273.97",
+      "volume": 123456,
+      "complete": true
+    }
+  ]
+}
+```
+
+### `GET /api/instrument?ticker=SBER`
+
+Возвращает параметры инструмента с основной доски `TQBR` (публичная площадка `MOEX`).
+
+```json
+{
+  "ticker": "SBER",
+  "venue": "MOEX",
+  "classCode": "TQBR",
+  "lot": 10,
+  "priceStep": "0.01"
+}
+```
+
+### `GET /api/orders`
+
+Читает заявки первого счёта песочницы через `SandboxService/GetSandboxOrders`, преобразует цены из `MoneyValue` в десятичную строку и `class_code` в `venue` (`TQBR` → `MOEX`), сортирует от новых к старым. Пустой список — успех (`200`, `{"items": []}`).
+
+```json
+{
+  "items": [
+    {
+      "orderId": "1234567890",
+      "clientOrderId": "550e8400-e29b-41d4-a716-446655440000",
+      "accountId": "a1b2c3d4-...",
+      "ticker": "SBER",
+      "venue": "MOEX",
+      "side": "buy",
+      "orderType": "limit",
+      "qtyLots": 1,
+      "filledQtyLots": 0,
+      "price": "273.97",
+      "currency": "rub",
+      "status": "new",
+      "cancellable": true,
+      "createdAt": "2026-12-23T20:40:00Z"
+    }
+  ]
+}
+```
+
+- `cancellable` равен `true` только для статусов `"new"` и `"partiallyFilled"`.
+- Возможные значения `status`: `"new"`, `"partiallyFilled"`, `"filled"`, `"cancelled"`, `"rejected"`, `"unknown"`.
+- Возможные значения `side`: `"buy"`, `"sell"`, `"unknown"`.
+
+### `POST /api/preview`
+
+Локально проверяет лимитную заявку (лот, кратность шагу цены, расчёт суммы `price × lot × qtyLots`). **Никогда** не создаёт поручение у брокера.
+
+**Запрос:**
+```json
+{
+  "ticker": "SBER",
+  "side": "buy",
+  "qtyLots": 2,
+  "price": "273.97"
+}
+```
+Поле `side` принимает `"buy"` или `"sell"` (если не передано — по умолчанию `"buy"`; неизвестное значение даёт `400 InvalidArgument`).
+
+**Ответ (успех):**
+```json
+{
+  "ok": true,
+  "dryRun": true,
+  "side": "buy",
+  "notional": "5479.4",
+  "issues": [],
+  "lot": 10,
+  "priceStep": "0.01"
+}
+```
+
+**Ответ (ошибка валидации):**
+```json
+{
+  "ok": false,
+  "dryRun": true,
+  "side": "sell",
+  "notional": null,
+  "issues": [
+    {
+      "code": "PriceStep",
+      "message": "Цена 273.971 не кратна шагу 0.01."
+    }
+  ],
+  "lot": 10,
+  "priceStep": "0.01"
+}
+```
+
+### `POST /api/place`
+
+Выставляет лимитную заявку (`OrderType::Limit`, `TimeInForce::Day`) на основной доске `TQBR` в песочнице.
+
+**Запрос:** тот же формат, что у `POST /api/preview` (`ticker`, `side`, `qtyLots`, `price`).
+
+**Ответ (принято песочницей, `TINVEST_SANDBOX_LIVE=1`):**
+```json
+{
+  "dryRun": false,
+  "orderId": "1234567890",
+  "side": "sell",
+  "status": "new",
+  "lotsRequested": 1,
+  "lotsExecuted": 0
+}
+```
+
+**Ответ (live выключен):**
+```json
+{
+  "ok": false,
+  "dryRun": true,
+  "notional": null,
+  "issues": [
+    {
+      "code": "LiveDisabled",
+      "message": "Live песочницы выключен. Заявка не отправлена."
+    }
+  ]
+}
+```
+
+### `POST /api/cancel`
+
+Снимает активную заявку в песочнице через `SandboxService/CancelSandboxOrder`.
+
+**Запрос:**
+```json
+{
+  "orderId": "1234567890"
+}
+```
+
+**Ответ (успех, `TINVEST_SANDBOX_LIVE=1`):**
+```json
+{
+  "ok": true,
+  "dryRun": false
+}
+```
+
+**Ответ (live выключен):**
+```json
+{
+  "code": "LiveDisabled",
+  "dryRun": true
+}
+```
+
+**Ответ (пустой `orderId` или битый JSON, HTTP 400):**
+```json
+{
+  "code": "InvalidArgument",
+  "dryRun": true
+}
+```
+
+---
+
+## 4. Коды ошибок
+
+| Код | HTTP | Когда возникает |
+| --- | --- | --- |
+| `InvalidArgument` | 400 / 200 (issue) | Некорректный JSON, неизвестный `interval` или `side`, пустой `ticker`/`orderId`, некорректный формат цены |
+| `LotSize` | 200 (issue) | `qtyLots == 0` или нулевой лот инструмента |
+| `PriceStep` | 200 (issue) | Цена не кратна `priceStep` инструмента |
+| `LiveDisabled` | 200 | Попытка `place` или `cancel` без `TINVEST_SANDBOX_LIVE=1` |
+| `ProductionDisabled` | 200 | Попытка обращения к боевому контуру |
+| `Rejected` | 200 (issue) | Песочница отклонила заявку (например, цена вне допустимого диапазона, код 30099) |
+| `Unavailable` | 502 | Нет токена, нет сети или gRPC-вызов песочницы завершился ошибкой |
+
+---
+
+## 5. Примеры проверки через `curl`
+
+```bash
+# 1. Статус feed и флага sandbox live
+curl -s http://127.0.0.1:3921/api/status
+
+# 2. Локальная проверка лимита на продажу (книгу не трогает)
+curl -s -X POST http://127.0.0.1:3921/api/preview \
+  -H 'content-type: application/json' \
+  -d '{"ticker":"SBER","side":"sell","qtyLots":1,"price":"273.97"}'
+
+# 3. Выставление лимита в песочницу (работает только при TINVEST_SANDBOX_LIVE=1)
+curl -s -X POST http://127.0.0.1:3921/api/place \
+  -H 'content-type: application/json' \
+  -d '{"ticker":"SBER","side":"buy","qtyLots":1,"price":"250.00"}'
+
+# 4. Список заявок песочницы (блоттер)
+curl -s http://127.0.0.1:3921/api/orders
+
+# 5. Снятие заявки в песочнице (работает только при TINVEST_SANDBOX_LIVE=1)
+curl -s -X POST http://127.0.0.1:3921/api/cancel \
+  -H 'content-type: application/json' \
+  -d '{"orderId":"<ID_ИЗ_ОТВЕТА>"}'
+```
