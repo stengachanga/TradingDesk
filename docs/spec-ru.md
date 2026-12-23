@@ -1,6 +1,6 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 0.7.0  
+**Версия документа:** 1.0.0  
 **Дата:** 24 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
@@ -49,7 +49,8 @@
 | Локальный feed | `quote_feed` на `127.0.0.1:3921`: `GET /api/status`, `/api/quotes`, `/api/stream`, `/api/instruments/search`, `/api/instrument`, `/api/candles`, `/api/accounts`, `/api/portfolio`, `/api/orders`, `POST /api/preview`, `/api/place`, `/api/cancel` с единым конвертом ошибок §5.4 (подробно: [docs/local-feed-api-ru.md](local-feed-api-ru.md)) | `crates/adapter-tinvest/examples/quote_feed.rs` |
 | Экран | Статус подключения в TopBar, поиск инструментов (`InstrumentSearch`) с добавлением в вочлист, полная карточка бумаги (`InstrumentCard`), живые bid/ask/last, свечи, тикет Buy/Sell, вкладки «Заявки» (блоттер с фильтрами статусов, деталями и отменой) и «Портфель», единый `ErrorBanner` | `ui/src` |
 | Sandbox-live | Выключен по умолчанию. Включается только `TINVEST_SANDBOX_LIVE=1` в окружении или локальном `.env`. Боевой хост закрыт | `session.rs`, `orders.rs` |
-| Ещё нет | MCP v1 (M11) — единственный оставшийся срез до полного завершения MVP | — |
+| MCP v1 | Stdio JSON-RPC 2.0 сервер `desk-mcp` (14 tools §16.1, dry-run по умолчанию, двойной замок для sandbox-live, `isError: true` + `ApiError`, гайд: [docs/mcp-ru.md](mcp-ru.md)) | `crates/mcp` |
+| Статус MVP | Все 12 срезов MVP (M1–M12) реализованы и покрыты тестами | — |
 
 Прогресс фич MVP — в §25.1, колонка «Состояние».
 
@@ -932,7 +933,7 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 | M8 | OMS лимитной заявки | Состояния §14.1. После реконнекта снимок с брокера, не из памяти UI | `W-blotter`, `crates/engine` | сделано: `OmsStore` в `crates/engine` с машиной состояний §14.1 и `reconcile_snapshot`, `GET /api/orders?accountId=…`, в `Blotter` — бейджи статусов, фильтры и панель деталей заявки |
 | M9 | Проверка заявки | `preview_order` / `place_order` с `dryRun: true` считает лот, шаг цены, деньги и площадку. Книга не меняется | `W-ticket` | сделано: `POST /api/preview` и кнопка «Проверить» |
 | M10 | Заявка в sandbox | `place_order` с `dryRun: false` проходит только при `liveTrading`. Иначе `LiveDisabled`. Снятие — `cancel_order`, тоже dry-run по умолчанию | `W-ticket`, `W-blotter`, `W-settings` | сделано: Buy/Sell в тикете и API, `POST /api/place`, `GET /api/orders`, `POST /api/cancel` за `TINVEST_SANDBOX_LIVE=1`, блоттер с кнопкой «Отменить» (`W-settings` остаётся в M1) |
-| M11 | MCP v1 | Tools §16.1 с теми же полями, что UI. Ошибка — `isError` и код §6 | — (stdio) | не начато |
+| M11 | MCP v1 | Tools §16.1 с теми же полями, что UI. Ошибка — `isError` и код §6 | `crates/mcp` (`desk-mcp`, stdio) | сделано: 14 tools §16.1, JSON-RPC 2.0 stdio, `dryRun` по умолчанию, `LiveDisabled` при выкл. live, `isError: true` + `ApiError`, гайд `docs/mcp-ru.md` |
 | M12 | Конверт ошибок в UI | Баннер виджета показывает `code` и `message`, sample-список при ошибке сети не подменяется | все виджеты MVP (`ErrorBanner`) | сделано: `ApiError` / `ErrorCode` в `crates/core`, маппинг на всех `/api/*` маршрутах, общий `ErrorBanner` во всех виджетах UI без подмены sample-вочлиста |
 
 | ID | Виджет | Поведение, которое появляется в MVP |

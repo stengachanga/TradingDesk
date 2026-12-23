@@ -23,6 +23,7 @@ mod bbo;
 mod errors;
 mod history;
 mod instruments;
+mod market;
 mod orders;
 mod portfolio;
 mod route;
@@ -35,6 +36,10 @@ pub use instruments::{
     class_code_for_venue, filter_instruments, load_instrument_card, map_full_instrument,
     map_instrument_kind, map_instrument_short, map_trading_status, parse_instrument_kind,
     search_instruments, InstrumentSearchFilter,
+};
+pub use market::{
+    load_orderbook, load_quote_bbo, map_bbo_quote, map_orderbook_snapshot, BboQuote,
+    OrderBookLevel, OrderBookSnapshot, MAX_ORDERBOOK_DEPTH,
 };
 pub use orders::{
     cancel_sandbox_order, list_sandbox_orders, map_order_state, order_direction,

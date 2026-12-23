@@ -12,8 +12,9 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v0.7.0)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v1.0.0 — MVP M1–M12 complete)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
+- **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 14 tools, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
 - **Ревью спецификаций в OpenSpec:** завершённые change лежат в `openspec/changes/archive/`, актуальные требования — в `openspec/specs/`. Проверка: `npx openspec validate --all --strict`.
 
@@ -128,6 +129,7 @@ npx openspec validate --all --strict
 | --- | --- |
 | `crates/core` | Domain types (`InstrumentId` = `ticker` + `venue`, `Instrument`, `Side`, `DecimalString`, `ApiError`/`ErrorCode`) and local limit-order preview (`preview_limit_order_with_side`). |
 | `crates/engine` | OMS state machine (`OmsStore`, §14.1 transitions, `reconcile_snapshot` from authoritative broker snapshots). Live routing hardcoded off. |
+| `crates/mcp` | MCP v1 stdio JSON-RPC 2.0 server (`desk-mcp`) exposing all 14 MVP tools with dry-run defaults, `LiveDisabled` gate, and `ApiError` (`isError: true`). |
 | `crates/adapter-tinvest` | T-Invest **sandbox** gRPC client: search, last price, candles, single BBO stream, order listing (`GetSandboxOrders`), and sandbox limit place/cancel (Buy/Sell) behind `TINVEST_SANDBOX_LIVE=1`. Includes `quote_feed` and `sandbox_smoke` examples. |
 | `apps/desktop` | Tauri 2 shell (Windows / macOS / Linux). |
 | `ui` | React + TypeScript + Tailwind: TopBar connection status, instrument search + watchlist, full instrument card, Lightweight Charts candle pane, Buy/Sell order ticket, blotter with status filters/details/cancel, portfolio tab, and unified `ErrorBanner`. |
@@ -135,7 +137,7 @@ npx openspec validate --all --strict
 | `openspec/` | Spec review: active `openspec/specs/` and archived changes. |
 | `strategies/` | Future examples; not the engine. |
 
-Only **MCP v1 (M11)** remains for full MVP completion; DOM, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
+All MVP milestones (**M1–M12**) are complete. DOM UI, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
 
 ## License
 
