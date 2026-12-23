@@ -8,11 +8,29 @@ pub enum FeedRoute {
     Quotes,
     Stream,
     Status,
-    Orders,
+    Orders {
+        account_id: Option<String>,
+    },
     Accounts,
-    Portfolio { account_id: Option<String> },
-    Candles { ticker: String, interval: String },
-    Instrument { ticker: String },
+    Portfolio {
+        account_id: Option<String>,
+    },
+    Candles {
+        ticker: String,
+        interval: String,
+    },
+    Instrument {
+        ticker: String,
+        venue: Option<String>,
+    },
+    InstrumentSearch {
+        query: Option<String>,
+        ticker: Option<String>,
+        isin: Option<String>,
+        venue: Option<String>,
+        kind: Option<String>,
+        limit: Option<usize>,
+    },
     Preview,
     Place,
     Cancel,
@@ -25,7 +43,9 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("GET" | "HEAD", "/api/quotes") => FeedRoute::Quotes,
         ("GET" | "HEAD", "/api/status") => FeedRoute::Status,
         ("GET" | "HEAD", "/api/stream") => FeedRoute::Stream,
-        ("GET" | "HEAD", "/api/orders") => FeedRoute::Orders,
+        ("GET" | "HEAD", "/api/orders") => FeedRoute::Orders {
+            account_id: query_value(query, "accountId").filter(|v| !v.is_empty()),
+        },
         ("GET" | "HEAD", "/api/accounts") => FeedRoute::Accounts,
         ("GET" | "HEAD", "/api/portfolio") => FeedRoute::Portfolio {
             account_id: query_value(query, "accountId").filter(|v| !v.is_empty()),
@@ -36,6 +56,17 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         },
         ("GET" | "HEAD", "/api/instrument") => FeedRoute::Instrument {
             ticker: query_value(query, "ticker").unwrap_or_default(),
+            venue: query_value(query, "venue").filter(|v| !v.is_empty()),
+        },
+        ("GET" | "HEAD", "/api/instruments/search") => FeedRoute::InstrumentSearch {
+            query: query_value(query, "q")
+                .or_else(|| query_value(query, "query"))
+                .filter(|v| !v.is_empty()),
+            ticker: query_value(query, "ticker").filter(|v| !v.is_empty()),
+            isin: query_value(query, "isin").filter(|v| !v.is_empty()),
+            venue: query_value(query, "venue").filter(|v| !v.is_empty()),
+            kind: query_value(query, "kind").filter(|v| !v.is_empty()),
+            limit: query_value(query, "limit").and_then(|v| v.parse::<usize>().ok()),
         },
         ("POST", "/api/preview") => FeedRoute::Preview,
         ("POST", "/api/place") => FeedRoute::Place,
@@ -47,8 +78,46 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
 fn query_value(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=')?;
-        (name == key).then(|| value.to_string())
+        (name == key).then(|| percent_decode(value))
     })
+}
+
+/// Decode URL percent-encoded query values (including UTF-8 Cyrillic and `+` spaces).
+pub fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -77,11 +146,19 @@ mod tests {
 
     #[test]
     fn orders_route_is_read_only_get_or_head() {
-        assert_eq!(classify_request("GET", "/api/orders"), FeedRoute::Orders);
-        assert_eq!(classify_request("HEAD", "/api/orders"), FeedRoute::Orders);
+        assert_eq!(
+            classify_request("GET", "/api/orders"),
+            FeedRoute::Orders { account_id: None }
+        );
+        assert_eq!(
+            classify_request("HEAD", "/api/orders"),
+            FeedRoute::Orders { account_id: None }
+        );
         assert_eq!(
             classify_request("GET", "/api/orders?accountId=abc"),
-            FeedRoute::Orders
+            FeedRoute::Orders {
+                account_id: Some("abc".into()),
+            }
         );
         assert_eq!(classify_request("POST", "/api/orders"), FeedRoute::NotFound);
         assert_eq!(
@@ -124,6 +201,35 @@ mod tests {
         );
         assert_eq!(
             classify_request("DELETE", "/api/portfolio"),
+            FeedRoute::NotFound
+        );
+    }
+
+    #[test]
+    fn instrument_search_and_card_routes_decode_queries() {
+        assert_eq!(
+            classify_request(
+                "GET",
+                "/api/instruments/search?q=%D0%A1%D0%B1%D0%B5%D1%80&venue=MOEX&kind=share&limit=25"
+            ),
+            FeedRoute::InstrumentSearch {
+                query: Some("Сбер".into()),
+                ticker: None,
+                isin: None,
+                venue: Some("MOEX".into()),
+                kind: Some("share".into()),
+                limit: Some(25),
+            }
+        );
+        assert_eq!(
+            classify_request("GET", "/api/instrument?ticker=SBER&venue=MOEX"),
+            FeedRoute::Instrument {
+                ticker: "SBER".into(),
+                venue: Some("MOEX".into()),
+            }
+        );
+        assert_eq!(
+            classify_request("POST", "/api/instruments/search?q=SBER"),
             FeedRoute::NotFound
         );
     }

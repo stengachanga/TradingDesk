@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { ErrorBanner } from "@/components/ErrorBanner";
+import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
 
@@ -15,6 +17,8 @@ type PreviewResponse = {
   lot?: number;
   priceStep?: string;
   code?: string;
+  message?: string;
+  retryable?: boolean;
 };
 
 type OrderTicketProps = {
@@ -24,7 +28,6 @@ type OrderTicketProps = {
   onOrderPlaced?: () => void;
 };
 
-/** Exact order parameters checked by preview; changing any of them requires a new check. */
 type PreviewKey = string;
 
 function previewKey(
@@ -46,6 +49,7 @@ export function OrderTicket({
   const [qtyLots, setQtyLots] = useState("1");
   const [price, setPrice] = useState("");
   const [result, setResult] = useState<PreviewResponse | null>(null);
+  const [apiError, setApiError] = useState<ApiErrorEnvelope | null>(null);
   const [checkedKey, setCheckedKey] = useState<PreviewKey | null>(null);
   const [pending, setPending] = useState(false);
   const [placed, setPlaced] = useState<string | null>(null);
@@ -57,9 +61,9 @@ export function OrderTicket({
   const effectivePrice = price || suggested;
   const currentKey = previewKey(ticker, side, qtyLots, effectivePrice);
 
-  // Another instrument is another order: drop the old check and placement note.
   useEffect(() => {
     setResult(null);
+    setApiError(null);
     setCheckedKey(null);
     setPlaced(null);
   }, [ticker]);
@@ -77,6 +81,7 @@ export function OrderTicket({
   async function check() {
     setPending(true);
     setPlaced(null);
+    setApiError(null);
     const key = currentKey;
     try {
       const response = await fetch("/api/preview", {
@@ -89,11 +94,30 @@ export function OrderTicket({
           price: effectivePrice,
         }),
       });
-      setResult((await response.json()) as PreviewResponse);
-      setCheckedKey(key);
+      const body = (await response.json()) as PreviewResponse;
+      if (!response.ok || isApiErrorBody(body)) {
+        setResult(null);
+        setCheckedKey(null);
+        setApiError(
+          extractApiError(
+            body,
+            "Unavailable",
+            "Проверка заявки не выполнена.",
+          ),
+        );
+      } else {
+        setResult(body);
+        setCheckedKey(key);
+      }
     } catch {
-      setResult({ code: "Unavailable", dryRun: true });
+      setResult(null);
       setCheckedKey(null);
+      setApiError({
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает на /api/preview.",
+        retryable: true,
+      });
     } finally {
       setPending(false);
     }
@@ -103,6 +127,7 @@ export function OrderTicket({
     if (!canPlace) return;
     setPending(true);
     setPlaced(null);
+    setApiError(null);
     try {
       const response = await fetch("/api/place", {
         method: "POST",
@@ -117,23 +142,33 @@ export function OrderTicket({
       const body = (await response.json()) as PreviewResponse & {
         orderId?: string;
         status?: string;
-        dryRun?: boolean;
       };
-      if (body.orderId) {
+      if (response.ok && body.orderId) {
         setResult(null);
         setCheckedKey(null);
         setPlaced(
           `Песочница приняла заявку на ${sideLabel} ${body.orderId}, статус ${body.status ?? "new"}. Исполнение только внутри песочницы.`,
         );
         onOrderPlaced?.();
+      } else if (!response.ok || isApiErrorBody(body)) {
+        setPlaced(null);
+        setCheckedKey(null);
+        setApiError(
+          extractApiError(body, "Unavailable", "Заявка не отправлена."),
+        );
       } else {
         setPlaced(null);
         setResult(body);
         setCheckedKey(null);
       }
     } catch {
-      setResult({ code: "Unavailable", dryRun: true });
       setCheckedKey(null);
+      setApiError({
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает на /api/place.",
+        retryable: true,
+      });
     } finally {
       setPending(false);
     }
@@ -228,27 +263,39 @@ export function OrderTicket({
               : "Выставить продажу"}
         </button>
       </div>
-      <p id="place-hint" className="text-[11px] leading-snug text-[var(--color-muted)]">
+      <p
+        id="place-hint"
+        className="text-[11px] leading-snug text-[var(--color-muted)]"
+      >
         {placeHint}
       </p>
+      {apiError && (
+        <ErrorBanner
+          error={apiError}
+          onRetry={() => void check()}
+          className="rounded-sm border"
+        />
+      )}
       {placed && (
-        <p className="font-mono text-[11px] leading-snug text-[var(--color-text)]">{placed}</p>
+        <p className="font-mono text-[11px] leading-snug text-[var(--color-bid)]">
+          {placed}
+        </p>
       )}
       {result && (
         <p className="font-mono text-[11px] leading-snug text-[var(--color-muted)]">
           {(result.issues ?? []).length > 0
-            ? result.issues!.map((issue) => `${issue.code}: ${issue.message}`).join(" ")
-            : result.code
-              ? `Ошибка ${result.code}. Заявка не отправлена.`
-              : result.ok && checkedKey !== currentKey
-                ? "Сторона, лоты, цена или бумага изменились после проверки. Нажмите «Проверить» ещё раз."
-                : result.ok
-                  ? `Проверка (${side === "buy" ? "покупка" : "продажа"}) прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Заявка не отправлена.${
-                      liveTrading
-                        ? ` Нажмите «Выставить ${sideLabel}», чтобы отправить лимит в песочницу.`
-                        : ""
-                    }`
-                  : "Проверка не прошла."}
+            ? result
+                .issues!.map((issue) => `${issue.code}: ${issue.message}`)
+                .join(" ")
+            : result.ok && checkedKey !== currentKey
+              ? "Сторона, лоты, цена или бумага изменились после проверки. Нажмите «Проверить» ещё раз."
+              : result.ok
+                ? `Проверка (${side === "buy" ? "покупка" : "продажа"}) прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Заявка не отправлена.${
+                    liveTrading
+                      ? ` Нажмите «Выставить ${sideLabel}», чтобы отправить лимит в песочницу.`
+                      : ""
+                  }`
+                : "Проверка не прошла."}
         </p>
       )}
     </form>

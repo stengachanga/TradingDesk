@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use desk_adapter_tinvest::{
-    cancel_sandbox_order, classify_request, list_sandbox_accounts, list_sandbox_orders,
-    load_candles, load_sandbox_portfolio, load_share, place_sandbox_limit, run_quote_stream,
-    sandbox_live_opt_in, snapshot, BoardHandle, FeedRoute,
+    cancel_sandbox_order, classify_adapter_error, classify_request, list_sandbox_accounts,
+    list_sandbox_orders, load_candles, load_instrument_card, load_sandbox_portfolio,
+    load_sandbox_token, load_share, parse_instrument_kind, place_sandbox_limit, run_quote_stream,
+    sandbox_live_opt_in, search_instruments, snapshot, BoardHandle, FeedRoute,
+    InstrumentSearchFilter,
 };
-use desk_core::{preview_limit_order_with_side, Side};
+use desk_core::{preview_limit_order_with_side, ApiError, ErrorCode, Side};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -77,13 +79,11 @@ async fn handle(
             && !lower.contains("none")
     });
     if cross_site {
-        return write_status(
-            &mut socket,
-            403,
-            "application/json",
-            b"{\"error\":\"forbidden\"}",
-        )
-        .await;
+        let err = ApiError::new(
+            ErrorCode::PermissionDenied,
+            "Кросс-сайтовые запросы к локальному feed запрещены.",
+        );
+        return write_api_error(&mut socket, &err).await;
     }
     match classify_request(method, target) {
         FeedRoute::Stream => write_stream(&mut socket, board, notify).await,
@@ -91,7 +91,7 @@ async fn handle(
             let body = current_json(&board).await;
             write_status(&mut socket, 200, "application/json", body.as_bytes()).await
         }
-        FeedRoute::Orders => write_orders(&mut socket).await,
+        FeedRoute::Orders { account_id } => write_orders(&mut socket, account_id.as_deref()).await,
         FeedRoute::Accounts => write_accounts(&mut socket).await,
         FeedRoute::Portfolio { account_id } => {
             write_portfolio(&mut socket, account_id.as_deref()).await
@@ -99,12 +99,23 @@ async fn handle(
         FeedRoute::Candles { ticker, interval } => {
             write_candles(&mut socket, &ticker, &interval).await
         }
-        FeedRoute::Instrument { ticker } => write_instrument(&mut socket, &ticker).await,
+        FeedRoute::Instrument { ticker, venue } => {
+            write_instrument(&mut socket, &ticker, venue.as_deref()).await
+        }
+        FeedRoute::InstrumentSearch {
+            query,
+            ticker,
+            isin,
+            venue,
+            kind,
+            limit,
+        } => write_instrument_search(&mut socket, query, ticker, isin, venue, kind, limit).await,
         FeedRoute::Status => {
             let body = serde_json::json!({
                 "liveTrading": sandbox_live_opt_in(),
                 "brokerEnv": "sandbox",
                 "product": "Desk Terminal",
+                "tokenConfigured": load_sandbox_token().is_ok(),
             });
             write_status(
                 &mut socket,
@@ -127,15 +138,26 @@ async fn handle(
             write_cancel(&mut socket, body).await
         }
         FeedRoute::NotFound => {
-            write_status(
-                &mut socket,
-                404,
-                "application/json",
-                b"{\"error\":\"not found\"}",
-            )
-            .await
+            let err = ApiError::new(ErrorCode::NotFound, "Маршрут локального API не найден.");
+            write_api_error(&mut socket, &err).await
         }
     }
+}
+
+async fn write_api_error(
+    socket: &mut tokio::net::TcpStream,
+    err: &ApiError,
+) -> Result<(), std::io::Error> {
+    let payload = serde_json::to_string(err).unwrap_or_else(|_| {
+        "{\"isError\":true,\"code\":\"Internal\",\"message\":\"Ошибка сериализации ответа.\",\"retryable\":true}".into()
+    });
+    write_status(
+        socket,
+        err.http_status(),
+        "application/json",
+        payload.as_bytes(),
+    )
+    .await
 }
 
 async fn write_accounts(socket: &mut tokio::net::TcpStream) -> Result<(), std::io::Error> {
@@ -146,13 +168,8 @@ async fn write_accounts(socket: &mut tokio::net::TcpStream) -> Result<(), std::i
         }
         Err(err) => {
             eprintln!("accounts failed: {err}");
-            write_status(
-                socket,
-                502,
-                "application/json",
-                b"{\"code\":\"Unavailable\",\"items\":[]}",
-            )
-            .await
+            let api_err = classify_adapter_error(&err, "get_accounts");
+            write_api_error(socket, &api_err).await
         }
     }
 }
@@ -191,32 +208,25 @@ async fn write_portfolio(
         }
         Err(err) => {
             eprintln!("portfolio failed: {err}");
-            write_status(
-                socket,
-                502,
-                "application/json",
-                b"{\"code\":\"Unavailable\"}",
-            )
-            .await
+            let api_err = classify_adapter_error(&err, "get_portfolio");
+            write_api_error(socket, &api_err).await
         }
     }
 }
 
-async fn write_orders(socket: &mut tokio::net::TcpStream) -> Result<(), std::io::Error> {
-    match list_sandbox_orders().await {
+async fn write_orders(
+    socket: &mut tokio::net::TcpStream,
+    account_id: Option<&str>,
+) -> Result<(), std::io::Error> {
+    match list_sandbox_orders(account_id).await {
         Ok(items) => {
             let body = serde_json::json!({ "items": items });
             write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
         }
         Err(err) => {
             eprintln!("orders failed: {err}");
-            write_status(
-                socket,
-                502,
-                "application/json",
-                b"{\"code\":\"Unavailable\",\"items\":[]}",
-            )
-            .await
+            let api_err = classify_adapter_error(&err, "get_orders");
+            write_api_error(socket, &api_err).await
         }
     }
 }
@@ -226,37 +236,20 @@ async fn write_candles(
     ticker: &str,
     interval: &str,
 ) -> Result<(), std::io::Error> {
-    if ticker.is_empty() {
-        return write_status(
-            socket,
-            400,
-            "application/json",
-            b"{\"code\":\"InvalidArgument\",\"items\":[]}",
-        )
-        .await;
+    if ticker.trim().is_empty() {
+        let err = ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер для свечей.")
+            .with_detail("operation", "get_candles");
+        return write_api_error(socket, &err).await;
     }
     match load_candles(ticker, interval).await {
         Ok(bars) => {
             let body = serde_json::json!({ "items": bars });
             write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
         }
-        Err(err) if err == "InvalidArgument" => {
-            write_status(
-                socket,
-                400,
-                "application/json",
-                b"{\"code\":\"InvalidArgument\",\"items\":[]}",
-            )
-            .await
-        }
-        Err(_) => {
-            write_status(
-                socket,
-                502,
-                "application/json",
-                b"{\"code\":\"Unavailable\",\"items\":[]}",
-            )
-            .await
+        Err(err) => {
+            eprintln!("candles failed ({ticker}, {interval}): {err}");
+            let api_err = classify_adapter_error(&err, "get_candles").with_detail("ticker", ticker);
+            write_api_error(socket, &api_err).await
         }
     }
 }
@@ -264,27 +257,66 @@ async fn write_candles(
 async fn write_instrument(
     socket: &mut tokio::net::TcpStream,
     ticker: &str,
+    venue: Option<&str>,
 ) -> Result<(), std::io::Error> {
-    match load_share(ticker).await {
-        Ok(share) => {
+    match load_instrument_card(ticker, venue).await {
+        Ok(card) => {
             write_status(
                 socket,
                 200,
                 "application/json",
-                serde_json::to_string(&share)
+                serde_json::to_string(&card)
                     .unwrap_or_else(|_| "{}".into())
                     .as_bytes(),
             )
             .await
         }
-        Err(_) => {
-            write_status(
-                socket,
-                502,
-                "application/json",
-                b"{\"code\":\"Unavailable\"}",
-            )
-            .await
+        Err(api_err) => {
+            eprintln!("instrument failed ({ticker}): {:?}", api_err.code);
+            write_api_error(socket, &api_err).await
+        }
+    }
+}
+
+async fn write_instrument_search(
+    socket: &mut tokio::net::TcpStream,
+    query: Option<String>,
+    ticker: Option<String>,
+    isin: Option<String>,
+    venue: Option<String>,
+    kind_raw: Option<String>,
+    limit: Option<usize>,
+) -> Result<(), std::io::Error> {
+    let kind = match kind_raw.as_deref() {
+        Some(raw) => match parse_instrument_kind(raw) {
+            Some(parsed) => Some(parsed),
+            None => {
+                let err = ApiError::new(
+                    ErrorCode::InvalidFilter,
+                    format!("Неизвестный класс инструмента: {raw}."),
+                )
+                .with_detail("operation", "find_instruments");
+                return write_api_error(socket, &err).await;
+            }
+        },
+        None => None,
+    };
+    let filter = InstrumentSearchFilter {
+        query,
+        ticker,
+        isin,
+        venue,
+        kind,
+        limit,
+    };
+    match search_instruments(&filter).await {
+        Ok(items) => {
+            let body = serde_json::json!({ "items": items });
+            write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
+        }
+        Err(api_err) => {
+            eprintln!("instrument search failed: {:?}", api_err.code);
+            write_api_error(socket, &api_err).await
         }
     }
 }
@@ -296,25 +328,21 @@ async fn write_preview(
     let parsed: PreviewBody = match serde_json::from_str(body) {
         Ok(parsed) => parsed,
         Err(_) => {
-            return write_status(
-                socket,
-                400,
-                "application/json",
-                b"{\"code\":\"InvalidArgument\",\"dryRun\":true}",
+            let err = ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Некорректное тело запроса preview: ожидаются ticker, side, qtyLots, price.",
             )
-            .await;
+            .with_detail("operation", "preview_order");
+            return write_api_error(socket, &err).await;
         }
     };
     let share = match load_share(&parsed.ticker).await {
         Ok(share) => share,
-        Err(_) => {
-            return write_status(
-                socket,
-                502,
-                "application/json",
-                b"{\"code\":\"Unavailable\",\"dryRun\":true}",
-            )
-            .await;
+        Err(err) => {
+            eprintln!("preview share failed ({}): {err}", parsed.ticker);
+            let api_err =
+                classify_adapter_error(&err, "preview_order").with_detail("ticker", &parsed.ticker);
+            return write_api_error(socket, &api_err).await;
         }
     };
     let lot = u32::try_from(share.lot).unwrap_or(0);
@@ -341,13 +369,12 @@ async fn write_place(socket: &mut tokio::net::TcpStream, body: &str) -> Result<(
     let parsed: PreviewBody = match serde_json::from_str(body) {
         Ok(parsed) => parsed,
         Err(_) => {
-            return write_status(
-                socket,
-                400,
-                "application/json",
-                b"{\"code\":\"InvalidArgument\",\"dryRun\":true}",
+            let err = ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Некорректное тело запроса place: ожидаются ticker, side, qtyLots, price.",
             )
-            .await;
+            .with_detail("operation", "place_order");
+            return write_api_error(socket, &err).await;
         }
     };
     match place_sandbox_limit(
@@ -383,13 +410,9 @@ async fn write_place(socket: &mut tokio::net::TcpStream, body: &str) -> Result<(
         }
         Err(err) => {
             eprintln!("place failed: {err}");
-            write_status(
-                socket,
-                502,
-                "application/json",
-                b"{\"code\":\"Unavailable\",\"dryRun\":true}",
-            )
-            .await
+            let api_err =
+                classify_adapter_error(&err, "place_order").with_detail("ticker", &parsed.ticker);
+            write_api_error(socket, &api_err).await
         }
     }
 }
@@ -401,13 +424,12 @@ async fn write_cancel(
     let parsed: CancelBody = match serde_json::from_str(body) {
         Ok(parsed) => parsed,
         Err(_) => {
-            return write_status(
-                socket,
-                400,
-                "application/json",
-                b"{\"code\":\"InvalidArgument\",\"dryRun\":true}",
+            let err = ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Некорректное тело запроса cancel: ожидается orderId.",
             )
-            .await;
+            .with_detail("operation", "cancel_order");
+            return write_api_error(socket, &err).await;
         }
     };
     match cancel_sandbox_order(&parsed.order_id, sandbox_live_opt_in()).await {
@@ -420,28 +442,11 @@ async fn write_cancel(
             )
             .await
         }
-        Err(err) if err == "InvalidArgument" => {
-            write_status(
-                socket,
-                400,
-                "application/json",
-                b"{\"code\":\"InvalidArgument\",\"dryRun\":true}",
-            )
-            .await
-        }
-        Err(err) if err == "LiveDisabled" || err == "ProductionDisabled" => {
-            let body = format!("{{\"code\":\"{err}\",\"dryRun\":true}}");
-            write_status(socket, 200, "application/json", body.as_bytes()).await
-        }
         Err(err) => {
             eprintln!("cancel failed: {err}");
-            write_status(
-                socket,
-                502,
-                "application/json",
-                b"{\"code\":\"Unavailable\"}",
-            )
-            .await
+            let api_err = classify_adapter_error(&err, "cancel_order")
+                .with_detail("orderId", &parsed.order_id);
+            write_api_error(socket, &api_err).await
         }
     }
 }
@@ -479,7 +484,17 @@ async fn write_status(
     content_type: &str,
     body: &[u8],
 ) -> Result<(), std::io::Error> {
-    let reason = if code == 200 { "OK" } else { "Error" };
+    let reason = match code {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Error",
+    };
     let header = format!(
         "HTTP/1.1 {code} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         body.len()

@@ -164,6 +164,44 @@ pub enum BrokerEnv {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum InstrumentKind {
+    Share,
+    Bond,
+    Etf,
+    Future,
+    Option,
+    Currency,
+    Metal,
+    Index,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Instrument {
+    pub ticker: String,
+    pub venue: String,
+    pub name: String,
+    pub isin: Option<String>,
+    pub figi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub broker_instrument_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class_code: Option<String>,
+    pub kind: InstrumentKind,
+    pub currency: String,
+    pub lot: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_step: Option<DecimalString>,
+    pub trading_status: TradingStatus,
+    pub api_trade_available: bool,
+    pub for_qual_investor: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TradingStatus {
     Trading,
     OpeningAuction,

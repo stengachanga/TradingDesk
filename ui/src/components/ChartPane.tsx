@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CandlestickSeries,
   ColorType,
@@ -6,10 +6,13 @@ import {
   type IChartApi,
   type UTCTimestamp,
 } from "lightweight-charts";
+import { ErrorBanner } from "@/components/ErrorBanner";
+import { InstrumentCard } from "@/components/InstrumentCard";
+import { OrderTicket } from "@/components/OrderTicket";
+import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
 import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
-import { OrderTicket } from "@/components/OrderTicket";
 
 const INTERVALS = ["1m", "5m", "1h", "D"] as const;
 type Interval = (typeof INTERVALS)[number];
@@ -29,15 +32,23 @@ type ChartPaneProps = {
   onOrderPlaced?: () => void;
 };
 
-export function ChartPane({ instrument, quote, liveTrading, onOrderPlaced }: ChartPaneProps) {
+export function ChartPane({
+  instrument,
+  quote,
+  liveTrading,
+  onOrderPlaced,
+}: ChartPaneProps) {
   const [interval, setInterval] = useState<Interval>("D");
   const [bars, setBars] = useState<CandleBar[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "empty" | "error">(
     "loading",
   );
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiErrorEnvelope | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const host = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+
+  const retry = useCallback(() => setReloadNonce((n) => n + 1), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -51,10 +62,18 @@ export function ChartPane({ instrument, quote, liveTrading, onOrderPlaced }: Cha
       .then(async (response) => {
         const body = (await response.json()) as {
           items?: CandleBar[];
-          code?: string;
         };
-        if (!response.ok || body.code) {
-          throw new Error(body.code ?? "Unavailable");
+        if (!response.ok || isApiErrorBody(body)) {
+          setBars([]);
+          setPhase("error");
+          setError(
+            extractApiError(
+              body,
+              "Unavailable",
+              "Свечи недоступны. Проверьте quote_feed и токен в локальном .env.",
+            ),
+          );
+          return;
         }
         const items = body.items ?? [];
         setBars(items);
@@ -64,10 +83,16 @@ export function ChartPane({ instrument, quote, liveTrading, onOrderPlaced }: Cha
         if (err instanceof DOMException && err.name === "AbortError") return;
         setBars([]);
         setPhase("error");
-        setError("Свечи недоступны. Проверьте quote_feed и токен в локальном .env.");
+        setError({
+          isError: true,
+          code: "Unavailable",
+          message:
+            "Свечи недоступны. Проверьте quote_feed и токен в локальном .env.",
+          retryable: true,
+        });
       });
     return () => controller.abort();
-  }, [instrument.ticker, interval]);
+  }, [instrument.ticker, interval, reloadNonce]);
 
   useEffect(() => {
     const node = host.current;
@@ -145,7 +170,9 @@ export function ChartPane({ instrument, quote, liveTrading, onOrderPlaced }: Cha
           ))}
         </div>
       </div>
-      <div className="relative min-h-[220px] flex-1">
+      <InstrumentCard ticker={instrument.ticker} venue={instrument.venue} />
+      {error && <ErrorBanner error={error} onRetry={retry} />}
+      <div className="relative min-h-[200px] flex-1">
         <div ref={host} className="absolute inset-0" />
         {phase !== "ready" && (
           <div className="absolute inset-0 flex items-center justify-center p-6">
@@ -159,7 +186,7 @@ export function ChartPane({ instrument, quote, liveTrading, onOrderPlaced }: Cha
               </p>
               {error && (
                 <p className="mt-1 text-[12px] leading-relaxed text-[var(--color-muted)]">
-                  {error}
+                  {error.code}: {error.message}
                 </p>
               )}
             </div>
@@ -172,7 +199,12 @@ export function ChartPane({ instrument, quote, liveTrading, onOrderPlaced }: Cha
         </span>
         <span>Не стакан. Лестница уровней будет отдельным срезом.</span>
       </div>
-      <OrderTicket ticker={instrument.ticker} quote={quote} liveTrading={liveTrading} onOrderPlaced={onOrderPlaced} />
+      <OrderTicket
+        ticker={instrument.ticker}
+        quote={quote}
+        liveTrading={liveTrading}
+        onOrderPlaced={onOrderPlaced}
+      />
     </section>
   );
 }

@@ -40,6 +40,8 @@ pub struct SandboxOrder {
     pub qty_lots: i64,
     pub filled_qty_lots: i64,
     pub price: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_fill_price: Option<String>,
     pub currency: String,
     pub status: String,
     pub cancellable: bool,
@@ -84,6 +86,12 @@ pub fn map_order_state(order: &OrderState, account_id: &str) -> SandboxOrder {
         .as_ref()
         .and_then(|money| decimal_from_units_nano(money.units, money.nano).ok())
         .map(|dec| dec.as_str().to_string());
+    let avg_fill_price = order
+        .average_position_price
+        .as_ref()
+        .filter(|money| money.units != 0 || money.nano != 0)
+        .and_then(|money| decimal_from_units_nano(money.units, money.nano).ok())
+        .map(|dec| dec.as_str().to_string());
     let created_at = order
         .order_date
         .as_ref()
@@ -111,6 +119,7 @@ pub fn map_order_state(order: &OrderState, account_id: &str) -> SandboxOrder {
         qty_lots: order.lots_requested,
         filled_qty_lots: order.lots_executed,
         price,
+        avg_fill_price,
         currency: order.currency.clone(),
         status: status.to_string(),
         cancellable: matches!(status, "new" | "partiallyFilled"),
@@ -196,20 +205,26 @@ pub async fn place_sandbox_limit(
     }))
 }
 
-pub async fn list_sandbox_orders() -> Result<Vec<SandboxOrder>, String> {
+pub async fn list_sandbox_orders(account_id: Option<&str>) -> Result<Vec<SandboxOrder>, String> {
     let token = crate::load_sandbox_token()?;
     let channel = sandbox_channel()
         .await
         .map_err(|err| format!("channel: {err}"))?;
     let mut sandbox =
         SandboxServiceClient::with_interceptor(channel, InvestHeaders::sandbox(token));
-    let accounts = sandbox
-        .get_sandbox_accounts(Request::new(GetAccountsRequest::default()))
-        .await
-        .map_err(|status| format!("accounts {}", status.code()))?
-        .into_inner();
-    let Some(account_id) = accounts.accounts.first().map(|account| account.id.clone()) else {
-        return Ok(Vec::new());
+    let account_id = match account_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(explicit) => explicit.to_string(),
+        None => {
+            let accounts = sandbox
+                .get_sandbox_accounts(Request::new(GetAccountsRequest::default()))
+                .await
+                .map_err(|status| format!("accounts {}", status.code()))?
+                .into_inner();
+            let Some(first) = accounts.accounts.first().map(|account| account.id.clone()) else {
+                return Ok(Vec::new());
+            };
+            first
+        }
     };
     let response = sandbox
         .get_sandbox_orders(Request::new(GetOrdersRequest {

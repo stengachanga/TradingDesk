@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ErrorBanner } from "@/components/ErrorBanner";
+import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
 
@@ -13,6 +15,7 @@ export type SandboxOrder = {
   qtyLots: number;
   filledQtyLots: number;
   price?: string | null;
+  avgFillPrice?: string | null;
   currency: string;
   status: string;
   cancellable: boolean;
@@ -21,14 +24,14 @@ export type SandboxOrder = {
 
 type OrdersResponse = {
   items?: SandboxOrder[];
-  code?: string;
 };
 
 type CancelResponse = {
   ok?: boolean;
-  code?: string;
   dryRun?: boolean;
 };
+
+type StatusFilter = "all" | "active" | "filled" | "cancelled";
 
 type BlotterProps = {
   liveTrading: boolean;
@@ -47,43 +50,89 @@ function formatTime(iso?: string | null): string {
   });
 }
 
-function statusLabel(status: string): string {
+function statusMeta(status: string): { label: string; className: string } {
   switch (status) {
+    case "pendingNew":
+      return {
+        label: "отправляется",
+        className: "border-[var(--color-accent)]/40 text-[var(--color-accent)]",
+      };
     case "new":
-      return "активна";
+      return {
+        label: "активна",
+        className: "border-[var(--color-accent)]/50 bg-[var(--color-accent)]/10 text-[var(--color-accent)]",
+      };
     case "partiallyFilled":
-      return "частично";
+      return {
+        label: "частично",
+        className: "border-[var(--color-bid)]/40 bg-[var(--color-bid)]/10 text-[var(--color-bid)]",
+      };
     case "filled":
-      return "исполнена";
+      return {
+        label: "исполнена",
+        className: "border-[var(--color-bid)]/50 bg-[var(--color-bid)]/15 text-[var(--color-bid)]",
+      };
+    case "pendingCancel":
+      return {
+        label: "снимается",
+        className: "border-[var(--color-line)] text-[var(--color-muted)]",
+      };
     case "cancelled":
-      return "снята";
+      return {
+        label: "снята",
+        className: "border-[var(--color-line)] text-[var(--color-muted)]",
+      };
     case "rejected":
-      return "отклонена";
+      return {
+        label: "отклонена",
+        className: "border-[var(--color-ask)]/50 bg-[var(--color-ask)]/10 text-[var(--color-ask)]",
+      };
+    case "expired":
+      return {
+        label: "истекла",
+        className: "border-[var(--color-line)] text-[var(--color-muted)]",
+      };
     default:
-      return status;
+      return {
+        label: status,
+        className: "border-[var(--color-line)] text-[var(--color-muted)]",
+      };
   }
 }
 
 export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
   const [orders, setOrders] = useState<SandboxOrder[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiErrorEnvelope | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
   const loadOrders = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const response = await fetch("/api/orders");
       const body = (await response.json()) as OrdersResponse;
-      if (!response.ok || body.code) {
-        setError(`Ошибка ${body.code ?? "Unavailable"}: не удалось загрузить заявки песочницы.`);
+      if (!response.ok || isApiErrorBody(body)) {
+        setError(
+          extractApiError(
+            body,
+            "Unavailable",
+            "Не удалось загрузить снимок заявок песочницы.",
+          ),
+        );
       } else {
         setOrders(body.items ?? []);
         setError(null);
       }
     } catch {
-      setError("Unavailable: локальный feed не отвечает на /api/orders.");
+      setError({
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает на /api/orders.",
+        retryable: true,
+      });
     } finally {
       if (!silent) setLoading(false);
     }
@@ -101,6 +150,33 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
     return () => window.clearInterval(timer);
   }, [feed, loadOrders]);
 
+  const filteredOrders = useMemo(() => {
+    return orders.filter((order) => {
+      if (statusFilter === "active") {
+        return (
+          order.status === "new" ||
+          order.status === "partiallyFilled" ||
+          order.status === "pendingNew" ||
+          order.status === "pendingCancel"
+        );
+      }
+      if (statusFilter === "filled") return order.status === "filled";
+      if (statusFilter === "cancelled") {
+        return (
+          order.status === "cancelled" ||
+          order.status === "rejected" ||
+          order.status === "expired"
+        );
+      }
+      return true;
+    });
+  }, [orders, statusFilter]);
+
+  const selectedOrder = useMemo(
+    () => orders.find((o) => o.orderId === selectedOrderId) ?? null,
+    [orders, selectedOrderId],
+  );
+
   async function cancelOrder(orderId: string) {
     if (!liveTrading || cancellingId) return;
     setCancellingId(orderId);
@@ -113,16 +189,25 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
         body: JSON.stringify({ orderId }),
       });
       const body = (await response.json()) as CancelResponse;
-      if (body.ok) {
+      if (response.ok && body.ok) {
         setNotice(`Заявка ${orderId} отменена в песочнице.`);
         await loadOrders(true);
       } else {
         setError(
-          `Ошибка ${body.code ?? "Unavailable"}: заявка ${orderId} не снята.`,
+          extractApiError(
+            body,
+            "Unavailable",
+            `Заявка ${orderId} не снята.`,
+          ),
         );
       }
     } catch {
-      setError(`Unavailable: не удалось отправить снятие заявки ${orderId}.`);
+      setError({
+        isError: true,
+        code: "Unavailable",
+        message: `Не удалось отправить снятие заявки ${orderId}.`,
+        retryable: true,
+      });
     } finally {
       setCancellingId(null);
     }
@@ -130,14 +215,38 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--color-line)] px-3 text-[11px]">
+      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-line)] px-3 text-[11px]">
         <div className="flex items-center gap-2">
           <span className="font-medium uppercase tracking-wider text-[var(--color-muted)]">
             Блоттер · Sandbox
           </span>
           <span className="font-mono text-[var(--color-muted)]">
-            {orders.length}
+            {filteredOrders.length}/{orders.length}
           </span>
+          <div className="ml-1 flex items-center gap-1 text-[10px]">
+            {(
+              [
+                ["all", "Все"],
+                ["active", "Активные"],
+                ["filled", "Исполненные"],
+                ["cancelled", "Снятые"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={cn(
+                  "rounded-sm px-1.5 py-0.5 transition-colors",
+                  statusFilter === key
+                    ? "bg-[var(--color-panel-2)] text-[var(--color-text)]"
+                    : "text-[var(--color-muted)] hover:text-[var(--color-text)]",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
         <button
           type="button"
@@ -155,9 +264,31 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
         </p>
       )}
       {error && (
-        <p className="border-b border-[var(--color-line)] px-3 py-1 font-mono text-[11px] text-[var(--color-ask)]">
-          {error}
-        </p>
+        <ErrorBanner error={error} onRetry={() => void loadOrders(false)} />
+      )}
+
+      {selectedOrder && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-line)] bg-[var(--color-bg)]/60 px-3 py-1 font-mono text-[10px] text-[var(--color-muted)]">
+          <span>
+            Заявка{" "}
+            <strong className="text-[var(--color-text)]">
+              {selectedOrder.orderId}
+            </strong>
+            {selectedOrder.clientOrderId &&
+              ` · clientId ${selectedOrder.clientOrderId}`}
+            {" · счёт "}
+            {selectedOrder.accountId}
+            {selectedOrder.avgFillPrice &&
+              ` · ср. цена ${formatPrice(selectedOrder.avgFillPrice)}`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedOrderId(null)}
+            className="text-[var(--color-text)] hover:underline"
+          >
+            Скрыть
+          </button>
+        </div>
       )}
 
       <div className="min-h-0 flex-1 overflow-auto">
@@ -165,9 +296,11 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
           <p className="px-3 py-3 text-[12px] text-[var(--color-muted)]">
             Загрузка заявок песочницы…
           </p>
-        ) : orders.length === 0 ? (
+        ) : filteredOrders.length === 0 ? (
           <p className="px-3 py-3 text-[12px] text-[var(--color-muted)]">
-            Нет заявок за сессию
+            {orders.length === 0
+              ? "Нет заявок за сессию"
+              : "Нет заявок с выбранным статусом"}
           </p>
         ) : (
           <table className="w-full border-collapse text-left font-mono text-[11px]">
@@ -185,12 +318,20 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
               </tr>
             </thead>
             <tbody>
-              {orders.map((order) => {
+              {filteredOrders.map((order) => {
                 const isCancelling = cancellingId === order.orderId;
+                const badge = statusMeta(order.status);
+                const isSelected = selectedOrderId === order.orderId;
                 return (
                   <tr
                     key={order.orderId}
-                    className="border-b border-[var(--color-line)]/60 hover:bg-[var(--color-panel-2)]/60"
+                    onClick={() =>
+                      setSelectedOrderId(isSelected ? null : order.orderId)
+                    }
+                    className={cn(
+                      "cursor-pointer border-b border-[var(--color-line)]/60 hover:bg-[var(--color-panel-2)]/60",
+                      isSelected && "bg-[var(--color-panel-2)]/80",
+                    )}
                   >
                     <td className="px-3 py-1.5 text-[var(--color-muted)]">
                       {formatTime(order.createdAt)}
@@ -226,29 +367,36 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                     <td className="px-2 py-1.5 text-right text-[var(--color-text)]">
                       {formatPrice(order.price)}
                     </td>
+                    <td className="px-2 py-1.5">
+                      <span
+                        className={cn(
+                          "inline-block rounded-sm border px-1.5 py-0.5 font-sans text-[10px] font-medium",
+                          badge.className,
+                        )}
+                      >
+                        {badge.label}
+                      </span>
+                    </td>
                     <td className="px-2 py-1.5 text-[var(--color-muted)]">
-                      {statusLabel(order.status)}
+                      {order.orderId.slice(0, 10)}
                     </td>
                     <td
-                      className="max-w-[120px] truncate px-2 py-1.5 text-[var(--color-muted)]"
-                      title={order.orderId}
+                      className="px-3 py-1.5 text-right"
+                      onClick={(event) => event.stopPropagation()}
                     >
-                      {order.orderId}
-                    </td>
-                    <td className="px-3 py-1.5 text-right">
                       {order.cancellable ? (
                         <button
                           type="button"
-                          disabled={!liveTrading || cancellingId !== null}
+                          disabled={!liveTrading || isCancelling}
                           title={
                             liveTrading
-                              ? "Снять активную заявку в песочнице"
+                              ? "Отменить заявку в песочнице"
                               : "Снятие недоступно: live песочницы выключен (TINVEST_SANDBOX_LIVE=1)."
                           }
                           onClick={() => void cancelOrder(order.orderId)}
-                          className="rounded-sm border border-[var(--color-ask)]/50 px-2 py-0.5 text-[11px] text-[var(--color-ask)] hover:bg-[var(--color-ask)]/15 disabled:cursor-not-allowed disabled:border-[var(--color-line)] disabled:text-[var(--color-muted)]"
+                          className="rounded-sm border border-[var(--color-ask)]/50 px-2 py-0.5 font-sans text-[11px] text-[var(--color-ask)] hover:bg-[var(--color-ask)]/15 disabled:cursor-not-allowed disabled:border-[var(--color-line)] disabled:text-[var(--color-muted)] disabled:opacity-50"
                         >
-                          {isCancelling ? "Отменяю…" : "Отменить"}
+                          {isCancelling ? "Снимаю…" : "Отменить"}
                         </button>
                       ) : (
                         <span className="text-[var(--color-muted)]">—</span>
