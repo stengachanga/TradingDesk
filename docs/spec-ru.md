@@ -1,7 +1,7 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 0.3.0  
-**Дата:** 10 декабря 2026 (Europe/Moscow)  
+**Версия документа:** 0.4.0  
+**Дата:** 23 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
 **Лицензия:** Apache-2.0 (`LICENSE`, `NOTICE`)  
@@ -39,6 +39,19 @@
 **Деньги, цены, объёмы** передаются строкой десятичного числа (`"273.97"`), не IEEE-754 `number`. Так агент и UI не теряют шаг цены. Пустая котировка — `null`, не `"0"` и не `"—"`.
 
 **Время** — ISO-8601 UTC с суффиксом `Z` (`2026-12-08T16:24:00.000Z`).
+
+### 0.1. Текущее состояние (факт кода на 23 декабря 2026)
+
+| Область | Что есть в коде | Где |
+| --- | --- | --- |
+| Оболочка | Tauri 2 и web preview, sample-вочлист, TopBar, StatusBar | `apps/desktop`, `ui` |
+| Адаптер песочницы | Свой gRPC-клиент T-Invest sandbox: поиск `SBER`/`TQBR`, последняя цена, свечи, один поток BBO глубины 1, выставление и снятие лимита в песочнице | `crates/adapter-tinvest` |
+| Локальный feed | `quote_feed` на `127.0.0.1:3921`: `GET /api/status`, `/api/quotes`, `/api/stream`, `/api/candles`, `/api/instrument`, `POST /api/preview`, `/api/place`, `/api/cancel` | `crates/adapter-tinvest/examples/quote_feed.rs` |
+| Экран | Живые bid/ask/last в вочлисте и на графике, свечи с выбором интервала, тикет «Проверить» / «Выставить» | `ui/src` |
+| Sandbox-live | Выключен. Включается только `TINVEST_SANDBOX_LIVE=1` в окружении или локальном `.env`. Боевой хост закрыт | `session.rs`, `orders.rs` |
+| Ещё нет | Сторона sell в тикете (сейчас всегда buy), блоттер и снятие из UI, поиск, карточка, счета, портфель, настройки, MCP | — |
+
+Прогресс фич MVP — в §25.1, колонка «Состояние».
 
 **Пустой список — успех.** `{ "items": [] }` не является ошибкой. Ошибка — отдельный конверт с `isError: true`.
 
@@ -140,7 +153,7 @@ NautilusTrader (LGPL-3.0) и LEAN (Apache-2.0, C#) **не входят в MVP**.
   docs/spec-ru.md          # этот документ
   crates/core/             # типы, ошибки, InstrumentId
   crates/engine/           # OMS, MD bus, реконсиляция
-  crates/adapter-tinvest/  # MVP, ещё нет в bootstrap
+  crates/adapter-tinvest/  # MVP, есть: sandbox gRPC, feed quote_feed
   crates/adapter-transaq/  # фаза 5, cfg(windows)
   crates/mcp/              # MVP
   crates/robots/           # фаза 4
@@ -166,7 +179,7 @@ NautilusTrader (LGPL-3.0) и LEAN (Apache-2.0, C#) **не входят в MVP**.
 
 Инварианты:
 
-1. `LIVE_TRADING_DEFAULT = false` в `crates/core`. Bootstrap не читает env и не даёт UI-тумблер.
+1. `LIVE_TRADING_DEFAULT = false` в `crates/core`. Тумблера live в UI нет. Сейчас единственный opt-in — `TINVEST_SANDBOX_LIVE=1` в окружении или локальном `.env` процесса `quote_feed`; он действует только для песочницы.
 2. `placeOrder({ dryRun: false })` при `liveTrading = false` → ошибка `LiveDisabled`.
 3. MCP не вызывает live place/cancel, пока оба тумблера не включены.
 4. Робот (фаза 4) требует **двух** тумблеров: «робот разрешён» и «live». Одного мало.
@@ -183,7 +196,7 @@ NautilusTrader (LGPL-3.0) и LEAN (Apache-2.0, C#) **не входят в MVP**.
 
 | Поле | Тип | Обяз. | Статус | Описание |
 | --- | --- | --- | --- | --- |
-| `liveTrading` | boolean | да | bootstrap | Маршрутизация живых заявок. Сейчас всегда `false`. |
+| `liveTrading` | boolean | да | bootstrap | Маршрутизация живых заявок. `GET /api/status` feed отдаёт `true` только при `TINVEST_SANDBOX_LIVE=1`. Tauri-команда `app_status` по-прежнему отдаёт `false`. |
 | `brokerEnv` | enum `sandbox` \| `prod` | да | MVP | Среда API. Bootstrap визуально показывает Badge «Sandbox», поля в engine ещё нет. |
 | `dryRun` | boolean | да на place/cancel | MVP | По умолчанию `true`. |
 | `connected` | boolean | да | MVP | Есть ли сессия адаптера. Bootstrap: всегда disconnected. |
@@ -529,6 +542,16 @@ MVP принимает **лимит**. Рынок/стопы — позже, п�
 
 Отдельный шаг до книги. Кнопка «Проверить» считает лот, шаг цены и сумму локально и не создаёт поручение: `PostSandboxOrder` и `PostOrder` из preview не вызываются. Чтение предварительной стоимости и доступных лотов допустимо. «Выставить» активно только после успешного preview и включённого live.
 
+Факт кода: тикет запоминает тикер, лоты и цену проверенной заявки. Если что-то из этого изменилось, прошлая проверка больше не открывает «Выставить». После ответа на выставление проверка сбрасывается. Под кнопками всегда видна причина: live песочницы выключен, нужна успешная проверка, либо лимит уйдёт в песочницу. Feed перед `PostSandboxOrder` сам повторяет проверку лота и шага цены.
+
+Локальный feed, факт кода:
+
+| Маршрут | Что делает | Условие записи |
+| --- | --- | --- |
+| `POST /api/preview` | Локальная проверка лота, шага цены и суммы | Не пишет книгу |
+| `POST /api/place` | Лимитная заявка в песочницу, сторона buy, `day` | Только `TINVEST_SANDBOX_LIVE=1`, иначе `LiveDisabled` |
+| `POST /api/cancel` | Снятие заявки песочницы по `orderId` | Только `TINVEST_SANDBOX_LIVE=1`, иначе `LiveDisabled`. В UI кнопки снятия пока нет |
+
 Вход `previewOrder` / `placeOrder` — одно тело:
 
 | Поле | Тип | Обяз. | Статус | Описание |
@@ -660,7 +683,7 @@ Place без live:
 | Имя продукта | `status.product` | bootstrap | `"Desk Terminal"`. |
 | Подпись | константа | bootstrap | `ticker + venue · not a broker id`. |
 | Badge Sandbox | константа | bootstrap | Среда. В MVP читает `brokerEnv`. |
-| Badge Live off | `liveTrading` | bootstrap | Пока live выключен. Текст не «Live on», пока константа false. |
+| Badge Live off / Sandbox live | `liveTrading` | bootstrap | «Live off», пока live выключен. При `TINVEST_SANDBOX_LIVE=1` — «Sandbox live». UI перечитывает `/api/status` каждые 2 с. |
 | Badge Disconnected | нет сессии | bootstrap | В MVP: Connected / Reconnecting / Disconnected. |
 
 ### 17.2. Watchlist (bootstrap)
@@ -672,8 +695,8 @@ Place без live:
 | Ticker | `row.ticker` | bootstrap | Моноширинный. |
 | Name | `row.name` | bootstrap | Вторая строка, truncate (длинные имена вроде T-Technologies). |
 | Venue | `row.venue` | bootstrap | `MOEX`. |
-| Bid | `quote.bid` | колонка есть, данные MVP | Bootstrap: «—». |
-| Ask | `quote.ask` | колонка есть, данные MVP | Bootstrap: «—». |
+| Bid | `quote.bid` | колонка есть, данные MVP | Из потока feed; без feed «—». |
+| Ask | `quote.ask` | колонка есть, данные MVP | Из потока feed; без feed «—». |
 
 Выбор строки задаёт `InstrumentId` для графика. Ключ списка: `ticker:venue`. Ширина сайдбара desktop: 300px. Метка `sample` в шапке, пока данные не живые.
 
@@ -686,7 +709,7 @@ Place без live:
 | Заголовок | `ticker · venue` | bootstrap | `instrumentLabel`. |
 | Имя | `name` | bootstrap | Скрыто на узком экране. |
 | Таймфреймы | `interval` | визуал bootstrap, данные MVP | `1m`, `5m`, `1h`, `D`; выделен `D`. |
-| Свечи | `Candle[]` | MVP | Пусто: «No candles yet» + пояснение про Lightweight Charts. |
+| Свечи | `Candle[]` | MVP | Реализовано: `GET /api/candles`, Lightweight Charts. Пустой ответ и ошибка — отдельные состояния. |
 | Ось цены | last/high/low | MVP | Bootstrap: четыре «—». |
 | Полоса BBO | `bid` / `ask` | визуал bootstrap | `BBO · bid — / ask —`. Явная подпись: «Not a DOM. Level 2 is a later slice.» |
 
@@ -696,12 +719,14 @@ Place без live:
 
 | Элемент | Поле | Статус |
 | --- | --- | --- |
-| `LIVE OFF` | `liveTrading === false` | bootstrap |
+| `LIVE OFF` / `SANDBOX LIVE` | `liveTrading` | bootstrap |
 | `dry-run default` | политика | bootstrap |
 | метка engine | `status.engine` | bootstrap: `engine stub` (Tauri) или `web preview` |
 | `no broker · no secrets in repo` | политика | bootstrap |
 
-### 17.5. Тикет заявки (MVP, ещё нет в коде)
+### 17.5. Тикет заявки (MVP, есть в коде частично)
+
+Реализовано: лоты, цена, «Проверить», «Выставить» с gating по §15, сообщения результата и номер принятой заявки. Ещё нет: выбор стороны buy/sell (сейчас всегда buy) и `accountId`.
 
 Поля формы = вход `placeOrder` (§15). Кнопки: «Проверить» (`previewOrder`), «Выставить» (активна после ok preview и opt-in). Чекбокс/тумблер live **не** стоит на тикете по умолчанию — только в настройках.
 
@@ -892,20 +917,20 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 
 Порядок сдачи сверху вниз.
 
-| ID | Фича | Сдано, когда | Виджет |
-| --- | --- | --- | --- |
-| M1 | Подключение sandbox-токена | Токен в keychain или локальном файле вне git. Статус `connected`. Ошибка `Unauthenticated` с кодом | `W-settings` |
-| M2 | Поиск инструмента | `find_instruments` по ticker / isin / venue / kind. Пусто → `{ items: [] }`. Несколько листингов — несколько строк | `W-search`, `W-watch` |
-| M3 | Карточка инструмента | `get_instrument` отдаёт lot, priceStep, isin, figi, tradingStatus | `W-card` |
-| M4 | Свечи | `get_candles`, интервалы §10, график Lightweight Charts, пустое окно остаётся пустым состоянием | `W-chart` |
-| M5 | BBO | `get_quote` заполняет bid/ask/last. В ответе нет лестницы `bids`/`asks` | `W-watch`, `W-chart` |
-| M6 | Счета | `get_accounts`. Выбранный `accountId` фильтрует деньги и позиции той же строкой, что «все счета» | `W-account` |
-| M7 | Портфель | `get_balances`, `get_portfolio`, `get_positions`. Пустой счёт — пустые таблицы | `W-portfolio` |
-| M8 | OMS лимитной заявки | Состояния §14.1. После реконнекта снимок с брокера, не из памяти UI | — (движок) |
-| M9 | Проверка заявки | `preview_order` / `place_order` с `dryRun: true` считает лот, шаг цены, деньги и площадку. Книга не меняется | `W-ticket` |
-| M10 | Заявка в sandbox | `place_order` с `dryRun: false` проходит только при `liveTrading`. Иначе `LiveDisabled`. Снятие — `cancel_order`, тоже dry-run по умолчанию | `W-ticket`, `W-blotter`, `W-settings` |
-| M11 | MCP v1 | Tools §16.1 с теми же полями, что UI. Ошибка — `isError` и код §6 | — (stdio) |
-| M12 | Конверт ошибок в UI | Баннер виджета показывает `code` и `message`, sample-список при ошибке сети не подменяется | все виджеты MVP |
+| ID | Фича | Сдано, когда | Виджет | Состояние |
+| --- | --- | --- | --- | --- |
+| M1 | Подключение sandbox-токена | Токен в keychain или локальном файле вне git. Статус `connected`. Ошибка `Unauthenticated` с кодом | `W-settings` | частично: токен читается из локального `.env` или окружения; keychain и `W-settings` нет; статус `connected` в UI не показан |
+| M2 | Поиск инструмента | `find_instruments` по ticker / isin / venue / kind. Пусто → `{ items: [] }`. Несколько листингов — несколько строк | `W-search`, `W-watch` | частично: адаптер ищет тикер на `TQBR`; виджета поиска нет, вочлист — sample |
+| M3 | Карточка инструмента | `get_instrument` отдаёт lot, priceStep, isin, figi, tradingStatus | `W-card` | частично: `ShareBy` даёт lot и priceStep для preview; карточки в UI нет |
+| M4 | Свечи | `get_candles`, интервалы §10, график Lightweight Charts, пустое окно остаётся пустым состоянием | `W-chart` | сделано |
+| M5 | BBO | `get_quote` заполняет bid/ask/last. В ответе нет лестницы `bids`/`asks` | `W-watch`, `W-chart` | сделано: один поток глубины 1, лестницы нет |
+| M6 | Счета | `get_accounts`. Выбранный `accountId` фильтрует деньги и позиции той же строкой, что «все счета» | `W-account` | не начато |
+| M7 | Портфель | `get_balances`, `get_portfolio`, `get_positions`. Пустой счёт — пустые таблицы | `W-portfolio` | не начато |
+| M8 | OMS лимитной заявки | Состояния §14.1. После реконнекта снимок с брокера, не из памяти UI | — (движок) | не начато |
+| M9 | Проверка заявки | `preview_order` / `place_order` с `dryRun: true` считает лот, шаг цены, деньги и площадку. Книга не меняется | `W-ticket` | сделано: `POST /api/preview` и кнопка «Проверить» |
+| M10 | Заявка в sandbox | `place_order` с `dryRun: false` проходит только при `liveTrading`. Иначе `LiveDisabled`. Снятие — `cancel_order`, тоже dry-run по умолчанию | `W-ticket`, `W-blotter`, `W-settings` | частично: `POST /api/place` и `POST /api/cancel` за `TINVEST_SANDBOX_LIVE=1`, «Выставить» в тикете; сторона только buy, блоттера и снятия из UI нет |
+| M11 | MCP v1 | Tools §16.1 с теми же полями, что UI. Ошибка — `isError` и код §6 | — (stdio) | не начато |
+| M12 | Конверт ошибок в UI | Баннер виджета показывает `code` и `message`, sample-список при ошибке сети не подменяется | все виджеты MVP | частично: тикет и вочлист показывают код и текст ошибки; общего баннера нет |
 
 | ID | Виджет | Поведение, которое появляется в MVP |
 | --- | --- | --- |
