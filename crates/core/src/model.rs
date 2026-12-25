@@ -24,6 +24,19 @@ impl DecimalString {
     }
 }
 
+/// Basic ISO 6166 ISIN validation shared by the HTTP feed and MCP:
+/// 12 ASCII characters — 2 letters, 9 alphanumeric, 1 check digit.
+pub fn is_valid_isin(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 12 {
+        return false;
+    }
+    bytes[0].is_ascii_alphabetic()
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2..11].iter().all(|b| b.is_ascii_alphanumeric())
+        && bytes[11].is_ascii_digit()
+}
+
 /// Split a decimal string into a T-Invest quotation (`units` + `nano`).
 pub fn decimal_to_units_nano(text: &str) -> Result<(i64, i32), DecimalError> {
     let parsed = DecimalString::parse(text)?;

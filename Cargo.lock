@@ -642,6 +642,7 @@ name = "desk-adapter-tinvest"
 version = "0.1.0"
 dependencies = [
  "desk-core",
+ "desk-engine",
  "prost",
  "prost-types",
  "protoc-bin-vendored",
