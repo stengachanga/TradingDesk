@@ -7,7 +7,8 @@ use desk_adapter_tinvest::{
     cancel_sandbox_order, classify_adapter_error, list_sandbox_accounts, list_sandbox_orders,
     load_candles, load_instrument_card, load_orderbook, load_quote_bbo, load_sandbox_portfolio,
     load_sandbox_token, load_share, parse_instrument_kind, place_sandbox_limit,
-    sandbox_live_opt_in, search_instruments, InstrumentSearchFilter, MAX_ORDERBOOK_DEPTH,
+    sandbox_live_opt_in, search_instruments, validate_isin_filter, InstrumentSearchFilter,
+    MAX_ORDERBOOK_DEPTH,
 };
 use desk_core::{preview_limit_order_with_side, ApiError, ErrorCode, Side};
 use desk_engine::build_label;
@@ -329,17 +330,8 @@ fn parse_args<T: for<'de> Deserialize<'de>>(args: Value, tool: &str) -> Result<T
     })
 }
 
-/// Basic ISO 6166 ISIN validation (12 uppercase ASCII alphanumeric characters: 2 letters + 9 alnum + 1 digit).
-pub fn is_valid_isin(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 12 {
-        return false;
-    }
-    bytes[0].is_ascii_alphabetic()
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2..11].iter().all(|b| b.is_ascii_alphanumeric())
-        && bytes[11].is_ascii_digit()
-}
+/// Basic ISO 6166 ISIN validation (shared with the HTTP feed via `desk-core`).
+pub use desk_core::is_valid_isin;
 
 /// Execute an MCP tool by name and return either JSON value or structured `ApiError`.
 pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Value, ApiError> {
@@ -360,16 +352,7 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         }
         "find_instruments" => {
             let parsed: FindInstrumentsArgs = parse_args(args, "find_instruments")?;
-            if let Some(ref isin) = parsed.isin {
-                let trimmed = isin.trim();
-                if !trimmed.is_empty() && !is_valid_isin(trimmed) {
-                    return Err(ApiError::new(
-                        ErrorCode::InvalidFilter,
-                        "isin is not a valid ISO 6166 value",
-                    )
-                    .with_detail("field", "isin"));
-                }
-            }
+            validate_isin_filter(parsed.isin.as_deref())?;
             let kind = match parsed.kind.as_deref() {
                 Some(raw) if !raw.trim().is_empty() => match parse_instrument_kind(raw) {
                     Some(k) => Some(k),
@@ -628,5 +611,9 @@ async fn run_preview(
         "issues": outcome.issues,
         "lot": share.lot,
         "priceStep": share.price_step,
+        "currency": share.currency,
+        // The local pre-check never calls the broker, so no commission is known.
+        "commission": Option::<String>::None,
+        "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
     }))
 }

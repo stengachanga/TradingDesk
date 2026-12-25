@@ -14,15 +14,15 @@ mod preview;
 pub use error::{ApiError, ErrorCode};
 
 pub use preview::{
-    allow_sandbox_place, preview_limit_order, preview_limit_order_with_side, PlaceBlock,
-    PreviewIssue, PreviewOutcome,
+    allow_sandbox_place, format_money_min_2, preview_limit_order, preview_limit_order_with_side,
+    PlaceBlock, PreviewIssue, PreviewOutcome, COMMISSION_UNAVAILABLE_NOTE,
 };
 
 pub use model::{
-    decimal_from_units_nano, decimal_to_units_nano, preview_submits_order, price_matches_step,
-    venue_from_class_code, Account, AccountAccess, AccountKind, AccountStatus, BrokerEnv, Candle,
-    CandleInterval, DecimalError, DecimalString, Instrument, InstrumentKind, Order, OrderStatus,
-    OrderType, QtyUnit, Quote, Side, TradingStatus,
+    decimal_from_units_nano, decimal_to_units_nano, is_valid_isin, preview_submits_order,
+    price_matches_step, venue_from_class_code, Account, AccountAccess, AccountKind, AccountStatus,
+    BrokerEnv, Candle, CandleInterval, DecimalError, DecimalString, Instrument, InstrumentKind,
+    Order, OrderStatus, OrderType, QtyUnit, Quote, Side, TradingStatus,
 };
 
 /// Live routing stays off until a later, explicit opt-in.

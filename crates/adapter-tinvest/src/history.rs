@@ -35,6 +35,8 @@ pub struct ShareFacts {
     pub name: String,
     pub lot: i32,
     pub price_step: String,
+    /// Settlement currency, upper-case (e.g. `RUB`).
+    pub currency: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +148,7 @@ pub async fn load_share(ticker: &str) -> Result<ShareFacts, String> {
         name: share.name,
         lot: share.lot,
         price_step: step.as_str().to_string(),
+        currency: share.currency.to_ascii_uppercase(),
     })
 }
 

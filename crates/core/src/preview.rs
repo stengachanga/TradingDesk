@@ -116,7 +116,7 @@ fn invalid_price() -> PreviewIssue {
 fn multiply_lots(price: &DecimalString, factor: u32) -> Option<DecimalString> {
     let scaled = parse_for_mul(price.as_str())?;
     let value = scaled.value.checked_mul(i128::from(factor))?;
-    Some(format_scaled(value, scaled.scale))
+    format_scaled(value, scaled.scale).map(|text| format_money_min_2(&text))
 }
 
 struct ScaledMul {
@@ -145,7 +145,26 @@ fn parse_for_mul(text: &str) -> Option<ScaledMul> {
     })
 }
 
-fn format_scaled(value: i128, scale: u32) -> DecimalString {
+/// Format a decimal money string with at least two fractional digits (kopecks),
+/// preserving any finer precision: `255` -> `255.00`, `10.5` -> `10.50`,
+/// `1.2345` stays `1.2345`.
+pub fn format_money_min_2(text: &str) -> DecimalString {
+    let trimmed = text.trim();
+    let formatted = match trimmed.split_once('.') {
+        None => format!("{trimmed}.00"),
+        Some((_, frac)) if frac.is_empty() => format!("{trimmed}00"),
+        Some((_, frac)) if frac.len() == 1 => format!("{trimmed}0"),
+        Some(_) => trimmed.to_string(),
+    };
+    DecimalString::parse(&formatted)
+        .or_else(|_| DecimalString::parse(trimmed))
+        .unwrap_or_else(|_| DecimalString::parse("0.00").expect("zero"))
+}
+
+/// Russian note shown when the broker pre-check does not return a commission.
+pub const COMMISSION_UNAVAILABLE_NOTE: &str = "Комиссия песочницы: не возвращается pre-check API";
+
+fn format_scaled(value: i128, scale: u32) -> Option<String> {
     let negative = value < 0;
     let digits = value.unsigned_abs().to_string();
     let scale = scale as usize;
@@ -166,7 +185,7 @@ fn format_scaled(value: i128, scale: u32) -> DecimalString {
     if negative && owned != "0" {
         owned.insert(0, '-');
     }
-    DecimalString::parse(&owned).unwrap_or_else(|_| DecimalString::parse("0").expect("zero"))
+    Some(owned)
 }
 
 #[cfg(test)]
@@ -184,6 +203,32 @@ mod tests {
     }
 
     #[test]
+    fn money_formatting_keeps_at_least_two_decimals() {
+        assert_eq!(format_money_min_2("255").as_str(), "255.00");
+        assert_eq!(format_money_min_2("240").as_str(), "240.00");
+        assert_eq!(format_money_min_2("278.05").as_str(), "278.05");
+        assert_eq!(format_money_min_2("10.5").as_str(), "10.50");
+        assert_eq!(format_money_min_2("0").as_str(), "0.00");
+        assert_eq!(format_money_min_2("1.2345").as_str(), "1.2345");
+    }
+
+    #[test]
+    fn preview_notional_is_formatted_with_kopecks() {
+        // 1 lot x 10 shares x 25.50 = 255
+        let whole = preview_limit_order(1, "25.50", "0.01", 10);
+        assert_eq!(whole.notional.unwrap().as_str(), "255.00");
+        // 1 lot x 1 x 10.5 = 10.50
+        let half = preview_limit_order(1, "10.5", "0.1", 1);
+        assert_eq!(half.notional.unwrap().as_str(), "10.50");
+        // 1 lot x 1 x 278.05 = 278.05
+        let kopecks = preview_limit_order(1, "278.05", "0.01", 1);
+        assert_eq!(kopecks.notional.unwrap().as_str(), "278.05");
+        // finer precision is preserved: 3 x 0.12345 = 0.37035
+        let fine = preview_limit_order(3, "0.12345", "0.00001", 1);
+        assert_eq!(fine.notional.unwrap().as_str(), "0.37035");
+    }
+
+    #[test]
     fn zero_lots_are_rejected() {
         let outcome = preview_limit_order(0, "273.97", "0.01", 10);
         assert!(outcome.issues.iter().any(|issue| issue.code == "LotSize"));
@@ -193,7 +238,7 @@ mod tests {
     fn aligned_price_reports_notional() {
         let outcome = preview_limit_order(2, "10.50", "0.01", 10);
         assert!(outcome.ok, "{outcome:?}");
-        assert_eq!(outcome.notional.unwrap().as_str(), "210");
+        assert_eq!(outcome.notional.unwrap().as_str(), "210.00");
     }
 
     #[test]
@@ -202,13 +247,13 @@ mod tests {
         assert!(buy.ok);
         assert!(buy.dry_run);
         assert_eq!(buy.side, Some(Side::Buy));
-        assert_eq!(buy.notional.as_ref().unwrap().as_str(), "2705");
+        assert_eq!(buy.notional.as_ref().unwrap().as_str(), "2705.00");
 
         let sell = preview_limit_order_with_side(Side::Sell, 3, "270.50", "0.01", 10);
         assert!(sell.ok);
         assert!(sell.dry_run);
         assert_eq!(sell.side, Some(Side::Sell));
-        assert_eq!(sell.notional.as_ref().unwrap().as_str(), "8115");
+        assert_eq!(sell.notional.as_ref().unwrap().as_str(), "8115.00");
 
         let json = serde_json::to_string(&sell).unwrap();
         assert!(json.contains(r#""side":"sell""#), "{json}");

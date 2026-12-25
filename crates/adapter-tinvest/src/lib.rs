@@ -20,6 +20,7 @@ pub mod api {
 }
 
 mod bbo;
+mod blotter;
 mod errors;
 mod history;
 mod instruments;
@@ -30,12 +31,13 @@ mod route;
 mod session;
 mod stream;
 
+pub use blotter::{new_session_blotter, SessionBlotter, SessionBlotterHandle};
 pub use errors::{classify_adapter_error, map_tonic_status};
 pub use history::{load_candles, load_share, CandleBar, ShareFacts};
 pub use instruments::{
     class_code_for_venue, filter_instruments, load_instrument_card, map_full_instrument,
     map_instrument_kind, map_instrument_short, map_trading_status, parse_instrument_kind,
-    search_instruments, InstrumentSearchFilter,
+    search_instruments, validate_isin_filter, InstrumentSearchFilter,
 };
 pub use market::{
     load_orderbook, load_quote_bbo, map_bbo_quote, map_orderbook_snapshot, BboQuote,

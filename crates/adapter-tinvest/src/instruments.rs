@@ -209,7 +209,7 @@ pub fn filter_instruments(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    items
+    let mut matched: Vec<Instrument> = items
         .into_iter()
         .filter(|item| {
             if item.ticker.trim().is_empty() {
@@ -244,14 +244,94 @@ pub fn filter_instruments(
                     .as_deref()
                     .map(|v| v.to_lowercase().contains(q))
                     .unwrap_or(false);
-                if !(ticker_hit || name_hit || isin_hit) {
+                let figi_hit = item
+                    .figi
+                    .as_deref()
+                    .map(|v| v.to_lowercase() == *q)
+                    .unwrap_or(false);
+                if !(ticker_hit || name_hit || isin_hit || figi_hit) {
                     return false;
                 }
             }
             true
         })
-        .take(limit)
-        .collect()
+        .collect();
+
+    // Rank by relevance BEFORE truncating to `limit`, so the main listing
+    // (e.g. `SBER` share on MOEX) is never pushed out by bonds/futures.
+    let rank_term = query_lc
+        .clone()
+        .or_else(|| ticker_filter.map(|t| t.to_lowercase()))
+        .or_else(|| isin_filter.map(|i| i.to_lowercase()));
+    if let Some(term) = rank_term {
+        matched.sort_by_cached_key(|item| relevance_key(item, &term));
+    }
+    matched.truncate(limit);
+    matched
+}
+
+/// Share/ETF listings rank above bonds, futures, options and other kinds.
+fn kind_rank(kind: InstrumentKind) -> u8 {
+    match kind {
+        InstrumentKind::Share | InstrumentKind::Etf => 0,
+        InstrumentKind::Currency | InstrumentKind::Metal => 1,
+        InstrumentKind::Bond => 2,
+        InstrumentKind::Future | InstrumentKind::Option => 3,
+        InstrumentKind::Index | InstrumentKind::Other => 4,
+    }
+}
+
+/// Match tier of an instrument against a lowercase search term.
+fn match_tier(item: &Instrument, term: &str) -> u8 {
+    let ticker = item.ticker.to_lowercase();
+    if ticker == term {
+        return 0;
+    }
+    if ticker.starts_with(term) {
+        return 1;
+    }
+    let isin_exact = item
+        .isin
+        .as_deref()
+        .map(|v| v.to_lowercase() == term)
+        .unwrap_or(false);
+    let figi_exact = item
+        .figi
+        .as_deref()
+        .map(|v| v.to_lowercase() == term)
+        .unwrap_or(false);
+    if isin_exact || figi_exact {
+        return 2;
+    }
+    3
+}
+
+/// Deterministic relevance key: match tier, then kind preference, then
+/// API-tradable first, then ticker / venue / FIGI for a stable order.
+fn relevance_key(item: &Instrument, term: &str) -> (u8, u8, u8, String, String, String) {
+    (
+        match_tier(item, term),
+        kind_rank(item.kind),
+        u8::from(!item.api_trade_available),
+        item.ticker.to_lowercase(),
+        item.venue.clone(),
+        item.figi.clone().unwrap_or_default(),
+    )
+}
+
+/// Validate an optional `isin` search filter (shared by HTTP and MCP).
+///
+/// An absent or blank value is allowed. A non-blank value that is not a valid
+/// ISO 6166 ISIN yields `InvalidFilter` (HTTP `400`).
+pub fn validate_isin_filter(isin: Option<&str>) -> Result<(), ApiError> {
+    match isin.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(value) if !desk_core::is_valid_isin(value) => Err(ApiError::new(
+            ErrorCode::InvalidFilter,
+            "isin is not a valid ISO 6166 value",
+        )
+        .with_detail("field", "isin")),
+        _ => Ok(()),
+    }
 }
 
 /// Search instruments in T-Invest sandbox (§7.1 / M2).
@@ -265,6 +345,7 @@ pub async fn search_instruments(
         .or(filter.isin.as_deref())
         .map(str::trim)
         .unwrap_or("");
+    validate_isin_filter(filter.isin.as_deref())?;
     if raw_query.is_empty() {
         return Err(ApiError::new(
             ErrorCode::InvalidArgument,
@@ -491,5 +572,201 @@ mod tests {
             TradingStatus::Closed
         );
         assert_eq!(map_trading_status(0), TradingStatus::Unknown);
+    }
+
+    fn ranked_entry(
+        ticker: &str,
+        class_code: &str,
+        kind: InstrumentKind,
+        name: &str,
+        tradable: bool,
+    ) -> Instrument {
+        let mut short = short_entry(ticker, class_code, "RU0000000001", name);
+        short.instrument_kind = match kind {
+            InstrumentKind::Bond => InstrumentType::Bond as i32,
+            InstrumentKind::Future => InstrumentType::Futures as i32,
+            InstrumentKind::Etf => InstrumentType::Etf as i32,
+            _ => InstrumentType::Share as i32,
+        };
+        short.instrument_type = String::new();
+        short.api_trade_available_flag = tradable;
+        let mut item = map_instrument_short(&short);
+        item.kind = kind;
+        item
+    }
+
+    fn sber_mixed_universe() -> Vec<Instrument> {
+        let mut items = Vec::new();
+        // Broker order: many bonds / futures / preferred shares first.
+        for i in 0..120 {
+            items.push(ranked_entry(
+                &format!("SBER{i:03}B"),
+                "TQCB",
+                InstrumentKind::Bond,
+                "Сбербанк БО",
+                true,
+            ));
+        }
+        items.push(ranked_entry(
+            "SBERF",
+            "SPBFUT",
+            InstrumentKind::Future,
+            "Фьючерс на Сбер",
+            true,
+        ));
+        items.push(ranked_entry(
+            "SBERP",
+            "TQBR",
+            InstrumentKind::Share,
+            "Сбер Банк - привилегированные акции",
+            true,
+        ));
+        let mut by_name = ranked_entry("RU000A1", "TQCB", InstrumentKind::Bond, "SBER bond", true);
+        by_name.isin = Some("RU000A100001".into());
+        items.push(by_name);
+        items.push(ranked_entry(
+            "SBER",
+            "TQBR",
+            InstrumentKind::Bond,
+            "Сбер облигация с тем же тикером",
+            true,
+        ));
+        items.push(ranked_entry(
+            "SBER",
+            "TQBR",
+            InstrumentKind::Share,
+            "Сбер Банк",
+            true,
+        ));
+        items
+    }
+
+    #[test]
+    fn search_sber_ranks_main_share_first_before_limit_truncation() {
+        let filtered = filter_instruments(
+            sber_mixed_universe(),
+            &InstrumentSearchFilter {
+                query: Some("SBER".into()),
+                limit: Some(20),
+                ..Default::default()
+            },
+        );
+        assert_eq!(filtered.len(), 20);
+        assert_eq!(filtered[0].ticker, "SBER");
+        assert_eq!(filtered[0].kind, InstrumentKind::Share);
+        assert_eq!(filtered[0].venue, "MOEX");
+        // Exact ticker matches precede prefix matches such as SBERP.
+        let sberp = filtered.iter().position(|i| i.ticker == "SBERP").unwrap();
+        assert!(sberp >= 2, "SBERP at {sberp}");
+        assert_eq!(filtered[1].ticker, "SBER");
+        assert_eq!(filtered[1].kind, InstrumentKind::Bond);
+    }
+
+    #[test]
+    fn ranking_is_case_insensitive_and_prefers_tradable_exact_matches() {
+        let mut items = vec![
+            ranked_entry(
+                "sber",
+                "TQBR",
+                InstrumentKind::Share,
+                "Сбер (недоступна)",
+                false,
+            ),
+            ranked_entry("SBERP", "TQBR", InstrumentKind::Share, "Сбер прив", true),
+            ranked_entry("SBER", "TQBR", InstrumentKind::Share, "Сбер Банк", true),
+        ];
+        items.reverse();
+        let filtered = filter_instruments(
+            items,
+            &InstrumentSearchFilter {
+                query: Some("sBeR".into()),
+                ..Default::default()
+            },
+        );
+        let order: Vec<(&str, bool)> = filtered
+            .iter()
+            .map(|i| (i.ticker.as_str(), i.api_trade_available))
+            .collect();
+        assert_eq!(
+            order,
+            vec![("SBER", true), ("sber", false), ("SBERP", true)]
+        );
+    }
+
+    #[test]
+    fn ranking_orders_prefix_then_exact_isin_or_figi_then_substring() {
+        let mut isin_hit = ranked_entry("OFZ1", "TQOB", InstrumentKind::Bond, "ОФЗ", true);
+        isin_hit.isin = Some("SBER00000001".into());
+        let mut figi_hit = ranked_entry("OFZ2", "TQOB", InstrumentKind::Bond, "ОФЗ 2", true);
+        figi_hit.figi = Some("SBER".into());
+        let substring = ranked_entry("XSBER", "TQBR", InstrumentKind::Share, "Что-то", true);
+        let name_hit = ranked_entry(
+            "GAZP",
+            "TQBR",
+            InstrumentKind::Share,
+            "Фонд SBER индекс",
+            true,
+        );
+        let prefix_bond = ranked_entry("SBERX", "TQCB", InstrumentKind::Bond, "Бонд", true);
+        let prefix_share = ranked_entry("SBERP", "TQBR", InstrumentKind::Share, "Прив", true);
+        let exact = ranked_entry("SBER", "TQBR", InstrumentKind::Share, "Сбер Банк", true);
+        let filtered = filter_instruments(
+            vec![
+                name_hit,
+                substring,
+                figi_hit,
+                isin_hit,
+                prefix_bond,
+                prefix_share,
+                exact,
+            ],
+            &InstrumentSearchFilter {
+                query: Some("SBER".into()),
+                ..Default::default()
+            },
+        );
+        let tickers: Vec<&str> = filtered.iter().map(|i| i.ticker.as_str()).collect();
+        assert_eq!(
+            tickers,
+            vec!["SBER", "SBERP", "SBERX", "OFZ2", "GAZP", "XSBER", "OFZ1"]
+        );
+    }
+
+    #[test]
+    fn ranking_is_deterministic_regardless_of_broker_order() {
+        let a = sber_mixed_universe();
+        let mut b = sber_mixed_universe();
+        b.reverse();
+        let filter = InstrumentSearchFilter {
+            query: Some("SBER".into()),
+            limit: Some(20),
+            ..Default::default()
+        };
+        assert_eq!(
+            filter_instruments(a, &filter),
+            filter_instruments(b, &filter)
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_isin_filter_is_rejected_before_any_broker_call() {
+        for bad in ["BAD", "NOT-AN-ISIN", "RU000902954", "1U0009029540"] {
+            let err = search_instruments(&InstrumentSearchFilter {
+                isin: Some(bad.into()),
+                ..Default::default()
+            })
+            .await
+            .expect_err("invalid isin must fail");
+            assert_eq!(err.code, ErrorCode::InvalidFilter, "{bad}");
+            assert_eq!(err.http_status(), 400);
+        }
+        assert!(validate_isin_filter(Some("RU0009029540")).is_ok());
+        assert!(validate_isin_filter(Some(" us0378331005 ")).is_ok());
+        assert!(validate_isin_filter(None).is_ok());
+        assert!(validate_isin_filter(Some("  ")).is_ok());
+        let err = validate_isin_filter(Some("BAD")).unwrap_err();
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["isError"], true);
+        assert_eq!(json["code"], "InvalidFilter");
     }
 }

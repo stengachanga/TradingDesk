@@ -5,9 +5,9 @@ use std::sync::Arc;
 use desk_adapter_tinvest::{
     cancel_sandbox_order, classify_adapter_error, classify_request, list_sandbox_accounts,
     list_sandbox_orders, load_candles, load_instrument_card, load_sandbox_portfolio,
-    load_sandbox_token, load_share, parse_instrument_kind, place_sandbox_limit, run_quote_stream,
-    sandbox_live_opt_in, search_instruments, snapshot, BoardHandle, FeedRoute,
-    InstrumentSearchFilter,
+    load_sandbox_token, load_share, new_session_blotter, parse_instrument_kind,
+    place_sandbox_limit, run_quote_stream, sandbox_live_opt_in, search_instruments, snapshot,
+    BoardHandle, FeedRoute, InstrumentSearchFilter, SessionBlotterHandle,
 };
 use desk_core::{preview_limit_order_with_side, ApiError, ErrorCode, Side};
 use serde::Deserialize;
@@ -41,6 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (notify, _) = broadcast::channel(32);
     let stream_board = board.clone();
     let stream_notify = notify.clone();
+    let blotter = new_session_blotter();
     tokio::spawn(async move {
         run_quote_stream(stream_board, stream_notify).await;
     });
@@ -51,8 +52,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (socket, _) = listener.accept().await?;
         let board = board.clone();
         let notify = notify.clone();
+        let blotter = blotter.clone();
         tokio::spawn(async move {
-            if let Err(err) = handle(socket, board, notify).await {
+            if let Err(err) = handle(socket, board, notify, blotter).await {
                 eprintln!("feed client: {err}");
             }
         });
@@ -63,6 +65,7 @@ async fn handle(
     mut socket: tokio::net::TcpStream,
     board: BoardHandle,
     notify: broadcast::Sender<()>,
+    blotter: SessionBlotterHandle,
 ) -> Result<(), std::io::Error> {
     let mut buf = vec![0_u8; 4096];
     let n = socket.read(&mut buf).await?;
@@ -91,7 +94,9 @@ async fn handle(
             let body = current_json(&board).await;
             write_status(&mut socket, 200, "application/json", body.as_bytes()).await
         }
-        FeedRoute::Orders { account_id } => write_orders(&mut socket, account_id.as_deref()).await,
+        FeedRoute::Orders { account_id } => {
+            write_orders(&mut socket, account_id.as_deref(), &blotter).await
+        }
         FeedRoute::Accounts => write_accounts(&mut socket).await,
         FeedRoute::Portfolio { account_id } => {
             write_portfolio(&mut socket, account_id.as_deref()).await
@@ -135,7 +140,7 @@ async fn handle(
         }
         FeedRoute::Cancel => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-            write_cancel(&mut socket, body).await
+            write_cancel(&mut socket, body, &blotter).await
         }
         FeedRoute::NotFound => {
             let err = ApiError::new(ErrorCode::NotFound, "Маршрут локального API не найден.");
@@ -217,9 +222,11 @@ async fn write_portfolio(
 async fn write_orders(
     socket: &mut tokio::net::TcpStream,
     account_id: Option<&str>,
+    blotter: &SessionBlotterHandle,
 ) -> Result<(), std::io::Error> {
     match list_sandbox_orders(account_id).await {
-        Ok(items) => {
+        Ok(snapshot) => {
+            let items = reconcile_session_orders(blotter, snapshot, account_id);
             let body = serde_json::json!({ "items": items });
             write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
         }
@@ -361,6 +368,10 @@ async fn write_preview(
         "issues": outcome.issues,
         "lot": share.lot,
         "priceStep": share.price_step,
+        "currency": share.currency,
+        // The local pre-check never calls the broker, so no commission is known.
+        "commission": Option::<String>::None,
+        "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
     });
     write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
 }
@@ -417,9 +428,24 @@ async fn write_place(socket: &mut tokio::net::TcpStream, body: &str) -> Result<(
     }
 }
 
+/// Reconcile the active broker snapshot through the session OMS and return
+/// active orders plus orders cancelled earlier in this session.
+fn reconcile_session_orders(
+    blotter: &SessionBlotterHandle,
+    snapshot: Vec<desk_adapter_tinvest::SandboxOrder>,
+    account_id: Option<&str>,
+) -> Vec<desk_adapter_tinvest::SandboxOrder> {
+    let mut guard = blotter
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.reconcile_snapshot(snapshot, account_id);
+    guard.list(account_id)
+}
+
 async fn write_cancel(
     socket: &mut tokio::net::TcpStream,
     body: &str,
+    blotter: &SessionBlotterHandle,
 ) -> Result<(), std::io::Error> {
     let parsed: CancelBody = match serde_json::from_str(body) {
         Ok(parsed) => parsed,
@@ -432,8 +458,20 @@ async fn write_cancel(
             return write_api_error(socket, &err).await;
         }
     };
+    {
+        let mut guard = blotter
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.mark_pending_cancel(&parsed.order_id);
+    }
     match cancel_sandbox_order(&parsed.order_id, sandbox_live_opt_in()).await {
         Ok(()) => {
+            {
+                let mut guard = blotter
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.record_cancelled(&parsed.order_id);
+            }
             write_status(
                 socket,
                 200,

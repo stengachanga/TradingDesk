@@ -16,6 +16,9 @@ type PreviewResponse = {
   issues?: PreviewIssue[];
   lot?: number;
   priceStep?: string;
+  currency?: string | null;
+  commission?: string | null;
+  commissionNote?: string | null;
   code?: string;
   message?: string;
   retryable?: boolean;
@@ -29,6 +32,18 @@ type OrderTicketProps = {
 };
 
 type PreviewKey = string;
+
+/** Money with at least two decimals (kopecks): `255` -> `255.00`, `10.5` -> `10.50`. */
+export function formatMoney(value: string | null | undefined): string {
+  if (!value) return "—";
+  const text = value.trim();
+  if (!/^-?\d+(\.\d*)?$/.test(text)) return text;
+  const [whole, frac = ""] = text.split(".");
+  return `${whole}.${frac.padEnd(2, "0")}`;
+}
+
+const COMMISSION_UNAVAILABLE_NOTE = "Комиссия песочницы: не возвращается pre-check API";
+
 
 function previewKey(
   ticker: string,
@@ -290,7 +305,13 @@ export function OrderTicket({
             : result.ok && checkedKey !== currentKey
               ? "Сторона, лоты, цена или бумага изменились после проверки. Нажмите «Проверить» ещё раз."
               : result.ok
-                ? `Проверка (${side === "buy" ? "покупка" : "продажа"}) прошла. Сумма ${result.notional ?? "—"}, лот ${result.lot}, шаг ${result.priceStep}. Заявка не отправлена.${
+                ? `Проверка (${side === "buy" ? "покупка" : "продажа"}) прошла. Сумма ${formatMoney(result.notional)}${
+                    result.currency ? ` ${result.currency}` : ""
+                  }, лот ${result.lot}, шаг ${result.priceStep}. ${
+                    result.commission
+                      ? `Комиссия: ${formatMoney(result.commission)}${result.currency ? ` ${result.currency}` : ""}.`
+                      : `${result.commissionNote ?? COMMISSION_UNAVAILABLE_NOTE}.`
+                  } Заявка не отправлена.${
                     liveTrading
                       ? ` Нажмите «Выставить ${sideLabel}», чтобы отправить лимит в песочницу.`
                       : ""
