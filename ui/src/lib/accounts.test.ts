@@ -14,9 +14,10 @@ describe("V2-5 Finam connections", () => {
   it("offers T-Invest and Finam and labels Finam in Russian", () => {
     assert.deepEqual(
       BROKER_CHOICES.map((b) => b.id),
-      ["tinvest", "finam"],
+      ["tinvest", "finam", "alor"],
     );
     assert.equal(brokerLabel("finam"), "Финам");
+    assert.equal(brokerLabel("alor"), "Алор");
     assert.equal(brokerLabel("tinvest"), "T-Invest");
   });
 
@@ -89,5 +90,60 @@ describe("V2-5 cross-broker symbol mapping", () => {
     assert.equal(finamSymbol("SBER", "MOEX"), "SBER@MISX");
     assert.equal(finamSymbol("AAPL", "XNGS"), "AAPL@XNGS");
     assert.equal(finamSymbol("SBER@MISX"), "SBER@MISX");
+  });
+});
+
+describe("V2-8 Alor connections", () => {
+  it("builds an Alor dev connection request with portfolio and endpoints", () => {
+    assert.deepEqual(
+      buildConnectionRequest({
+        connectionId: " alor-dev ",
+        brokerId: "alor",
+        label: "Алор dev",
+        token: " refresh ",
+        clientId: "D12345",
+        endpoint: "http://127.0.0.1:18080",
+        authEndpoint: "http://127.0.0.1:18080",
+        mode: "sandbox",
+      }),
+      {
+        connectionId: "alor-dev",
+        brokerId: "alor",
+        mode: "sandbox",
+        label: "Алор dev",
+        token: "refresh",
+        portfolio: "D12345",
+        endpoint: "http://127.0.0.1:18080",
+        authEndpoint: "http://127.0.0.1:18080",
+      },
+    );
+  });
+
+  it("sends mode live only for the Alor production contour", () => {
+    const body = buildConnectionRequest({
+      connectionId: "alor-prod",
+      brokerId: "alor",
+      label: "",
+      token: "",
+      mode: "live",
+    });
+    assert.equal(body.mode, "live");
+    assert.equal(body.portfolio, undefined);
+    const finam = buildConnectionRequest({
+      connectionId: "f",
+      brokerId: "finam",
+      label: "",
+      token: "",
+      mode: "live",
+    });
+    assert.equal(finam.mode, "sandbox");
+  });
+
+  it("reads the Alor broker from an accountKey with EXCHANGE.PORTFOLIO", () => {
+    assert.equal(brokerOfAccountKey("alor-dev:alor:MOEX.D12345"), "alor");
+    assert.deepEqual(
+      mergeByAccount([[{ accountKey: "alor-dev:alor:SPBX.D12345" }]]).map((r) => r.brokerId),
+      ["alor"],
+    );
   });
 });

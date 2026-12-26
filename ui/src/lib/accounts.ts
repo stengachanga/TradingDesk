@@ -135,18 +135,22 @@ export function brokerLabel(brokerId: string): string {
     case "finam":
       return "Финам";
     case "alor":
-      return "Alor";
+      return "Алор";
     default:
       return brokerId;
   }
 }
 
-export type BrokerChoice = "tinvest" | "finam";
+export type BrokerChoice = "tinvest" | "finam" | "alor";
 
 export const BROKER_CHOICES: Array<{ id: BrokerChoice; label: string }> = [
   { id: "tinvest", label: "T-Invest" },
   { id: "finam", label: "Финам" },
+  { id: "alor", label: "Алор" },
 ];
+
+/** Alor contour: sandbox = dev/test (apidev.alor.ru), live = production (api.alor.ru). */
+export type AlorContour = "sandbox" | "live";
 
 /** Broker of an accountKey `connectionId:brokerId:accountId`. */
 export function brokerOfAccountKey(accountKey?: string | null): string | null {
@@ -162,6 +166,9 @@ export type ConnectionFormInput = {
   token: string;
   clientId?: string;
   endpoint?: string;
+  /** Alor only. */
+  mode?: AlorContour;
+  authEndpoint?: string;
 };
 
 /** Body of POST /api/connections. Empty optional fields are omitted; the token is never stored by the UI. */
@@ -176,6 +183,12 @@ export function buildConnectionRequest(input: ConnectionFormInput): Record<strin
   if (input.brokerId === "finam") {
     if (input.clientId?.trim()) body.clientId = input.clientId.trim();
     if (input.endpoint?.trim()) body.endpoint = input.endpoint.trim();
+  }
+  if (input.brokerId === "alor") {
+    if (input.mode === "live") body.mode = "live";
+    if (input.clientId?.trim()) body.portfolio = input.clientId.trim();
+    if (input.endpoint?.trim()) body.endpoint = input.endpoint.trim();
+    if (input.authEndpoint?.trim()) body.authEndpoint = input.authEndpoint.trim();
   }
   return body;
 }

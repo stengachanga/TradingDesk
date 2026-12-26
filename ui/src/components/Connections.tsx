@@ -6,6 +6,7 @@ import {
   brokerLabel,
   buildConnectionRequest,
   refreshAccounts,
+  type AlorContour,
   type BrokerChoice,
   setActiveAccount,
   useAccountState,
@@ -20,6 +21,8 @@ export function Connections() {
   const [brokerId, setBrokerId] = useState<BrokerChoice>("tinvest");
   const [clientId, setClientId] = useState("");
   const [endpoint, setEndpoint] = useState("");
+  const [authEndpoint, setAuthEndpoint] = useState("");
+  const [alorContour, setAlorContour] = useState<AlorContour>("sandbox");
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -169,7 +172,16 @@ export function Connections() {
           event.preventDefault();
           void post(
             "/api/connections",
-            buildConnectionRequest({ connectionId, brokerId, label, token, clientId, endpoint }),
+            buildConnectionRequest({
+              connectionId,
+              brokerId,
+              label,
+              token,
+              clientId,
+              endpoint,
+              mode: alorContour,
+              authEndpoint,
+            }),
           ).then((ok) => {
             if (ok) {
               setConnectionId("");
@@ -177,6 +189,7 @@ export function Connections() {
               setToken("");
               setClientId("");
               setEndpoint("");
+              setAuthEndpoint("");
             }
           });
         }}
@@ -185,7 +198,7 @@ export function Connections() {
           aria-label="Брокер подключения"
           value={brokerId}
           onChange={(e) => setBrokerId(e.target.value as BrokerChoice)}
-          className="h-7 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-1"
+          className="h-7 shrink-0 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-1"
         >
           {BROKER_CHOICES.map((b) => (
             <option key={b.id} value={b.id}>
@@ -198,48 +211,88 @@ export function Connections() {
           placeholder="connectionId"
           value={connectionId}
           onChange={(e) => setConnectionId(e.target.value)}
-          className="h-7 w-32 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+          className="h-7 shrink-0 w-32 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
         />
         <input
           aria-label="Название подключения"
           placeholder="Название"
           value={label}
           onChange={(e) => setLabel(e.target.value)}
-          className="h-7 w-28 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2"
+          className="h-7 shrink-0 w-28 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2"
         />
         <input
           aria-label="Токен подключения"
-          placeholder={brokerId === "finam" ? "Секретный токен Финама" : "Токен (в хранилище секретов)"}
+          placeholder={
+            brokerId === "finam"
+              ? "Секретный токен Финама"
+              : brokerId === "alor"
+                ? "Refresh-токен Алора"
+                : "Токен (в хранилище секретов)"
+          }
           type="password"
           autoComplete="off"
           value={token}
           onChange={(e) => setToken(e.target.value)}
-          className="h-7 w-48 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2"
+          className="h-7 shrink-0 w-48 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2"
         />
+        {brokerId === "alor" && (
+          <>
+            <select
+              aria-label="Контур Алора"
+              value={alorContour}
+              onChange={(e) => setAlorContour(e.target.value as AlorContour)}
+              className="h-7 shrink-0 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-1"
+            >
+              <option value="sandbox">dev/test (sandbox)</option>
+              <option value="live">боевой (live)</option>
+            </select>
+            <input
+              aria-label="Портфель Алора"
+              placeholder="Портфель"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              className="h-7 shrink-0 w-32 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+            <input
+              aria-label="endpoint Алора"
+              placeholder="endpoint"
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+              className="h-7 shrink-0 w-36 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+            <input
+              aria-label="auth endpoint Алора"
+              placeholder="oauth endpoint"
+              value={authEndpoint}
+              onChange={(e) => setAuthEndpoint(e.target.value)}
+              className="h-7 shrink-0 w-40 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+          </>
+        )}
         {brokerId === "finam" && (
           <>
             <input
               aria-label="Счёт Финама (clientId)"
-              placeholder="Счёт (необяз.)"
+              placeholder="Счёт"
               value={clientId}
               onChange={(e) => setClientId(e.target.value)}
-              className="h-7 w-28 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+              className="h-7 shrink-0 w-28 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
             />
             <input
               aria-label="endpoint Финама"
-              placeholder="endpoint (необяз.)"
+              placeholder="endpoint"
               value={endpoint}
               onChange={(e) => setEndpoint(e.target.value)}
-              className="h-7 w-36 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+              className="h-7 shrink-0 w-36 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
             />
           </>
         )}
         <button
           type="submit"
           disabled={pending || !connectionId.trim()}
-          className="h-7 rounded-sm bg-[var(--color-panel-2)] px-2 disabled:opacity-50"
+          className="h-7 shrink-0 rounded-sm bg-[var(--color-panel-2)] px-2 disabled:opacity-50"
         >
-          {brokerId === "finam" ? "Добавить Финам" : "Добавить sandbox"}
+          {brokerId === "finam" ? "Добавить Финам" : brokerId === "alor" ? "Добавить Алор" : "Добавить sandbox"}
         </button>
       </form>
     </div>

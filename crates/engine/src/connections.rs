@@ -38,9 +38,12 @@ pub struct StoredConnection {
     /// Optional broker API base URL override (V2-5, Finam). Not a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
-    /// Optional broker account hint (V2-5, Finam `clientId`). Not a secret.
+    /// Optional broker account hint (V2-5, Finam `clientId`; V2-8, Alor portfolio). Not a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// Optional Alor authorization server override (V2-8). Not a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_endpoint: Option<String>,
 }
 
 impl StoredConnection {
@@ -85,6 +88,8 @@ pub struct ConnectionView {
     pub endpoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_endpoint: Option<String>,
 }
 
 /// Input for POST /api/connections. The token is moved into the secret store.
@@ -103,9 +108,12 @@ pub struct NewConnection {
     /// Optional API base URL (Finam). Defaults to the broker production gateway.
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// Optional account hint (Finam client id).
-    #[serde(default, alias = "accountId")]
+    /// Optional account hint (Finam client id, Alor portfolio).
+    #[serde(default, alias = "accountId", alias = "portfolio")]
     pub client_id: Option<String>,
+    /// Optional Alor authorization server URL.
+    #[serde(default, alias = "auth_endpoint")]
+    pub auth_endpoint: Option<String>,
 }
 
 impl std::fmt::Debug for NewConnection {
@@ -118,6 +126,7 @@ impl std::fmt::Debug for NewConnection {
             .field("token", &self.token.as_ref().map(|_| "***"))
             .field("endpoint", &self.endpoint)
             .field("client_id", &self.client_id)
+            .field("auth_endpoint", &self.auth_endpoint)
             .finish()
     }
 }
@@ -154,6 +163,7 @@ fn default_connection() -> StoredConnection {
         live_enabled: false,
         endpoint: None,
         client_id: None,
+        auth_endpoint: None,
     }
 }
 
@@ -166,8 +176,15 @@ impl ConnectionManager {
                 if let Ok(file) = serde_json::from_str::<ConnectionsFile>(&text) {
                     if file.schema_version <= CONNECTIONS_SCHEMA_VERSION {
                         for item in file.connections {
-                            if item.mode == AccountMode::Sandbox
-                                && matches!(item.broker_id, BrokerId::TInvest | BrokerId::Finam)
+                            // Alor `live` selects the production contour; trading still needs the
+                            // per-connection live opt-in.
+                            if (item.mode == AccountMode::Sandbox
+                                && matches!(
+                                    item.broker_id,
+                                    BrokerId::TInvest | BrokerId::Finam | BrokerId::Alor
+                                ))
+                                || (item.mode == AccountMode::Live
+                                    && item.broker_id == BrokerId::Alor)
                             {
                                 connections.insert(item.connection_id.clone(), item);
                             }
@@ -253,6 +270,7 @@ impl ConnectionManager {
             status: if source.is_some() { "ok" } else { "noToken" },
             endpoint: item.endpoint.clone(),
             client_id: item.client_id.clone(),
+            auth_endpoint: item.auth_endpoint.clone(),
         }
     }
 
@@ -307,11 +325,11 @@ impl ConnectionManager {
             Some(raw) => BrokerId::parse(raw)?,
             None => BrokerId::TInvest,
         };
-        if !matches!(broker, BrokerId::TInvest | BrokerId::Finam) {
-            return Err(invalid(
-                "Поддерживаются подключения T-Invest и Финам; другие брокеры появятся в V2-8.",
-            )
-            .with_detail("field", "brokerId"));
+        if !matches!(broker, BrokerId::TInvest | BrokerId::Finam | BrokerId::Alor) {
+            return Err(
+                invalid("Поддерживаются подключения T-Invest, Финам и Алор.")
+                    .with_detail("field", "brokerId"),
+            );
         }
         let endpoint = input
             .endpoint
@@ -329,6 +347,26 @@ impl ConnectionManager {
                 .with_detail("field", "endpoint"));
             }
         }
+        let check_endpoint = |value: &str, field: &str| -> Result<(), ApiError> {
+            let local =
+                value.starts_with("http://127.0.0.1") || value.starts_with("http://localhost");
+            if !(value.starts_with("https://") || local) || value.len() > 256 {
+                return Err(invalid(format!(
+                    "{field} должен начинаться с https:// (http:// только для локального mock)."
+                ))
+                .with_detail("field", field));
+            }
+            Ok(())
+        };
+        let auth_endpoint = input
+            .auth_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(auth_endpoint) = &auth_endpoint {
+            check_endpoint(auth_endpoint, "authEndpoint")?;
+        }
         let client_id = input
             .client_id
             .as_deref()
@@ -342,6 +380,9 @@ impl ConnectionManager {
             .filter(|s| !s.is_empty())
         {
             Some("sandbox") | None => AccountMode::Sandbox,
+            // Alor: `live` = production contour (api.alor.ru); order placement still
+            // requires the explicit per-connection live opt-in (off by default).
+            Some("live") if broker == BrokerId::Alor => AccountMode::Live,
             Some(_) => {
                 return Err(ApiError::new(
                     ErrorCode::PermissionDenied,
@@ -386,6 +427,7 @@ impl ConnectionManager {
             live_enabled: false,
             endpoint,
             client_id,
+            auth_endpoint,
         };
         inner.guard.register_connection(&stored.profile())?;
         if let Some(token) = token {
@@ -620,6 +662,7 @@ mod tests {
             token: Some(token.into()),
             endpoint: None,
             client_id: None,
+            auth_endpoint: None,
         })
         .unwrap()
     }
@@ -650,6 +693,7 @@ mod tests {
                 token: Some("t.very-secret-token-123".into()),
                 endpoint: None,
                 client_id: None,
+                auth_endpoint: None,
             }
         );
         assert!(!dbg.contains("very-secret"));
@@ -706,6 +750,7 @@ mod tests {
                 token: None,
                 endpoint: None,
                 client_id: None,
+                auth_endpoint: None,
             })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::PermissionDenied);

@@ -513,9 +513,16 @@ impl DeskBackend {
                         Err(err) => Err(err),
                     }
                 } else {
-                    match self.finam_adapter(key.connection_id().as_str()) {
-                        Ok(adapter) => adapter.list_operations(&key).await,
-                        Err(err) => Err(err),
+                    if key.broker_id() == BrokerId::Alor {
+                        match self.alor_adapter(key.connection_id().as_str()) {
+                            Ok(adapter) => adapter.list_operations(&key).await,
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        match self.finam_adapter(key.connection_id().as_str()) {
+                            Ok(adapter) => adapter.list_operations(&key).await,
+                            Err(err) => Err(err),
+                        }
                     }
                 };
             let mut status = "ok".to_string();
