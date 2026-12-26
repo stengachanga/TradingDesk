@@ -5,6 +5,7 @@
 //! same connections, the same per-connection live opt-in and the same cancelled
 //! orders. Tokens never leave the SecretStore except to call the broker.
 
+pub mod analytics;
 pub mod quote_hub;
 pub mod window_layout;
 
@@ -37,6 +38,8 @@ pub struct DeskBackend {
     pub windows: quote_hub::WindowHub,
     /// Finam adapters per connection (V2-5): keep the JWT cache and circuit breaker.
     finam: Mutex<HashMap<String, (u64, String, Arc<FinamAdapter>)>>,
+    /// Local SQLite WAL analytics history (V2-6), same desk.sqlite as the order journal.
+    pub analytics: analytics::AnalyticsService,
 }
 
 /// Parse an optional accountKey from JSON: string or object, empty = None.
@@ -108,6 +111,7 @@ impl DeskBackend {
             journal,
             windows: quote_hub::WindowHub::new(),
             finam: Mutex::new(HashMap::new()),
+            analytics: analytics::AnalyticsService::open_default(),
         }
     }
 
@@ -119,6 +123,7 @@ impl DeskBackend {
             journal: OrderJournal::memory(),
             windows: quote_hub::WindowHub::new(),
             finam: Mutex::new(HashMap::new()),
+            analytics: analytics::AnalyticsService::memory(),
         }
     }
 
@@ -173,7 +178,7 @@ impl DeskBackend {
         Ok(json!({ "ok": true }))
     }
 
-    fn token_for(&self, connection_id: &str) -> Result<String, ApiError> {
+    pub(crate) fn token_for(&self, connection_id: &str) -> Result<String, ApiError> {
         if let Some(secret) = self.manager.token(connection_id) {
             return Ok(secret.expose().to_string());
         }
@@ -197,7 +202,7 @@ impl DeskBackend {
     }
 
     /// Cached Finam adapter for a connection. Rebuilt when the secret or endpoint changes.
-    fn finam_adapter(&self, connection_id: &str) -> Result<Arc<FinamAdapter>, ApiError> {
+    pub(crate) fn finam_adapter(&self, connection_id: &str) -> Result<Arc<FinamAdapter>, ApiError> {
         let conn = self
             .manager
             .get(connection_id)

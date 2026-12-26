@@ -151,6 +151,40 @@ async fn handle(
             )
             .await
         }
+        FeedRoute::Analytics { view, query } => {
+            let params = desk_backend::analytics::AnalyticsParams::from_query(&query, |v| {
+                desk_adapter_tinvest::percent_decode(v)
+            });
+            let result = match view.as_str() {
+                "equity-curve" => backend.analytics_equity_curve(&params).await,
+                "allocation" => backend.analytics_allocation(&params).await,
+                "pnl" => backend.analytics_pnl(&params).await,
+                _ => backend.analytics_summary(&params).await,
+            };
+            respond(&mut socket, result).await
+        }
+        FeedRoute::AnalyticsSync => {
+            let body = text
+                .split(
+                    "
+
+",
+                )
+                .nth(1)
+                .unwrap_or("");
+            respond(&mut socket, backend.analytics_sync(body).await).await
+        }
+        FeedRoute::AnalyticsFxRates => {
+            let body = text
+                .split(
+                    "
+
+",
+                )
+                .nth(1)
+                .unwrap_or("");
+            respond(&mut socket, backend.analytics_put_fx(body)).await
+        }
         FeedRoute::Connections => write_json(&mut socket, 200, &backend.connections_json()).await,
         FeedRoute::ConnectionsCreate => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
