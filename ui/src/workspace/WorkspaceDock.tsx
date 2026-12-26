@@ -51,6 +51,7 @@ import type { ApiErrorEnvelope } from "@/lib/errors";
 import type { LiveQuote } from "@/lib/quotes";
 import {
   BlotterWidget,
+  ConnectionsWidget,
   CardWidget,
   ChartWidget,
   PortfolioWidget,
@@ -69,6 +70,7 @@ const components = {
   "W-ticket": TicketWidget,
   "W-blotter": BlotterWidget,
   "W-portfolio": PortfolioWidget,
+  "W-connections": ConnectionsWidget,
 };
 
 const SAVE_DEBOUNCE_MS = 400;

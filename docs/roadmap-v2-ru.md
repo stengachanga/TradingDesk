@@ -1,6 +1,6 @@
 # TradingDesk v2 — план развития, зависимости, противоречия, производительность и надёжность
 
-**Статус:** V2-1 и V2-2 реализованы (доменный фундамент мультиаккаунта; гибкие рабочие столы); V2-3…V2-8 — план
+**Статус:** V2-1, V2-2 и V2-3 реализованы (доменный фундамент мультиаккаунта; гибкие рабочие столы; подключения и `accountKey` в HTTP и MCP); V2-4…V2-8 — план
 **База:** `main` @ `1469658`, спецификация v1.0.1, MVP M1–M12 завершён
 **Дата:** 25 декабря 2026 (Europe/Moscow)
 **Связанные документы:** [spec-ru.md](spec-ru.md) §25.1a, §26; [local-feed-api-ru.md](local-feed-api-ru.md); [mcp-ru.md](mcp-ru.md)
@@ -121,6 +121,17 @@ MVP (§25.1, M1–M12) закрыт: одно окно, один sandbox-ток�
 - `place`/`cancel` без `accountKey` отклоняются `InvalidArgument`, а не уходят на первый счёт;
 - токен не встречается в логах, файлах раскладок и ответах HTTP/MCP;
 - `desk-mcp` видит заявку, снятую из UI.
+
+**Состояние:** реализовано (ветка `feat/v2-3-multi-account-connections-api-mcp`).
+
+| Состав | Реализация |
+| --- | --- |
+| Общий бэкенд (C6) | Новый крейт `crates/backend` (`desk-backend`): менеджер подключений, маршрутизация `accountKey`, preview binding и журнал заявок. `quote_feed` остаётся тонкой HTTP-обёрткой над ним, `desk-mcp` использует тот же бэкенд и тот же файл SQLite |
+| Подключения и секреты | `desk_engine::ConnectionManager` (`crates/engine/src/connections.rs`): именованные `ConnectionProfile`, метаданные в `connections.json` (атомарная запись, без токенов). `SecretStore` (`crates/engine/src/secrets.rs`): память, env (`TINVEST_SANDBOX_TOKEN` для подключения по умолчанию, `DESK_TOKEN_<CONNECTION_ID>` для остальных) и OS keychain через `keyring` 3 только с нативными хранилищами (Linux keyutils, macOS Keychain, Windows Credential Manager) — без D-Bus/libsecret. `Secret` маскируется в `Debug`/`Display` |
+| HTTP | `GET /api/connections`, `POST /api/connections`, `POST /api/connections/live`, `POST`/`DELETE /api/connections/delete`. `accountKey` (query) в `/api/orders` и `/api/portfolio`, в теле `/api/preview`, `/api/place`, `/api/cancel`. Ответы `/api/accounts` содержат `accountKey`, `connectionId`, `brokerId`, `mode` |
+| C1 | `place` и `cancel` без `accountKey` → `InvalidArgument` в HTTP и MCP (в MCP — и для dry-run). Live проверяется по подключению и счёту через `AccountSafetyGuard`; `TINVEST_SANDBOX_LIVE=1` действует только на подключение по умолчанию. Preview возвращает `accountKey`, `brokerId`, `mode`; place сверяет `previewAccountKey`/`previewBrokerId`/`previewMode` → `AccountMismatch` |
+| Журнал (C4) | `desk_engine::OrderJournal`: SQLite WAL, `busy_timeout` 5 с, ключ `(accountKey, orderId)`. Снятые заявки переживают перезапуск и видны `desk-mcp` |
+| UI | Виджет `W-connections` (список подключений, статус токена, live по подключению, добавление sandbox-подключения, выбор счёта), селектор «Счёт» в `TopBar` с бейджем `SANDBOX`/`LIVE`, строка счёта в `OrderTicket`; смена счёта сбрасывает preview; блоттер и портфель следуют активному счёту, «Все счета» объединяет заявки всех счетов |
 
 ### V2-4. Мультимонитор
 

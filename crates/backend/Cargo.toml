@@ -1,0 +1,16 @@
+[package]
+name = "desk-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Shared local backend (V2-3): connection manager, accountKey routing, order journal"
+
+[dependencies]
+desk-adapter-tinvest = { path = "../adapter-tinvest" }
+desk-core.workspace = true
+desk-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }

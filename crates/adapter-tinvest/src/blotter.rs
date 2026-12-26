@@ -194,6 +194,11 @@ impl SessionBlotter {
         view.cancellable = false;
     }
 
+    /// Stored view of an order, if the session has seen it.
+    pub fn view(&self, order_id: &str) -> Option<SandboxOrder> {
+        self.views.get(order_id.trim()).cloned()
+    }
+
     /// Orders for the blotter: active broker rows plus terminal rows retained this session,
     /// newest first (same ordering as `list_sandbox_orders`).
     pub fn list(&self, account_id: Option<&str>) -> Vec<SandboxOrder> {

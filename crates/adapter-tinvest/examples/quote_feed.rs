@@ -3,37 +3,16 @@
 use std::sync::Arc;
 
 use desk_adapter_tinvest::{
-    cancel_sandbox_order, classify_adapter_error, classify_request, list_sandbox_accounts,
-    list_sandbox_orders, load_candles, load_instrument_card, load_sandbox_portfolio,
-    load_sandbox_token, load_share, new_session_blotter, parse_instrument_kind,
-    place_sandbox_limit, run_quote_stream, sandbox_live_opt_in, search_instruments, snapshot,
-    BoardHandle, FeedRoute, InstrumentSearchFilter, SessionBlotterHandle,
+    classify_adapter_error, classify_request, load_candles, load_instrument_card,
+    load_sandbox_token, new_session_blotter, parse_instrument_kind, run_quote_stream,
+    sandbox_live_opt_in, search_instruments, snapshot, BoardHandle, FeedRoute,
+    InstrumentSearchFilter, SessionBlotterHandle,
 };
-use desk_core::{preview_limit_order_with_side, ApiError, ErrorCode, Side};
-use serde::Deserialize;
+use desk_backend::DeskBackend;
+use desk_core::{ApiError, ErrorCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
-
-fn default_buy() -> Side {
-    Side::Buy
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreviewBody {
-    ticker: String,
-    #[serde(default = "default_buy")]
-    side: Side,
-    qty_lots: u32,
-    price: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CancelBody {
-    order_id: String,
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -42,6 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stream_board = board.clone();
     let stream_notify = notify.clone();
     let blotter = new_session_blotter();
+    let backend = Arc::new(DeskBackend::from_env());
     tokio::spawn(async move {
         run_quote_stream(stream_board, stream_notify).await;
     });
@@ -53,8 +33,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let board = board.clone();
         let notify = notify.clone();
         let blotter = blotter.clone();
+        let backend = backend.clone();
         tokio::spawn(async move {
-            if let Err(err) = handle(socket, board, notify, blotter).await {
+            if let Err(err) = handle(socket, board, notify, blotter, backend).await {
                 eprintln!("feed client: {err}");
             }
         });
@@ -66,6 +47,7 @@ async fn handle(
     board: BoardHandle,
     notify: broadcast::Sender<()>,
     blotter: SessionBlotterHandle,
+    backend: Arc<DeskBackend>,
 ) -> Result<(), std::io::Error> {
     let mut buf = vec![0_u8; 4096];
     let n = socket.read(&mut buf).await?;
@@ -94,12 +76,60 @@ async fn handle(
             let body = current_json(&board).await;
             write_status(&mut socket, 200, "application/json", body.as_bytes()).await
         }
-        FeedRoute::Orders { account_id } => {
-            write_orders(&mut socket, account_id.as_deref(), &blotter).await
+        FeedRoute::Orders {
+            account_id,
+            account_key,
+        } => {
+            write_orders(
+                &mut socket,
+                &backend,
+                account_id.as_deref(),
+                account_key.as_deref(),
+                &blotter,
+            )
+            .await
         }
-        FeedRoute::Accounts => write_accounts(&mut socket).await,
-        FeedRoute::Portfolio { account_id } => {
-            write_portfolio(&mut socket, account_id.as_deref()).await
+        FeedRoute::Accounts => write_accounts(&mut socket, &backend).await,
+        FeedRoute::Portfolio {
+            account_id,
+            account_key,
+        } => {
+            write_portfolio(
+                &mut socket,
+                &backend,
+                account_id.as_deref(),
+                account_key.as_deref(),
+            )
+            .await
+        }
+        FeedRoute::Connections => write_json(&mut socket, 200, &backend.connections_json()).await,
+        FeedRoute::ConnectionsCreate => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            respond(&mut socket, backend.add_connection(body)).await
+        }
+        FeedRoute::ConnectionsLive => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            respond(&mut socket, backend.set_connection_live(body)).await
+        }
+        FeedRoute::ConnectionsDelete { connection_id } => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            let id = connection_id.or_else(|| {
+                serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("connectionId")
+                            .and_then(|c| c.as_str())
+                            .map(str::to_string)
+                    })
+            });
+            let result = match id {
+                Some(id) => backend.remove_connection(&id),
+                None => Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "Не указан connectionId.",
+                )),
+            };
+            respond(&mut socket, result).await
         }
         FeedRoute::Candles { ticker, interval } => {
             write_candles(&mut socket, &ticker, &interval).await
@@ -132,15 +162,15 @@ async fn handle(
         }
         FeedRoute::Preview => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-            write_preview(&mut socket, body).await
+            write_preview(&mut socket, &backend, body).await
         }
         FeedRoute::Place => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-            write_place(&mut socket, body).await
+            write_place(&mut socket, &backend, body).await
         }
         FeedRoute::Cancel => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-            write_cancel(&mut socket, body, &blotter).await
+            write_cancel(&mut socket, &backend, body, &blotter).await
         }
         FeedRoute::NotFound => {
             let err = ApiError::new(ErrorCode::NotFound, "Маршрут локального API не найден.");
@@ -165,77 +195,75 @@ async fn write_api_error(
     .await
 }
 
-async fn write_accounts(socket: &mut tokio::net::TcpStream) -> Result<(), std::io::Error> {
-    match list_sandbox_accounts().await {
-        Ok(items) => {
-            let body = serde_json::json!({ "items": items });
-            write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
-        }
-        Err(err) => {
-            eprintln!("accounts failed: {err}");
-            let api_err = classify_adapter_error(&err, "get_accounts");
-            write_api_error(socket, &api_err).await
-        }
+fn parse_key(raw: Option<&str>) -> Result<Option<desk_core::AccountKey>, ApiError> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => desk_core::AccountKey::parse(raw).map(Some),
+        None => Ok(None),
     }
+}
+
+async fn write_json(
+    socket: &mut tokio::net::TcpStream,
+    code: u16,
+    body: &serde_json::Value,
+) -> Result<(), std::io::Error> {
+    write_status(
+        socket,
+        code,
+        "application/json",
+        body.to_string().as_bytes(),
+    )
+    .await
+}
+
+async fn respond(
+    socket: &mut tokio::net::TcpStream,
+    result: Result<serde_json::Value, ApiError>,
+) -> Result<(), std::io::Error> {
+    match result {
+        Ok(body) => write_json(socket, 200, &body).await,
+        Err(err) => write_api_error(socket, &err).await,
+    }
+}
+
+async fn write_accounts(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+) -> Result<(), std::io::Error> {
+    respond(socket, backend.accounts().await).await
 }
 
 async fn write_portfolio(
     socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
     account_id: Option<&str>,
+    account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
-    match load_sandbox_portfolio(account_id).await {
-        Ok(Some(snapshot)) => {
-            write_status(
-                socket,
-                200,
-                "application/json",
-                serde_json::to_string(&snapshot)
-                    .unwrap_or_else(|_| "{}".into())
-                    .as_bytes(),
-            )
-            .await
-        }
-        Ok(None) => {
-            let empty = serde_json::json!({
-                "accountId": null,
-                "valuation": "0",
-                "valuationCurrency": "RUB",
-                "balances": [],
-                "positions": [],
-            });
-            write_status(
-                socket,
-                200,
-                "application/json",
-                empty.to_string().as_bytes(),
-            )
-            .await
-        }
-        Err(err) => {
-            eprintln!("portfolio failed: {err}");
-            let api_err = classify_adapter_error(&err, "get_portfolio");
-            write_api_error(socket, &api_err).await
-        }
-    }
+    let result = match parse_key(account_key) {
+        Ok(key) => backend.portfolio(key.as_ref(), account_id).await,
+        Err(err) => Err(err),
+    };
+    respond(socket, result).await
 }
 
 async fn write_orders(
     socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
     account_id: Option<&str>,
+    account_key: Option<&str>,
     blotter: &SessionBlotterHandle,
 ) -> Result<(), std::io::Error> {
-    match list_sandbox_orders(account_id).await {
-        Ok(snapshot) => {
-            let items = reconcile_session_orders(blotter, snapshot, account_id);
-            let body = serde_json::json!({ "items": items });
-            write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
+    let result = match parse_key(account_key) {
+        Ok(key) => {
+            let session = |snapshot: Vec<desk_adapter_tinvest::SandboxOrder>,
+                           scope: Option<&str>| {
+                reconcile_session_orders(blotter, snapshot, scope)
+            };
+            backend.orders(key.as_ref(), account_id, &session).await
         }
-        Err(err) => {
-            eprintln!("orders failed: {err}");
-            let api_err = classify_adapter_error(&err, "get_orders");
-            write_api_error(socket, &api_err).await
-        }
-    }
+        Err(err) => Err(err),
+    };
+    respond(socket, result).await
 }
 
 async fn write_candles(
@@ -328,104 +356,46 @@ async fn write_instrument_search(
     }
 }
 
-async fn write_preview(
-    socket: &mut tokio::net::TcpStream,
-    body: &str,
-) -> Result<(), std::io::Error> {
-    let parsed: PreviewBody = match serde_json::from_str(body) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            let err = ApiError::new(
-                ErrorCode::InvalidArgument,
-                "Некорректное тело запроса preview: ожидаются ticker, side, qtyLots, price.",
-            )
-            .with_detail("operation", "preview_order");
-            return write_api_error(socket, &err).await;
-        }
-    };
-    let share = match load_share(&parsed.ticker).await {
-        Ok(share) => share,
-        Err(err) => {
-            eprintln!("preview share failed ({}): {err}", parsed.ticker);
-            let api_err =
-                classify_adapter_error(&err, "preview_order").with_detail("ticker", &parsed.ticker);
-            return write_api_error(socket, &api_err).await;
-        }
-    };
-    let lot = u32::try_from(share.lot).unwrap_or(0);
-    let outcome = preview_limit_order_with_side(
-        parsed.side,
-        parsed.qty_lots,
-        &parsed.price,
-        &share.price_step,
-        lot,
-    );
-    let body = serde_json::json!({
-        "ok": outcome.ok,
-        "dryRun": outcome.dry_run,
-        "side": parsed.side,
-        "notional": outcome.notional.as_ref().map(|value| value.as_str()),
-        "issues": outcome.issues,
-        "lot": share.lot,
-        "priceStep": share.price_step,
-        "currency": share.currency,
-        // The local pre-check never calls the broker, so no commission is known.
-        "commission": Option::<String>::None,
-        "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
-    });
-    write_status(socket, 200, "application/json", body.to_string().as_bytes()).await
+fn parse_body(body: &str, op: &str) -> Result<serde_json::Value, ApiError> {
+    let value: serde_json::Value = serde_json::from_str(body).map_err(|_| {
+        ApiError::new(
+            ErrorCode::InvalidArgument,
+            "Некорректное тело запроса: ожидается JSON-объект.",
+        )
+        .with_detail("operation", op)
+    })?;
+    if !value.is_object() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "Некорректное тело запроса: ожидается JSON-объект.",
+        )
+        .with_detail("operation", op));
+    }
+    Ok(value)
 }
 
-async fn write_place(socket: &mut tokio::net::TcpStream, body: &str) -> Result<(), std::io::Error> {
-    let parsed: PreviewBody = match serde_json::from_str(body) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            let err = ApiError::new(
-                ErrorCode::InvalidArgument,
-                "Некорректное тело запроса place: ожидаются ticker, side, qtyLots, price.",
-            )
-            .with_detail("operation", "place_order");
-            return write_api_error(socket, &err).await;
-        }
+async fn write_preview(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    body: &str,
+) -> Result<(), std::io::Error> {
+    let result = match parse_body(body, "preview_order") {
+        Ok(value) => backend.preview(&value).await,
+        Err(err) => Err(err),
     };
-    match place_sandbox_limit(
-        &parsed.ticker,
-        parsed.side,
-        parsed.qty_lots,
-        &parsed.price,
-        sandbox_live_opt_in(),
-    )
-    .await
-    {
-        Ok(Ok(order)) => {
-            write_status(
-                socket,
-                200,
-                "application/json",
-                serde_json::to_string(&order)
-                    .unwrap_or_else(|_| "{}".into())
-                    .as_bytes(),
-            )
-            .await
-        }
-        Ok(Err(preview)) => {
-            write_status(
-                socket,
-                200,
-                "application/json",
-                serde_json::to_string(&preview)
-                    .unwrap_or_else(|_| "{}".into())
-                    .as_bytes(),
-            )
-            .await
-        }
-        Err(err) => {
-            eprintln!("place failed: {err}");
-            let api_err =
-                classify_adapter_error(&err, "place_order").with_detail("ticker", &parsed.ticker);
-            write_api_error(socket, &api_err).await
-        }
-    }
+    respond(socket, result).await
+}
+
+async fn write_place(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    body: &str,
+) -> Result<(), std::io::Error> {
+    let result = match parse_body(body, "place_order") {
+        Ok(value) => backend.place(&value).await,
+        Err(err) => Err(err),
+    };
+    respond(socket, result).await
 }
 
 /// Reconcile the active broker snapshot through the session OMS and return
@@ -444,49 +414,24 @@ fn reconcile_session_orders(
 
 async fn write_cancel(
     socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
     body: &str,
     blotter: &SessionBlotterHandle,
 ) -> Result<(), std::io::Error> {
-    let parsed: CancelBody = match serde_json::from_str(body) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            let err = ApiError::new(
-                ErrorCode::InvalidArgument,
-                "Некорректное тело запроса cancel: ожидается orderId.",
-            )
-            .with_detail("operation", "cancel_order");
-            return write_api_error(socket, &err).await;
-        }
+    let value = match parse_body(body, "cancel_order") {
+        Ok(value) => value,
+        Err(err) => return write_api_error(socket, &err).await,
     };
-    {
-        let mut guard = blotter
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.mark_pending_cancel(&parsed.order_id);
-    }
-    match cancel_sandbox_order(&parsed.order_id, sandbox_live_opt_in()).await {
-        Ok(()) => {
-            {
-                let mut guard = blotter
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.record_cancelled(&parsed.order_id);
-            }
-            write_status(
-                socket,
-                200,
-                "application/json",
-                b"{\"ok\":true,\"dryRun\":false}",
-            )
-            .await
-        }
-        Err(err) => {
-            eprintln!("cancel failed: {err}");
-            let api_err = classify_adapter_error(&err, "cancel_order")
-                .with_detail("orderId", &parsed.order_id);
-            write_api_error(socket, &api_err).await
-        }
-    }
+    let before = |order_id: &str| {
+        let mut guard = blotter.lock().unwrap_or_else(|p| p.into_inner());
+        guard.mark_pending_cancel(order_id);
+    };
+    let lookup = |order_id: &str| {
+        let mut guard = blotter.lock().unwrap_or_else(|p| p.into_inner());
+        guard.record_cancelled(order_id);
+        guard.view(order_id)
+    };
+    respond(socket, backend.cancel(&value, &before, &lookup).await).await
 }
 
 async fn current_json(board: &BoardHandle) -> String {

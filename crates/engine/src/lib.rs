@@ -8,6 +8,20 @@ use std::collections::{BTreeMap, HashSet};
 pub use desk_core::{AccountKey, InstrumentId, OrderStatus, Side, LIVE_TRADING_DEFAULT};
 
 /// Whether this process will route live orders by default. Always `false`.
+pub mod connections;
+pub mod journal;
+pub mod secrets;
+
+pub use connections::{
+    connections_path, data_dir, journal_path, ConnectionManager, ConnectionView, NewConnection,
+    RoutedAccount, StoredConnection,
+};
+pub use journal::{JournalOrder, OrderJournal};
+pub use secrets::{
+    redact_secrets, EnvSecretStore, KeyringSecretStore, LayeredSecretStore, MemorySecretStore,
+    Secret, SecretStore, SecretStoreError,
+};
+
 pub fn live_trading_enabled() -> bool {
     LIVE_TRADING_DEFAULT
 }

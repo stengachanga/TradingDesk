@@ -10,10 +10,12 @@ pub enum FeedRoute {
     Status,
     Orders {
         account_id: Option<String>,
+        account_key: Option<String>,
     },
     Accounts,
     Portfolio {
         account_id: Option<String>,
+        account_key: Option<String>,
     },
     Candles {
         ticker: String,
@@ -34,6 +36,12 @@ pub enum FeedRoute {
     Preview,
     Place,
     Cancel,
+    Connections,
+    ConnectionsCreate,
+    ConnectionsLive,
+    ConnectionsDelete {
+        connection_id: Option<String>,
+    },
     NotFound,
 }
 
@@ -45,10 +53,12 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("GET" | "HEAD", "/api/stream") => FeedRoute::Stream,
         ("GET" | "HEAD", "/api/orders") => FeedRoute::Orders {
             account_id: query_value(query, "accountId").filter(|v| !v.is_empty()),
+            account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),
         },
         ("GET" | "HEAD", "/api/accounts") => FeedRoute::Accounts,
         ("GET" | "HEAD", "/api/portfolio") => FeedRoute::Portfolio {
             account_id: query_value(query, "accountId").filter(|v| !v.is_empty()),
+            account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),
         },
         ("GET" | "HEAD", "/api/candles") => FeedRoute::Candles {
             ticker: query_value(query, "ticker").unwrap_or_default(),
@@ -71,6 +81,12 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("POST", "/api/preview") => FeedRoute::Preview,
         ("POST", "/api/place") => FeedRoute::Place,
         ("POST", "/api/cancel") => FeedRoute::Cancel,
+        ("GET" | "HEAD", "/api/connections") => FeedRoute::Connections,
+        ("POST", "/api/connections") => FeedRoute::ConnectionsCreate,
+        ("POST", "/api/connections/live") => FeedRoute::ConnectionsLive,
+        ("DELETE" | "POST", "/api/connections/delete") => FeedRoute::ConnectionsDelete {
+            connection_id: query_value(query, "connectionId").filter(|v| !v.is_empty()),
+        },
         _ => FeedRoute::NotFound,
     }
 }
@@ -148,16 +164,23 @@ mod tests {
     fn orders_route_is_read_only_get_or_head() {
         assert_eq!(
             classify_request("GET", "/api/orders"),
-            FeedRoute::Orders { account_id: None }
+            FeedRoute::Orders {
+                account_id: None,
+                account_key: None
+            }
         );
         assert_eq!(
             classify_request("HEAD", "/api/orders"),
-            FeedRoute::Orders { account_id: None }
+            FeedRoute::Orders {
+                account_id: None,
+                account_key: None
+            }
         );
         assert_eq!(
             classify_request("GET", "/api/orders?accountId=abc"),
             FeedRoute::Orders {
                 account_id: Some("abc".into()),
+                account_key: None,
             }
         );
         assert_eq!(classify_request("POST", "/api/orders"), FeedRoute::NotFound);
@@ -183,16 +206,23 @@ mod tests {
         );
         assert_eq!(
             classify_request("GET", "/api/portfolio"),
-            FeedRoute::Portfolio { account_id: None }
+            FeedRoute::Portfolio {
+                account_id: None,
+                account_key: None
+            }
         );
         assert_eq!(
             classify_request("GET", "/api/portfolio?accountId="),
-            FeedRoute::Portfolio { account_id: None }
+            FeedRoute::Portfolio {
+                account_id: None,
+                account_key: None
+            }
         );
         assert_eq!(
             classify_request("GET", "/api/portfolio?accountId=acc-99"),
             FeedRoute::Portfolio {
                 account_id: Some("acc-99".into()),
+                account_key: None,
             }
         );
         assert_eq!(

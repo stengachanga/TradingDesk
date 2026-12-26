@@ -35,10 +35,7 @@ mod tests {
     use serde_json::{json, Value};
 
     fn test_ctx(live_trading: bool, token_configured: bool) -> McpContext {
-        McpContext {
-            live_trading,
-            token_configured,
-        }
+        McpContext::in_memory(live_trading, token_configured)
     }
 
     #[tokio::test]
@@ -145,7 +142,8 @@ mod tests {
                     "side": "buy",
                     "qtyLots": 1,
                     "price": "270.00",
-                    "dryRun": false
+                    "dryRun": false,
+                    "accountKey": "tinvest-sandbox-default:tinvest:acc-1"
                 }
             }
         })
@@ -170,7 +168,7 @@ mod tests {
             "method": "tools/call",
             "params": {
                 "name": "cancel_order",
-                "arguments": { "orderId": "ord-123" }
+                "arguments": { "orderId": "ord-123", "accountKey": "tinvest-sandbox-default:tinvest:acc-1" }
             }
         })
         .to_string();
@@ -188,7 +186,7 @@ mod tests {
             "method": "tools/call",
             "params": {
                 "name": "cancel_order",
-                "arguments": { "orderId": "ord-123", "dryRun": false }
+                "arguments": { "orderId": "ord-123", "dryRun": false, "accountKey": "tinvest-sandbox-default:tinvest:acc-1" }
             }
         })
         .to_string();
@@ -255,5 +253,104 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(method_err.error.unwrap().code, -32601);
+    }
+}
+
+#[cfg(test)]
+mod v23_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    async fn call(name: &str, arguments: Value, live: bool) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        })
+        .to_string();
+        let ctx = McpContext::in_memory(live, true);
+        let resp = handle_line(&req, &ctx).await.unwrap();
+        let res = resp.result.unwrap();
+        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn place_without_account_key_is_invalid_argument() {
+        let body = call(
+            "place_order",
+            json!({"ticker": "SBER", "qtyLots": 1, "price": "270", "dryRun": false}),
+            true,
+        )
+        .await;
+        assert_eq!(body["code"], "InvalidArgument");
+    }
+
+    #[tokio::test]
+    async fn cancel_without_account_key_is_invalid_argument() {
+        let body = call(
+            "cancel_order",
+            json!({"orderId": "ord-1", "dryRun": false}),
+            true,
+        )
+        .await;
+        assert_eq!(body["code"], "InvalidArgument");
+        let body = call("cancel_order", json!({"orderId": "ord-1"}), true).await;
+        assert_eq!(body["code"], "InvalidArgument");
+    }
+
+    #[tokio::test]
+    async fn place_with_mismatched_preview_binding_is_account_mismatch() {
+        let ctx = McpContext::in_memory(true, true);
+        ctx.backend
+            .add_connection(&json!({"connectionId": "second", "token": "t.mcp-secret"}).to_string())
+            .unwrap();
+        ctx.backend
+            .set_connection_live(
+                &json!({"connectionId": "second", "liveEnabled": true}).to_string(),
+            )
+            .unwrap();
+        let req = json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "place_order", "arguments": {
+                "ticker": "SBER", "qtyLots": 1, "price": "270", "dryRun": false,
+                "accountKey": "second:tinvest:acc-2",
+                "previewAccountKey": "tinvest-sandbox-default:tinvest:acc-1"
+            }}
+        })
+        .to_string();
+        let resp = handle_line(&req, &ctx).await.unwrap();
+        let res = resp.result.unwrap();
+        let body: Value =
+            serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["code"], "AccountMismatch");
+    }
+
+    #[tokio::test]
+    async fn live_opt_in_of_one_connection_does_not_unlock_another_in_mcp() {
+        let ctx = McpContext::in_memory(false, true);
+        ctx.backend
+            .add_connection(&json!({"connectionId": "second", "token": "t.mcp-secret"}).to_string())
+            .unwrap();
+        ctx.backend
+            .set_connection_live(
+                &json!({"connectionId": "second", "liveEnabled": true}).to_string(),
+            )
+            .unwrap();
+        let req = json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": { "name": "cancel_order", "arguments": {
+                "orderId": "ord-1", "dryRun": false,
+                "accountKey": "tinvest-sandbox-default:tinvest:acc-1"
+            }}
+        })
+        .to_string();
+        let resp = handle_line(&req, &ctx).await.unwrap();
+        let res = resp.result.unwrap();
+        let body: Value =
+            serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["code"], "LiveDisabled");
+        let listed = ctx.backend.connections_json().to_string();
+        assert!(!listed.contains("mcp-secret"));
     }
 }

@@ -1,0 +1,212 @@
+import { useEffect, useState } from "react";
+import { ErrorBanner } from "@/components/ErrorBanner";
+import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
+import {
+  brokerLabel,
+  refreshAccounts,
+  setActiveAccount,
+  useAccountState,
+} from "@/lib/accounts";
+
+/** W-connections: named broker connections, token status and per-connection live opt-in. */
+export function Connections() {
+  const state = useAccountState();
+  const [connectionId, setConnectionId] = useState("");
+  const [label, setLabel] = useState("");
+  const [token, setToken] = useState("");
+  const [error, setError] = useState<ApiErrorEnvelope | null>(null);
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    void refreshAccounts();
+  }, []);
+
+  async function post(url: string, body: unknown) {
+    setPending(true);
+    setError(null);
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await response.json()) as unknown;
+      if (!response.ok || isApiErrorBody(data)) {
+        setError(extractApiError(data, "Unavailable", "Операция с подключением не выполнена."));
+        return false;
+      }
+      await refreshAccounts();
+      return true;
+    } catch {
+      setError({
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает.",
+        retryable: true,
+      });
+      return false;
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-auto text-[11px]">
+      <div className="flex items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5">
+        <span className="font-semibold uppercase tracking-[0.14em] text-[var(--color-muted)]">
+          Подключения
+        </span>
+        <button
+          type="button"
+          className="rounded-sm border border-[var(--color-line)] px-2 py-0.5 hover:border-[var(--color-accent)]"
+          onClick={() => void refreshAccounts()}
+        >
+          Обновить
+        </button>
+      </div>
+      {error && <ErrorBanner error={error} className="m-2 rounded-sm border" />}
+      <table className="w-full">
+        <thead className="text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
+          <tr>
+            <th className="px-3 py-1 text-left">Подключение</th>
+            <th className="px-2 py-1 text-left">Брокер</th>
+            <th className="px-2 py-1 text-left">Режим</th>
+            <th className="px-2 py-1 text-left">Токен</th>
+            <th className="px-2 py-1 text-left">Live</th>
+            <th className="px-2 py-1" />
+          </tr>
+        </thead>
+        <tbody>
+          {state.connections.map((c) => (
+            <tr key={c.connectionId} className="border-t border-[var(--color-line)]/60">
+              <td className="px-3 py-1">
+                <span className="font-medium">{c.label}</span>
+                <span className="ml-1 font-mono text-[10px] text-[var(--color-muted)]">
+                  {c.connectionId}
+                </span>
+              </td>
+              <td className="px-2 py-1">{brokerLabel(c.brokerId)}</td>
+              <td className="px-2 py-1 uppercase">{c.mode}</td>
+              <td className="px-2 py-1">{c.tokenConfigured ? "задан" : "нет"}</td>
+              <td className="px-2 py-1">
+                <button
+                  type="button"
+                  disabled={pending}
+                  aria-pressed={c.liveEnabled}
+                  className={
+                    c.liveTrading
+                      ? "rounded-sm border border-[var(--color-bid)]/60 px-1.5 text-[var(--color-bid)]"
+                      : "rounded-sm border border-[var(--color-line)] px-1.5 text-[var(--color-muted)]"
+                  }
+                  onClick={() =>
+                    void post("/api/connections/live", {
+                      connectionId: c.connectionId,
+                      liveEnabled: !c.liveEnabled,
+                    })
+                  }
+                >
+                  {c.liveTrading ? "live вкл" : "live выкл"}
+                </button>
+              </td>
+              <td className="px-2 py-1 text-right">
+                {!c.isDefault && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    className="text-[var(--color-muted)] hover:text-[var(--color-ask)]"
+                    onClick={() =>
+                      void post("/api/connections/delete", { connectionId: c.connectionId })
+                    }
+                  >
+                    Удалить
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="border-t border-[var(--color-line)] px-3 py-1.5">
+        <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
+          Счета
+        </div>
+        <ul className="flex flex-col gap-0.5">
+          <li>
+            <button
+              type="button"
+              className={state.activeKey === null ? "text-[var(--color-accent)]" : ""}
+              onClick={() => setActiveAccount(null)}
+            >
+              Все счета
+            </button>
+          </li>
+          {state.accounts.map((a) => (
+            <li key={a.accountKey}>
+              <button
+                type="button"
+                className={
+                  state.activeKey === a.accountKey
+                    ? "font-mono text-[var(--color-accent)]"
+                    : "font-mono"
+                }
+                onClick={() => setActiveAccount(a.accountKey)}
+              >
+                {brokerLabel(a.brokerId)} · {a.name} · {a.mode === "live" ? "LIVE" : "SANDBOX"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <form
+        className="mt-auto flex flex-wrap items-end gap-1.5 border-t border-[var(--color-line)] px-3 py-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void post("/api/connections", {
+            connectionId: connectionId.trim(),
+            brokerId: "tinvest",
+            mode: "sandbox",
+            label: label.trim() || undefined,
+            token: token.trim() || undefined,
+          }).then((ok) => {
+            if (ok) {
+              setConnectionId("");
+              setLabel("");
+              setToken("");
+            }
+          });
+        }}
+      >
+        <input
+          aria-label="connectionId"
+          placeholder="connectionId"
+          value={connectionId}
+          onChange={(e) => setConnectionId(e.target.value)}
+          className="h-7 w-32 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+        />
+        <input
+          aria-label="Название подключения"
+          placeholder="Название"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          className="h-7 w-28 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2"
+        />
+        <input
+          aria-label="Токен подключения"
+          placeholder="Токен (в хранилище секретов)"
+          type="password"
+          autoComplete="off"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          className="h-7 w-48 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2"
+        />
+        <button
+          type="submit"
+          disabled={pending || !connectionId.trim()}
+          className="h-7 rounded-sm bg-[var(--color-panel-2)] px-2 disabled:opacity-50"
+        >
+          Добавить sandbox
+        </button>
+      </form>
+    </div>
+  );
+}

@@ -487,3 +487,23 @@ curl -s "http://127.0.0.1:3921/api/instrument?ticker=SBER&venue=MOEX"
   "tokenConfigured": true
 }
 ```
+
+
+## 6. Подключения и мультиаккаунт (V2-3)
+
+Общий бэкенд `desk-backend` обслуживает `quote_feed` и `desk-mcp`. `accountKey` — строка `connectionId:brokerId:accountId` (или объект `{ connectionId, brokerId, accountId }`).
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| GET | `/api/connections` | Список подключений: `connectionId`, `brokerId`, `mode`, `label`, `isDefault`, `tokenConfigured`, `tokenSource`, `liveEnabled`, `liveTrading`, `status`. Токены не возвращаются |
+| POST | `/api/connections` | Создать sandbox-подключение: `{ connectionId, brokerId?, mode?, label?, token? }`. Токен уходит в `SecretStore` и не возвращается. `mode: live` → `PermissionDenied` |
+| POST | `/api/connections/live` | `{ connectionId, liveEnabled }` — opt-in live только этого подключения |
+| POST / DELETE | `/api/connections/delete` | Удалить подключение (`connectionId` в query или теле). Подключение по умолчанию удалить нельзя |
+
+- `GET /api/accounts` возвращает счета всех подключений; каждый элемент содержит `accountKey`, `connectionId`, `brokerId`, `mode`, `liveTrading`. Ошибка одного подключения попадает в `errors` и не скрывает остальные.
+- `GET /api/portfolio?accountKey=…` и `GET /api/orders?accountKey=…`: без `accountKey` сохраняется прежнее поведение подключения по умолчанию (`accountId` опционален). Ответы содержат `accountKey`. `/api/orders` добавляет снятые заявки из SQLite-журнала.
+- `POST /api/preview` принимает необязательный `accountKey` (без него — первый счёт подключения по умолчанию, preview ничего не выставляет) и возвращает `accountKey`, `brokerId`, `mode`, `liveTrading`.
+- `POST /api/place` и `POST /api/cancel` требуют `accountKey`. Нет ключа → `400 InvalidArgument`. Live выключен для этого счёта → `LiveDisabled`. Неизвестное подключение → `NotFound`. `place` может передать `previewAccountKey`, `previewBrokerId`, `previewMode` из ответа preview; несовпадение → `AccountMismatch`.
+- `TINVEST_SANDBOX_LIVE=1` остаётся opt-in только для подключения по умолчанию `tinvest-sandbox-default`.
+
+Хранение: `DESK_DATA_DIR` (иначе каталог данных пользователя) содержит `connections.json` и `desk.sqlite`. Токены дополнительных подключений можно задать через `DESK_TOKEN_<CONNECTION_ID>`.

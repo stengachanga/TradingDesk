@@ -11,6 +11,7 @@ export const WIDGET_IDS = [
   "W-ticket",
   "W-blotter",
   "W-portfolio",
+  "W-connections",
 ] as const;
 
 export type WidgetId = (typeof WIDGET_IDS)[number];
@@ -82,6 +83,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     allowMultiple: true,
     minWidth: 260,
     minHeight: 120,
+  },
+  "W-connections": {
+    id: "W-connections",
+    title: "Подключения",
+    description: "Подключения брокеров, токены в хранилище секретов, live по подключению",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 320,
+    minHeight: 160,
   },
   "W-portfolio": {
     id: "W-portfolio",

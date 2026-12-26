@@ -4,31 +4,55 @@
 //! envelope as the UI and local HTTP feed.
 
 use desk_adapter_tinvest::{
-    cancel_sandbox_order, classify_adapter_error, list_sandbox_accounts, list_sandbox_orders,
-    load_candles, load_instrument_card, load_orderbook, load_quote_bbo, load_sandbox_portfolio,
-    load_sandbox_token, load_share, parse_instrument_kind, place_sandbox_limit,
-    sandbox_live_opt_in, search_instruments, validate_isin_filter, InstrumentSearchFilter,
-    MAX_ORDERBOOK_DEPTH,
+    classify_adapter_error, load_candles, load_instrument_card, load_orderbook, load_quote_bbo,
+    parse_instrument_kind, sandbox_live_opt_in, search_instruments, validate_isin_filter,
+    InstrumentSearchFilter, MAX_ORDERBOOK_DEPTH,
 };
-use desk_core::{preview_limit_order_with_side, ApiError, ErrorCode, Side};
+use desk_core::{ApiError, ErrorCode, Side};
 use desk_engine::build_label;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// Execution context for MCP tool calls (injectable for deterministic unit tests).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct McpContext {
     pub live_trading: bool,
     pub token_configured: bool,
+    /// Shared backend: connections, accountKey routing and the SQLite order journal.
+    pub backend: std::sync::Arc<desk_backend::DeskBackend>,
+}
+
+impl std::fmt::Debug for McpContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpContext")
+            .field("live_trading", &self.live_trading)
+            .field("token_configured", &self.token_configured)
+            .finish()
+    }
 }
 
 impl McpContext {
     pub fn from_env() -> Self {
+        let backend = std::sync::Arc::new(desk_backend::DeskBackend::from_env());
         Self {
             live_trading: sandbox_live_opt_in(),
-            token_configured: load_sandbox_token().is_ok(),
+            token_configured: backend.manager.default_token_configured(),
+            backend,
         }
     }
+
+    /// Test context with an in-memory backend (no files, no OS keychain).
+    pub fn in_memory(live_trading: bool, token_configured: bool) -> Self {
+        Self {
+            live_trading,
+            token_configured,
+            backend: std::sync::Arc::new(desk_backend::DeskBackend::in_memory(live_trading)),
+        }
+    }
+}
+
+fn key_arg(args: &Value) -> Result<Option<desk_core::AccountKey>, ApiError> {
+    desk_backend::parse_account_key_value(args.get("accountKey"))
 }
 
 /// Complete MCP v1 tool catalog (§16.1).
@@ -344,12 +368,7 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
             "connected": ctx.token_configured,
             "tokenConfigured": ctx.token_configured,
         })),
-        "get_accounts" => {
-            let items = list_sandbox_accounts()
-                .await
-                .map_err(|err| classify_adapter_error(&err, "get_accounts"))?;
-            Ok(json!({ "items": items }))
-        }
+        "get_accounts" => ctx.backend.accounts().await,
         "find_instruments" => {
             let parsed: FindInstrumentsArgs = parse_args(args, "find_instruments")?;
             validate_isin_filter(parsed.isin.as_deref())?;
@@ -422,76 +441,76 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
             Ok(json!({ "items": bars }))
         }
         "get_balances" => {
-            let parsed: AccountOptionalArgs = parse_args(args, "get_balances")?;
-            let snapshot = load_sandbox_portfolio(parsed.account_id.as_deref())
-                .await
-                .map_err(|err| classify_adapter_error(&err, "get_balances"))?;
-            match snapshot {
-                Some(snap) => Ok(json!({
-                    "accountId": snap.account_id,
-                    "items": snap.balances,
-                })),
-                None => Ok(json!({
-                    "accountId": Value::Null,
-                    "items": [],
-                })),
-            }
+            let parsed: AccountOptionalArgs = parse_args(args.clone(), "get_balances")?;
+            let key = key_arg(&args)?;
+            let snap = ctx
+                .backend
+                .portfolio(key.as_ref(), parsed.account_id.as_deref())
+                .await?;
+            Ok(json!({
+                "accountId": snap.get("accountId").cloned().unwrap_or(Value::Null),
+                "accountKey": snap.get("accountKey").cloned().unwrap_or(Value::Null),
+                "items": snap.get("balances").cloned().unwrap_or(json!([])),
+            }))
         }
         "get_positions" => {
-            let parsed: AccountOptionalArgs = parse_args(args, "get_positions")?;
-            let snapshot = load_sandbox_portfolio(parsed.account_id.as_deref())
-                .await
-                .map_err(|err| classify_adapter_error(&err, "get_positions"))?;
-            match snapshot {
-                Some(snap) => Ok(json!({
-                    "accountId": snap.account_id,
-                    "items": snap.positions,
-                })),
-                None => Ok(json!({
-                    "accountId": Value::Null,
-                    "items": [],
-                })),
-            }
+            let parsed: AccountOptionalArgs = parse_args(args.clone(), "get_positions")?;
+            let key = key_arg(&args)?;
+            let snap = ctx
+                .backend
+                .portfolio(key.as_ref(), parsed.account_id.as_deref())
+                .await?;
+            Ok(json!({
+                "accountId": snap.get("accountId").cloned().unwrap_or(Value::Null),
+                "accountKey": snap.get("accountKey").cloned().unwrap_or(Value::Null),
+                "items": snap.get("positions").cloned().unwrap_or(json!([])),
+            }))
         }
         "get_portfolio" => {
-            let parsed: AccountOptionalArgs = parse_args(args, "get_portfolio")?;
-            let snapshot = load_sandbox_portfolio(parsed.account_id.as_deref())
+            let parsed: AccountOptionalArgs = parse_args(args.clone(), "get_portfolio")?;
+            let key = key_arg(&args)?;
+            ctx.backend
+                .portfolio(key.as_ref(), parsed.account_id.as_deref())
                 .await
-                .map_err(|err| classify_adapter_error(&err, "get_portfolio"))?;
-            match snapshot {
-                Some(snap) => serde_json::to_value(snap).map_err(|_| {
-                    ApiError::new(ErrorCode::Internal, "Ошибка сериализации портфеля.")
-                }),
-                None => Ok(json!({
-                    "accountId": Value::Null,
-                    "valuation": "0",
-                    "valuationCurrency": "RUB",
-                    "balances": [],
-                    "positions": [],
-                })),
-            }
         }
         "get_orders" => {
-            let parsed: OrdersArgs = parse_args(args, "get_orders")?;
-            let mut items = list_sandbox_orders(parsed.account_id.as_deref())
-                .await
-                .map_err(|err| classify_adapter_error(&err, "get_orders"))?;
-            if let Some(ref status) = parsed.status {
-                let s = status.trim();
-                if !s.is_empty() {
-                    items.retain(|o| o.status.eq_ignore_ascii_case(s));
+            let parsed: OrdersArgs = parse_args(args.clone(), "get_orders")?;
+            let key = key_arg(&args)?;
+            let session =
+                |snapshot: Vec<desk_adapter_tinvest::SandboxOrder>, _scope: Option<&str>| snapshot;
+            let mut body = ctx
+                .backend
+                .orders(key.as_ref(), parsed.account_id.as_deref(), &session)
+                .await?;
+            if let Some(items) = body.get_mut("items").and_then(|v| v.as_array_mut()) {
+                if let Some(ref status) = parsed.status {
+                    let s = status.trim();
+                    if !s.is_empty() {
+                        items.retain(|o| {
+                            o.get("status")
+                                .and_then(|v| v.as_str())
+                                .map(|v| v.eq_ignore_ascii_case(s))
+                                .unwrap_or(false)
+                        });
+                    }
+                }
+                if let Some(ref ticker) = parsed.ticker {
+                    let t = ticker.trim();
+                    if !t.is_empty() {
+                        items.retain(|o| {
+                            o.get("ticker")
+                                .and_then(|v| v.as_str())
+                                .map(|v| v.eq_ignore_ascii_case(t))
+                                .unwrap_or(false)
+                        });
+                    }
                 }
             }
-            if let Some(ref ticker) = parsed.ticker {
-                let t = ticker.trim();
-                if !t.is_empty() {
-                    items.retain(|o| o.ticker.eq_ignore_ascii_case(t));
-                }
-            }
-            Ok(json!({ "items": items }))
+            Ok(body)
         }
         "preview_order" => {
-            let parsed: PreviewOrderArgs = parse_args(args, "preview_order")?;
+            let parsed: PreviewOrderArgs = parse_args(args.clone(), "preview_order")?;
+            let _ = (&parsed.ticker, parsed.side, parsed.qty_lots, &parsed.price);
             if !parsed.order_type.eq_ignore_ascii_case("limit") {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
@@ -499,10 +518,11 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                 )
                 .with_detail("field", "type"));
             }
-            run_preview(&parsed.ticker, parsed.side, parsed.qty_lots, &parsed.price).await
+            ctx.backend.preview(&args).await
         }
         "place_order" => {
-            let parsed: PlaceOrderArgs = parse_args(args, "place_order")?;
+            let parsed: PlaceOrderArgs = parse_args(args.clone(), "place_order")?;
+            let _ = (&parsed.ticker, parsed.side, parsed.qty_lots, &parsed.price);
             if !parsed.order_type.eq_ignore_ascii_case("limit") {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
@@ -510,39 +530,28 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                 )
                 .with_detail("field", "type"));
             }
-            if parsed.dry_run {
-                return run_preview(&parsed.ticker, parsed.side, parsed.qty_lots, &parsed.price)
-                    .await;
+            // C1: accountKey is required for place, dry-run or not.
+            let key = key_arg(&args)?;
+            if key.is_none() {
+                return Err(desk_backend::missing_account_key("place_order"));
             }
-            if !ctx.live_trading {
+            if parsed.dry_run {
+                return ctx.backend.preview(&args).await;
+            }
+            let (_, _, live) = ctx.backend.check_trade(&args, "place_order", true)?;
+            if !live {
                 return Err(ApiError::new(
                     ErrorCode::LiveDisabled,
-                    "live trading is off; retry with dryRun true or enable TINVEST_SANDBOX_LIVE=1",
+                    "live trading is off for this account; retry with dryRun true or enable live for this connection",
                 )
                 .with_detail("dryRun", "false")
-                .with_detail("liveTrading", "false"));
+                .with_detail("liveTrading", "false")
+                .with_detail("accountKey", &key.unwrap().to_canonical_string()));
             }
-            match place_sandbox_limit(
-                &parsed.ticker,
-                parsed.side,
-                parsed.qty_lots,
-                &parsed.price,
-                ctx.live_trading,
-            )
-            .await
-            {
-                Ok(Ok(order)) => serde_json::to_value(order).map_err(|_| {
-                    ApiError::new(ErrorCode::Internal, "Ошибка сериализации ответа заявки.")
-                }),
-                Ok(Err(preview)) => serde_json::to_value(preview).map_err(|_| {
-                    ApiError::new(ErrorCode::Internal, "Ошибка сериализации ответа preview.")
-                }),
-                Err(err) => Err(classify_adapter_error(&err, "place_order")
-                    .with_detail("ticker", &parsed.ticker)),
-            }
+            ctx.backend.place(&args).await
         }
         "cancel_order" => {
-            let parsed: CancelOrderArgs = parse_args(args, "cancel_order")?;
+            let parsed: CancelOrderArgs = parse_args(args.clone(), "cancel_order")?;
             if parsed.order_id.trim().is_empty() {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
@@ -550,33 +559,33 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                 )
                 .with_detail("field", "orderId"));
             }
+            // C1: accountKey is required for cancel, dry-run or not.
+            let key = key_arg(&args)?;
+            let Some(key) = key else {
+                return Err(desk_backend::missing_account_key("cancel_order"));
+            };
+            ctx.backend.manager.route_read(Some(&key))?;
             if parsed.dry_run {
                 return Ok(json!({
                     "ok": true,
                     "dryRun": true,
                     "orderId": parsed.order_id.trim(),
-                    "message": "Dry-run: заявка не отменена. Передайте dryRun: false при включённом TINVEST_SANDBOX_LIVE=1.",
+                    "accountKey": key.to_canonical_string(),
+                    "message": "Dry-run: заявка не отменена. Передайте dryRun: false при включённом live этого подключения.",
                 }));
             }
-            if !ctx.live_trading {
+            if !ctx.backend.manager.live_allowed(&key) {
                 return Err(ApiError::new(
                     ErrorCode::LiveDisabled,
-                    "live trading is off; retry with dryRun true or enable TINVEST_SANDBOX_LIVE=1",
+                    "live trading is off for this account; retry with dryRun true or enable live for this connection",
                 )
                 .with_detail("dryRun", "false")
-                .with_detail("liveTrading", "false"));
+                .with_detail("liveTrading", "false")
+                .with_detail("accountKey", &key.to_canonical_string()));
             }
-            cancel_sandbox_order(&parsed.order_id, ctx.live_trading)
-                .await
-                .map_err(|err| {
-                    classify_adapter_error(&err, "cancel_order")
-                        .with_detail("orderId", parsed.order_id.trim())
-                })?;
-            Ok(json!({
-                "ok": true,
-                "dryRun": false,
-                "orderId": parsed.order_id.trim(),
-            }))
+            let noop = |_: &str| {};
+            let none = |_: &str| None;
+            ctx.backend.cancel(&args, &noop, &none).await
         }
         _ => Err(ApiError::new(
             ErrorCode::NotFound,
@@ -584,36 +593,4 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         )
         .with_detail("tool", name)),
     }
-}
-
-async fn run_preview(
-    ticker: &str,
-    side: Side,
-    qty_lots: u32,
-    price: &str,
-) -> Result<Value, ApiError> {
-    if ticker.trim().is_empty() {
-        return Err(
-            ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер инструмента.")
-                .with_detail("field", "ticker"),
-        );
-    }
-    let share = load_share(ticker).await.map_err(|err| {
-        classify_adapter_error(&err, "preview_order").with_detail("ticker", ticker)
-    })?;
-    let lot = u32::try_from(share.lot).unwrap_or(0);
-    let outcome = preview_limit_order_with_side(side, qty_lots, price, &share.price_step, lot);
-    Ok(json!({
-        "ok": outcome.ok,
-        "dryRun": outcome.dry_run,
-        "side": side,
-        "notional": outcome.notional.as_ref().map(|v| v.as_str()),
-        "issues": outcome.issues,
-        "lot": share.lot,
-        "priceStep": share.price_step,
-        "currency": share.currency,
-        // The local pre-check never calls the broker, so no commission is known.
-        "commission": Option::<String>::None,
-        "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
-    }))
 }

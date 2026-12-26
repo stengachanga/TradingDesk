@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { Blotter } from "@/components/Blotter";
+import { Connections } from "@/components/Connections";
 import { ChartPane, type ChartInterval } from "@/components/ChartPane";
 import { InstrumentCard } from "@/components/InstrumentCard";
 import { InstrumentSearch } from "@/components/InstrumentSearch";
@@ -182,6 +183,14 @@ export function PortfolioWidget() {
   return (
     <Frame>
       <Portfolio feed={ws.feed} refreshNonce={ws.ordersRefresh} />
+    </Frame>
+  );
+}
+
+export function ConnectionsWidget() {
+  return (
+    <Frame>
+      <Connections />
     </Frame>
   );
 }
