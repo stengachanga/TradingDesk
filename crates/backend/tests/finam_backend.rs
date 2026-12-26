@@ -40,7 +40,7 @@ fn finam_connection_is_accepted_without_token_in_response_or_metadata() {
     assert!(!text.contains("finam-secret-XYZ"));
     let err = b
         .add_connection(
-            &json!({"connectionId": "alor-1", "brokerId": "alor", "token": "x"}).to_string(),
+            &json!({"connectionId": "bcs-1", "brokerId": "bcs", "token": "x"}).to_string(),
         )
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument);

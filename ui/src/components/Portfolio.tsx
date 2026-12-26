@@ -277,7 +277,7 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
               >
                 {accounts.map((acc) => (
                   <option key={acc.accountId} value={acc.accountId}>
-                    {acc.name} ({acc.accountId.slice(0, 8)}…)
+                    {acc.name} ({acc.accountId.length > 18 ? acc.accountId.slice(0, 16) + "…" : acc.accountId})
                   </option>
                 ))}
               </select>
@@ -350,7 +350,7 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
         />
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div className="@container min-h-0 flex-1 overflow-auto">
         {showAll ? (
           <AllAccountsTable snapshots={allSnapshots ?? []} errors={allErrors} loading={loading} />
         ) : loading && !snapshot ? (
@@ -365,12 +365,12 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
           <table className="w-full border-collapse text-left font-mono text-[11px]">
             <thead className="sticky top-0 bg-[var(--color-panel)] text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
               <tr className="border-b border-[var(--color-line)]">
-                <th className="px-3 py-1.5 font-normal">Инструмент</th>
-                <th className="px-2 py-1.5 font-normal">Тип</th>
-                <th className="px-2 py-1.5 font-normal text-right">Кол-во</th>
-                <th className="px-2 py-1.5 font-normal text-right">Средняя</th>
-                <th className="px-2 py-1.5 font-normal text-right">Текущая</th>
-                <th className="px-3 py-1.5 font-normal text-right">Доходность</th>
+                <th className="px-1.5 py-1.5 font-normal">Инструмент</th>
+                <th className="hidden @min-[400px]:table-cell px-1.5 py-1.5 font-normal">Тип</th>
+                <th className="px-1.5 py-1.5 font-normal text-right">Кол-во</th>
+                <th className="px-1.5 py-1.5 font-normal text-right">Средняя</th>
+                <th className="px-1.5 py-1.5 font-normal text-right">Текущая</th>
+                <th className="px-1.5 py-1.5 font-normal text-right">Доходность</th>
               </tr>
             </thead>
             <tbody>
@@ -379,23 +379,23 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
                   key={`${pos.ticker}:${pos.venue}:${pos.kind}`}
                   className="border-b border-[var(--color-line)]/60 hover:bg-[var(--color-panel-2)]/60"
                 >
-                  <td className="px-3 py-1.5 text-[var(--color-text)]">
+                  <td className="px-1.5 py-1.5 text-[var(--color-text)]">
                     {pos.ticker}
                     <span className="ml-1 text-[var(--color-muted)]">{pos.venue}</span>
                   </td>
-                  <td className="px-2 py-1.5 text-[var(--color-muted)]">{pos.kind}</td>
-                  <td className="px-2 py-1.5 text-right text-[var(--color-text)]">
+                  <td className="hidden @min-[400px]:table-cell px-1.5 py-1.5 text-[var(--color-muted)]">{pos.kind}</td>
+                  <td className="px-1.5 py-1.5 text-right text-[var(--color-text)]">
                     {pos.qty}
                   </td>
-                  <td className="px-2 py-1.5 text-right text-[var(--color-text)]">
+                  <td className="px-1.5 py-1.5 text-right text-[var(--color-text)]">
                     {formatPrice(pos.avgPrice)}
                   </td>
-                  <td className="px-2 py-1.5 text-right text-[var(--color-text)]">
+                  <td className="px-1.5 py-1.5 text-right text-[var(--color-text)]">
                     {formatPrice(pos.currentPrice)}
                   </td>
                   <td
                     className={cn(
-                      "px-3 py-1.5 text-right font-medium",
+                      "px-1.5 py-1.5 text-right font-medium",
                       yieldColor(pos.expectedYield),
                     )}
                   >

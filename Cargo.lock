@@ -654,6 +654,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk-adapter-alor"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "desk-core",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "desk-adapter-finam"
 version = "0.1.0"
 dependencies = [
@@ -703,6 +720,7 @@ name = "desk-backend"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "desk-adapter-alor",
  "desk-adapter-finam",
  "desk-adapter-tinvest",
  "desk-analytics",

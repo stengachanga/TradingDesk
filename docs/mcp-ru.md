@@ -216,3 +216,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 ```
 
 Недоступная метрика возвращается как `{ "value": null, "reason": "insufficientData" }` (или другая причина), отсутствующий курс — в `missingFx` с `fxComplete: false`. Ошибки: неизвестный `period`, неверная дата, `from` позже `to`, неверный `baseCurrency`, нестроковый аргумент, неизвестное поле, `topN` вне `get_allocation`, `benchmark` вне `get_equity_curve` → `InvalidArgument`; неизвестный `accountKey` → `NotFound`.
+
+## 9. Третий брокер Алор (V2-8)
+
+`desk-mcp` использует тот же `desk-backend`, что и HTTP feed, поэтому подключения Алора (`brokerId: "alor"`) видны в `get_accounts`, `get_portfolio`, `get_orders` и инструментах аналитики. `accountKey` счёта Алора имеет вид `connectionId:alor:EXCHANGE.PORTFOLIO` (например `alor-dev:alor:MOEX.D12345`). `accountKey: "all"` объединяет T-Invest, Финам и Алор. Для `place_order` и `cancel_order` на счёте Алора действуют те же правила C1: `accountKey` обязателен (включая dry-run), live opt-in подключения выключен по умолчанию, preview другого счёта даёт `AccountMismatch`. Refresh-токен Алора не возвращается ни одним инструментом.

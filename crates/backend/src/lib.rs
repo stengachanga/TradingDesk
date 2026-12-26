@@ -12,6 +12,7 @@ pub mod window_layout;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use desk_adapter_alor::{AlorAdapter, AlorOrderRow};
 use desk_adapter_finam::{FinamAdapter, FinamOrderRow};
 use desk_adapter_tinvest::{
     cancel_sandbox_order_on_account, classify_adapter_error, list_sandbox_accounts,
@@ -38,6 +39,8 @@ pub struct DeskBackend {
     pub windows: quote_hub::WindowHub,
     /// Finam adapters per connection (V2-5): keep the JWT cache and circuit breaker.
     finam: Mutex<HashMap<String, (u64, String, Arc<FinamAdapter>)>>,
+    /// Alor adapters per connection (V2-8): keep the JWT cache and circuit breaker.
+    alor: Mutex<HashMap<String, (u64, String, Arc<AlorAdapter>)>>,
     /// Local SQLite WAL analytics history (V2-6), same desk.sqlite as the order journal.
     pub analytics: analytics::AnalyticsService,
 }
@@ -111,6 +114,7 @@ impl DeskBackend {
             journal,
             windows: quote_hub::WindowHub::new(),
             finam: Mutex::new(HashMap::new()),
+            alor: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::open_default(),
         }
     }
@@ -123,6 +127,7 @@ impl DeskBackend {
             journal: OrderJournal::memory(),
             windows: quote_hub::WindowHub::new(),
             finam: Mutex::new(HashMap::new()),
+            alor: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::memory(),
         }
     }
@@ -175,6 +180,10 @@ impl DeskBackend {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(connection_id.trim());
+        self.alor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(connection_id.trim());
         Ok(json!({ "ok": true }))
     }
 
@@ -194,7 +203,56 @@ impl DeskBackend {
                 }
             }
         }
+        // V2-8: ALOR_REFRESH_TOKEN is a fallback only for Alor connections.
+        if self
+            .manager
+            .get(connection_id)
+            .is_some_and(|c| c.broker_id == BrokerId::Alor)
+        {
+            if let Ok(value) = std::env::var(desk_adapter_alor::ALOR_TOKEN_ENV) {
+                if !value.trim().is_empty() {
+                    return Ok(value.trim().to_string());
+                }
+            }
+        }
         Err(no_token(connection_id))
+    }
+
+    /// Cached Alor adapter for a connection. Rebuilt when the secret, contour or endpoints change.
+    pub(crate) fn alor_adapter(&self, connection_id: &str) -> Result<Arc<AlorAdapter>, ApiError> {
+        let conn = self
+            .manager
+            .get(connection_id)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Подключение не найдено."))?;
+        let token = self.token_for(connection_id)?;
+        let print = fingerprint(&token);
+        let signature = format!(
+            "{:?}|{}|{}",
+            conn.mode,
+            conn.endpoint.clone().unwrap_or_default(),
+            conn.auth_endpoint.clone().unwrap_or_default()
+        );
+        let mut cache = self.alor.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((cached_print, cached_signature, existing)) = cache.get(connection_id) {
+            if *cached_print == print && *cached_signature == signature {
+                return Ok(existing.clone());
+            }
+        }
+        let adapter = Arc::new(
+            AlorAdapter::new(
+                conn.connection_id.clone(),
+                conn.mode,
+                token,
+                conn.endpoint.as_deref(),
+                conn.auth_endpoint.as_deref(),
+            )?
+            .with_portfolio_hint(conn.client_id.clone()),
+        );
+        cache.insert(
+            connection_id.to_string(),
+            (print, signature, adapter.clone()),
+        );
+        Ok(adapter)
     }
 
     fn broker_of(&self, connection_id: &str) -> Option<BrokerId> {
@@ -274,7 +332,24 @@ impl DeskBackend {
         let mut default_error: Option<ApiError> = None;
         for conn in &connections {
             let connection_id = conn.connection_id.as_str().to_string();
-            let Some(token) = self.manager.token(&connection_id) else {
+            let token = match self.token_for(&connection_id) {
+                Ok(token) => token,
+                Err(_) => {
+                    if conn.is_default && connections.len() == 1 {
+                        return Err(no_token(&connection_id));
+                    }
+                    errors.push(json!({
+                        "connectionId": connection_id,
+                        "code": "Unauthenticated",
+                        "message": "Для этого подключения не задан токен.",
+                    }));
+                    continue;
+                }
+            };
+            let token = Some(token);
+            #[allow(irrefutable_let_patterns)]
+            let Some(token) = token
+            else {
                 if conn.is_default && connections.len() == 1 {
                     return Err(no_token(&connection_id));
                 }
@@ -285,6 +360,18 @@ impl DeskBackend {
                 }));
                 continue;
             };
+            if conn.broker_id == BrokerId::Alor {
+                match self.alor_accounts(&connection_id).await {
+                    Ok(rows) => items.extend(rows),
+                    Err(api) => errors.push(json!({
+                        "connectionId": connection_id,
+                        "brokerId": "alor",
+                        "code": api.code,
+                        "message": api.message,
+                    })),
+                }
+                continue;
+            }
             if conn.broker_id == BrokerId::Finam {
                 match self.finam_accounts(&connection_id).await {
                     Ok(rows) => items.extend(rows),
@@ -297,8 +384,7 @@ impl DeskBackend {
                 }
                 continue;
             }
-            let result =
-                with_sandbox_token(token.expose().to_string(), list_sandbox_accounts()).await;
+            let result = with_sandbox_token(token.to_string(), list_sandbox_accounts()).await;
             match result {
                 Ok(accounts) => {
                     let ids: Vec<String> = accounts.iter().map(|a| a.account_id.clone()).collect();
@@ -378,6 +464,39 @@ impl DeskBackend {
         Ok(rows)
     }
 
+    /// Alor accounts of one connection, tagged like T-Invest rows.
+    async fn alor_accounts(&self, connection_id: &str) -> Result<Vec<Value>, ApiError> {
+        let conn = self
+            .manager
+            .get(connection_id)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Подключение не найдено."))?;
+        let adapter = self.alor_adapter(connection_id)?;
+        let accounts = adapter
+            .accounts()
+            .await
+            .map_err(|e| e.with_detail("connectionId", connection_id))?;
+        let ids: Vec<String> = accounts.iter().map(|a| a.account_id.clone()).collect();
+        self.manager.register_accounts(connection_id, &ids);
+        let mut rows = Vec::new();
+        for account in accounts {
+            let key = AccountKey::new(
+                conn.connection_id.clone(),
+                BrokerId::Alor,
+                &account.account_id,
+            )?;
+            let mut value = serde_json::to_value(&account).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+                obj.insert("connectionId".into(), json!(connection_id));
+                obj.insert("brokerId".into(), json!("alor"));
+                obj.insert("mode".into(), json!(conn.mode));
+                obj.insert("liveTrading".into(), json!(self.manager.live_allowed(&key)));
+            }
+            rows.push(value);
+        }
+        Ok(rows)
+    }
+
     /// Resolve the accountKey of a read when the caller did not pass one:
     /// default connection + the account actually used.
     fn key_for_default(&self, account_id: &str) -> Option<String> {
@@ -392,6 +511,9 @@ impl DeskBackend {
         legacy_account_id: Option<&str>,
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
+        if self.broker_of(&target.connection_id) == Some(BrokerId::Alor) {
+            return self.alor_portfolio(&target).await;
+        }
         if self.broker_of(&target.connection_id) == Some(BrokerId::Finam) {
             return self.finam_portfolio(&target).await;
         }
@@ -462,6 +584,33 @@ impl DeskBackend {
             obj.insert("accountKey".into(), json!(key.to_canonical_string()));
             obj.insert("connectionId".into(), json!(target.connection_id));
             obj.insert("brokerId".into(), json!("finam"));
+        }
+        Ok(value)
+    }
+
+    async fn alor_portfolio(&self, target: &Target) -> Result<Value, ApiError> {
+        let adapter = self.alor_adapter(&target.connection_id)?;
+        let account_id = match &target.account_id {
+            Some(id) => id.clone(),
+            None => adapter
+                .accounts()
+                .await
+                .map_err(|e| e.with_detail("connectionId", &target.connection_id))?
+                .first()
+                .map(|a| a.account_id.clone())
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Счёт Алора не найден."))?,
+        };
+        let mut value = adapter
+            .portfolio_json(&account_id)
+            .await
+            .map_err(|e| e.with_detail("connectionId", &target.connection_id))?;
+        let key = AccountKey::parse(&format!("{}:alor:{}", target.connection_id, account_id))?;
+        self.manager
+            .register_accounts(&target.connection_id, std::slice::from_ref(&account_id));
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+            obj.insert("connectionId".into(), json!(target.connection_id));
+            obj.insert("brokerId".into(), json!("alor"));
         }
         Ok(value)
     }
@@ -555,6 +704,9 @@ impl DeskBackend {
         session: &(dyn Fn(Vec<SandboxOrder>, Option<&str>) -> Vec<SandboxOrder> + Sync),
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
+        if self.broker_of(&target.connection_id) == Some(BrokerId::Alor) {
+            return self.alor_orders(&target).await;
+        }
         if self.broker_of(&target.connection_id) == Some(BrokerId::Finam) {
             return self.finam_orders(&target).await;
         }
@@ -609,6 +761,49 @@ impl DeskBackend {
             "accountKey": scope,
             "connectionId": target.connection_id,
             "brokerId": "finam",
+        }))
+    }
+
+    async fn alor_orders(&self, target: &Target) -> Result<Value, ApiError> {
+        let adapter = self.alor_adapter(&target.connection_id)?;
+        let account_id = match &target.account_id {
+            Some(id) => id.clone(),
+            None => adapter
+                .accounts()
+                .await?
+                .first()
+                .map(|a| a.account_id.clone())
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Счёт Алора не найден."))?,
+        };
+        let key = AccountKey::parse(&format!("{}:alor:{}", target.connection_id, account_id))?;
+        self.manager
+            .register_accounts(&target.connection_id, std::slice::from_ref(&account_id));
+        let rows = adapter
+            .order_rows(&key)
+            .await
+            .map_err(|e| e.with_detail("connectionId", &target.connection_id))?;
+        let scope = key.to_canonical_string();
+        let mut items: Vec<Value> = rows.iter().map(|row| alor_row_json(row, &scope)).collect();
+        for row in self.journal.cancelled(Some(&scope)) {
+            if let Some(existing) = items
+                .iter_mut()
+                .find(|o| o.get("orderId").and_then(|v| v.as_str()) == Some(row.order_id.as_str()))
+            {
+                existing["status"] = json!("cancelled");
+                existing["cancellable"] = json!(false);
+                continue;
+            }
+            if let Ok(mut stored) = serde_json::from_str::<Value>(&row.payload) {
+                stored["status"] = json!("cancelled");
+                stored["cancellable"] = json!(false);
+                items.push(stored);
+            }
+        }
+        Ok(json!({
+            "items": items,
+            "accountKey": scope,
+            "connectionId": target.connection_id,
+            "brokerId": "alor",
         }))
     }
 
@@ -718,6 +913,12 @@ impl DeskBackend {
             );
         }
         let (account_key, token) = self.preview_account(key.as_ref()).await?;
+        if account_key.broker_id() == BrokerId::Alor {
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self
+                .alor_preview(&account_key, &ticker, venue, side, qty_lots, &price)
+                .await;
+        }
         if account_key.broker_id() == BrokerId::Finam {
             let venue = body.get("venue").and_then(|v| v.as_str());
             return self
@@ -800,6 +1001,56 @@ impl DeskBackend {
         }))
     }
 
+    /// Preview against Alor rules: lot, price step and currency come from Alor,
+    /// never from T-Invest. Nothing is sent to the exchange.
+    async fn alor_preview(
+        &self,
+        account_key: &AccountKey,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        qty_lots: u32,
+        price: &str,
+    ) -> Result<Value, ApiError> {
+        let connection_id = account_key.connection_id().as_str().to_string();
+        let adapter = self.alor_adapter(&connection_id)?;
+        let facts = adapter
+            .resolve_instrument(ticker, venue)
+            .await
+            .map_err(|e| {
+                e.with_detail("ticker", ticker)
+                    .with_detail("connectionId", &connection_id)
+            })?;
+        let lot = u32::try_from(facts.instrument.lot.max(1)).unwrap_or(1);
+        let step = facts
+            .instrument
+            .price_step
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default();
+        let outcome = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
+        let binding = self.manager.binding(account_key)?;
+        Ok(json!({
+            "ok": outcome.ok,
+            "dryRun": outcome.dry_run,
+            "side": side,
+            "notional": outcome.notional.as_ref().map(|value| value.as_str()),
+            "issues": outcome.issues,
+            "lot": facts.instrument.lot,
+            "priceStep": step,
+            "currency": facts.instrument.currency,
+            "commission": Option::<String>::None,
+            "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
+            "accountKey": account_key.to_canonical_string(),
+            "brokerId": binding.broker_id,
+            "mode": binding.mode,
+            "liveTrading": self.manager.live_allowed(account_key),
+            "brokerSymbol": facts.reference.broker_symbol,
+            "canonicalKey": facts.reference.canonical.to_canonical_string(),
+            "instrumentRef": facts.reference,
+        }))
+    }
+
     /// Cross-broker instrument resolution for one account: canonical key + broker rules.
     pub async fn resolve_instrument(
         &self,
@@ -808,6 +1059,18 @@ impl DeskBackend {
         venue: Option<&str>,
     ) -> Result<Value, ApiError> {
         if let Some(key) = key {
+            if key.broker_id() == BrokerId::Alor {
+                self.manager.route_read(Some(key))?;
+                let adapter = self.alor_adapter(key.connection_id().as_str())?;
+                let facts = adapter.resolve_instrument(ticker, venue).await?;
+                return Ok(json!({
+                    "instrument": facts.instrument,
+                    "instrumentRef": facts.reference,
+                    "canonicalKey": facts.reference.canonical.to_canonical_string(),
+                    "brokerId": "alor",
+                    "accountKey": key.to_canonical_string(),
+                }));
+            }
             if key.broker_id() == BrokerId::Finam {
                 self.manager.route_read(Some(key))?;
                 let adapter = self.finam_adapter(key.connection_id().as_str())?;
@@ -909,6 +1172,28 @@ impl DeskBackend {
             .unwrap_or("")
             .to_string();
         let account_id = key.account_id().to_string();
+        if key.broker_id() == BrokerId::Alor {
+            let _ = token;
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            let client_order_id = body.get("clientOrderId").and_then(|v| v.as_str());
+            let order_type = body
+                .get("orderType")
+                .and_then(|v| v.as_str())
+                .unwrap_or("limit")
+                .to_ascii_lowercase();
+            return self
+                .alor_place(
+                    &key,
+                    &ticker,
+                    venue,
+                    side,
+                    qty_lots,
+                    &price,
+                    client_order_id,
+                    order_type == "market",
+                )
+                .await;
+        }
         if key.broker_id() == BrokerId::Finam {
             let _ = token;
             let venue = body.get("venue").and_then(|v| v.as_str());
@@ -999,6 +1284,65 @@ impl DeskBackend {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn alor_place(
+        &self,
+        key: &AccountKey,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        qty_lots: u32,
+        price: &str,
+        client_order_id: Option<&str>,
+        market: bool,
+    ) -> Result<Value, ApiError> {
+        let connection_id = key.connection_id().as_str().to_string();
+        let adapter = self.alor_adapter(&connection_id)?;
+        adapter.set_live_opt_in(self.manager.live_allowed(key));
+        let facts = adapter
+            .resolve_instrument(ticker, venue)
+            .await
+            .map_err(|e| e.with_detail("accountKey", &key.to_canonical_string()))?;
+        if !market {
+            let lot = u32::try_from(facts.instrument.lot.max(1)).unwrap_or(1);
+            let step = facts
+                .instrument
+                .price_step
+                .as_ref()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_default();
+            let preview = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
+            if !preview.ok {
+                let mut v = serde_json::to_value(&preview).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+                    obj.insert("brokerId".into(), json!("alor"));
+                }
+                return Ok(v);
+            }
+        }
+        let placed = if market {
+            adapter
+                .place_market(key, &facts, side, qty_lots, client_order_id)
+                .await
+        } else {
+            adapter
+                .place_limit(key, &facts, side, qty_lots, price, client_order_id)
+                .await
+        }
+        .map_err(|e| e.with_detail("accountKey", &key.to_canonical_string()))?;
+        Ok(json!({
+            "dryRun": false,
+            "orderId": placed.order_id,
+            "side": side,
+            "status": desk_adapter_alor::order_status_label(placed.status),
+            "lotsRequested": qty_lots,
+            "lotsExecuted": 0,
+            "accountKey": key.to_canonical_string(),
+            "brokerId": "alor",
+        }))
+    }
+
     /// Cancel on the explicit accountKey and journal the cancelled row.
     pub async fn cancel(
         &self,
@@ -1023,6 +1367,48 @@ impl DeskBackend {
             );
         }
         before(&order_id);
+        if key.broker_id() == BrokerId::Alor {
+            let _ = (token, live);
+            let adapter = self.alor_adapter(key.connection_id().as_str())?;
+            adapter.set_live_opt_in(self.manager.live_allowed(&key));
+            let existing = adapter
+                .order_rows(&key)
+                .await
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.order_id == order_id));
+            adapter.cancel(&key, &order_id).await.map_err(|err| {
+                err.with_detail("orderId", &order_id)
+                    .with_detail("accountKey", &key.to_canonical_string())
+            })?;
+            let mut row = existing
+                .map(|r| alor_row_json(&r, &key.to_canonical_string()))
+                .unwrap_or_else(|| {
+                    json!({
+                        "orderId": order_id,
+                        "accountId": key.account_id(),
+                        "accountKey": key.to_canonical_string(),
+                        "brokerId": "alor",
+                        "ticker": "",
+                        "venue": "",
+                        "side": "unknown",
+                        "orderType": "limit",
+                        "qtyLots": 0,
+                        "filledQtyLots": 0,
+                        "currency": "",
+                    })
+                });
+            row["status"] = json!("cancelled");
+            row["cancellable"] = json!(false);
+            self.journal
+                .record_cancelled(&key.to_canonical_string(), &order_id, &row.to_string());
+            return Ok(json!({
+                "ok": true,
+                "dryRun": false,
+                "orderId": order_id,
+                "accountKey": key.to_canonical_string(),
+                "brokerId": "alor",
+            }));
+        }
         if key.broker_id() == BrokerId::Finam {
             let _ = (token, live);
             let adapter = self.finam_adapter(key.connection_id().as_str())?;
@@ -1115,6 +1501,15 @@ fn finam_row_json(row: &FinamOrderRow, account_key: &str) -> Value {
     if let Some(obj) = v.as_object_mut() {
         obj.insert("accountKey".into(), json!(account_key));
         obj.insert("brokerId".into(), json!("finam"));
+    }
+    v
+}
+
+fn alor_row_json(row: &AlorOrderRow, account_key: &str) -> Value {
+    let mut v = serde_json::to_value(row).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("accountKey".into(), json!(account_key));
+        obj.insert("brokerId".into(), json!("alor"));
     }
     v
 }

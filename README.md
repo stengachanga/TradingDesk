@@ -10,9 +10,16 @@ It is **not** a QUIK, TWS, or MetaTrader clone, and it does not fork StockSharp.
 Live trading is **off** by default. Orders default to dry-run. A production T-Invest
 token is not used in this MVP and is refused before opening a socket. A sandbox token stays on your machine.
 
+## v2.0.0
+
+- Несколько мониторов: нативные дополнительные окна Tauri 2, сохранение геометрии окон и общий хаб котировок для всех окон.
+- Гибкие рабочие столы: docking-раскладка, реестр виджетов, пресеты, экспорт и импорт раскладок без секретов.
+- Несколько аккаунтов и три брокера: T-Invest, Финам и Алор (Alor OpenAPI) через единый `accountKey`, токены только в `SecretStore`, live opt-in по подключению, сводный режим «Все счета».
+- Аналитика портфеля: локальная история SQLite WAL, TWR, XIRR, P&L, просадка, риск и аллокация; пять виджетов аналитики и read-only инструменты MCP.
+
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v1.8.0 — MVP M1–M12 complete, план v2 в §25.1a, V2-1…V2-7 реализованы)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v2.0.0 — MVP M1–M12 complete, план v2 в §25.1a, V2-1…V2-8 реализованы)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 14 tools, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)

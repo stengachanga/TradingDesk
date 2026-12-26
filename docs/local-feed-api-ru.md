@@ -535,3 +535,29 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 | POST | `/api/analytics/fx-rates` | `{ "rates": [{ "date", "base", "quote", "rate", "source"? }] }` — сохранить курсы для пересчёта в базовую валюту |
 
 Ошибки: некорректная дата, `from` позже `to`, неизвестный `period`, неверный `baseCurrency`, `topN` или формат `accountKey` → `400 InvalidArgument`; `accountKey` без известного подключения и без локальной истории → `404 NotFound`. Метрика, которую нельзя посчитать, возвращается как `{ "value": null, "reason": "..." }`, отсутствующий курс — в `missingFx`, без подстановки.
+
+## 9. Третий брокер Алор (V2-8)
+
+`POST /api/connections` принимает `brokerId: "alor"`:
+
+```json
+{
+  "connectionId": "alor-dev",
+  "brokerId": "alor",
+  "mode": "sandbox",
+  "label": "Алор dev",
+  "token": "<refresh-токен Алора>",
+  "portfolio": "D12345",
+  "endpoint": "https://apidev.alor.ru",
+  "authEndpoint": "https://oauthdev.alor.ru"
+}
+```
+
+- `mode: "sandbox"` (по умолчанию) — контур dev/test `https://apidev.alor.ru` + `https://oauthdev.alor.ru`; `mode: "live"` — боевой контур `https://api.alor.ru` + `https://oauth.alor.ru`. Для T-Invest и Финама `mode: "live"` по-прежнему отклоняется. Выбор боевого контура не включает торговлю: `liveEnabled` остаётся `false` до `POST /api/connections/live`.
+- `portfolio` (alias `clientId`) — необязательная подсказка портфеля (`D12345` или `SPBX.D12345`).
+- `endpoint` и `authEndpoint` — необязательные адреса API и сервера авторизации; допустимы `https://` или `http://127.0.0.1` / `http://localhost` для mock.
+- Refresh-токен хранится в `SecretStore`; fallback — `ALOR_REFRESH_TOKEN` только для подключений Алора. Ответ не содержит токен.
+- Счёт Алора: `accountId` = `EXCHANGE.PORTFOLIO`, `accountKey` = `connectionId:alor:EXCHANGE.PORTFOLIO`.
+- `GET /api/accounts`, `GET /api/portfolio`, `GET /api/orders`, `POST /api/preview`, `POST /api/place`, `POST /api/cancel` маршрутизируются по `accountKey`; ответы содержат `brokerId: "alor"`. `POST /api/place` принимает необязательные `orderType: "market"` и `clientOrderId` (ключ идемпотентности).
+- `accountKey=all` объединяет T-Invest, Финам и Алор.
+- `POST /api/analytics/sync` сохраняет снимки портфелей Алора; история операций Алора возвращает `operations.status: "unsupported"`.
