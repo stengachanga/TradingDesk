@@ -245,6 +245,76 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "get_portfolio_analytics",
+            "description": "Read-only portfolio analytics summary from local SQLite history: NAV, TWR, MWR/XIRR, absolute P&L, drawdown, risk, P&L and allocation for one accountKey or the aggregate. Never trades.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "accountKey": { "type": "string", "description": "connectionId:brokerId:accountId, comma-separated list, or \"all\". Omitted = all accounts with local history." },
+                    "accountKeys": { "type": "string", "description": "Alias of accountKey for a comma-separated list." },
+                    "from": { "type": "string", "description": "Start date YYYY-MM-DD." },
+                    "to": { "type": "string", "description": "End date YYYY-MM-DD." },
+                    "period": { "type": "string", "enum": ["1m", "3m", "6m", "ytd", "1y", "all"], "description": "Used when from is omitted." },
+                    "baseCurrency": { "type": "string", "description": "Three-letter base currency, default RUB." },
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_allocation",
+            "description": "Read-only allocation by asset class, sector, currency, account, broker and ticker, with HHI and top-N weight, for one accountKey or the aggregate. Never trades.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "accountKey": { "type": "string", "description": "connectionId:brokerId:accountId, comma-separated list, or \"all\". Omitted = all accounts with local history." },
+                    "accountKeys": { "type": "string", "description": "Alias of accountKey for a comma-separated list." },
+                    "from": { "type": "string", "description": "Start date YYYY-MM-DD." },
+                    "to": { "type": "string", "description": "End date YYYY-MM-DD." },
+                    "period": { "type": "string", "enum": ["1m", "3m", "6m", "ytd", "1y", "all"], "description": "Used when from is omitted." },
+                    "baseCurrency": { "type": "string", "description": "Three-letter base currency, default RUB." },
+                    "topN": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Top-N holdings for concentration, default 5." },
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_equity_curve",
+            "description": "Read-only equity curve points (NAV, external flow, TWR index, drawdown) and maximum drawdown for one accountKey or the aggregate. Never trades.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "accountKey": { "type": "string", "description": "connectionId:brokerId:accountId, comma-separated list, or \"all\". Omitted = all accounts with local history." },
+                    "accountKeys": { "type": "string", "description": "Alias of accountKey for a comma-separated list." },
+                    "from": { "type": "string", "description": "Start date YYYY-MM-DD." },
+                    "to": { "type": "string", "description": "End date YYYY-MM-DD." },
+                    "period": { "type": "string", "enum": ["1m", "3m", "6m", "ytd", "1y", "all"], "description": "Used when from is omitted." },
+                    "baseCurrency": { "type": "string", "description": "Three-letter base currency, default RUB." },
+                    "benchmark": { "type": "string", "description": "Benchmark series id, e.g. IMOEX, if loaded." },
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_operations_summary",
+            "description": "Read-only summary of stored operations (counts and signed amounts by kind, currency and account, sync state) for one accountKey or the aggregate. Never trades.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "accountKey": { "type": "string", "description": "connectionId:brokerId:accountId, comma-separated list, or \"all\". Omitted = all accounts with local history." },
+                    "accountKeys": { "type": "string", "description": "Alias of accountKey for a comma-separated list." },
+                    "from": { "type": "string", "description": "Start date YYYY-MM-DD." },
+                    "to": { "type": "string", "description": "End date YYYY-MM-DD." },
+                    "period": { "type": "string", "enum": ["1m", "3m", "6m", "ytd", "1y", "all"], "description": "Used when from is omitted." },
+                    "baseCurrency": { "type": "string", "description": "Three-letter base currency, default RUB." },
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -349,6 +419,83 @@ struct CancelOrderArgs {
     order_id: String,
     #[serde(default = "default_true")]
     dry_run: bool,
+}
+
+/// Filters shared by the read-only analytics tools (V2-7). Same validation as HTTP.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AnalyticsToolArgs {
+    account_key: Option<Value>,
+    account_keys: Option<Value>,
+    from: Option<Value>,
+    to: Option<Value>,
+    period: Option<Value>,
+    base_currency: Option<Value>,
+    benchmark: Option<Value>,
+    top_n: Option<Value>,
+}
+
+fn analytics_text(
+    value: Option<Value>,
+    field: &str,
+    tool: &str,
+) -> Result<Option<String>, ApiError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            format!("{field} должен быть строкой ({tool})."),
+        )
+        .with_detail("field", field)),
+    }
+}
+
+fn analytics_params(
+    args: Value,
+    tool: &str,
+    allow_benchmark: bool,
+    allow_top_n: bool,
+) -> Result<desk_backend::analytics::AnalyticsParams, ApiError> {
+    let parsed: AnalyticsToolArgs =
+        parse_args(if args.is_null() { json!({}) } else { args }, tool)?;
+    if parsed.benchmark.is_some() && !allow_benchmark {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            format!("benchmark поддерживается только в get_equity_curve ({tool})."),
+        )
+        .with_detail("field", "benchmark"));
+    }
+    if parsed.top_n.is_some() && !allow_top_n {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            format!("topN поддерживается только в get_allocation ({tool})."),
+        )
+        .with_detail("field", "topN"));
+    }
+    let top_n = match parsed.top_n {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(Value::String(s)) => Some(s),
+        Some(_) => {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                format!("topN должен быть целым числом ({tool})."),
+            )
+            .with_detail("field", "topN"))
+        }
+    };
+    let account_key = analytics_text(parsed.account_key, "accountKey", tool)?;
+    Ok(desk_backend::analytics::AnalyticsParams {
+        account_key,
+        account_keys: analytics_text(parsed.account_keys, "accountKeys", tool)?,
+        from: analytics_text(parsed.from, "from", tool)?,
+        to: analytics_text(parsed.to, "to", tool)?,
+        period: analytics_text(parsed.period, "period", tool)?,
+        base_currency: analytics_text(parsed.base_currency, "baseCurrency", tool)?,
+        benchmark: analytics_text(parsed.benchmark, "benchmark", tool)?,
+        top_n,
+    })
 }
 
 fn parse_args<T: for<'de> Deserialize<'de>>(args: Value, tool: &str) -> Result<T, ApiError> {
@@ -602,6 +749,22 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
             let noop = |_: &str| {};
             let none = |_: &str| None;
             ctx.backend.cancel(&args, &noop, &none).await
+        }
+        "get_portfolio_analytics" => {
+            let p = analytics_params(args, "get_portfolio_analytics", false, false)?;
+            ctx.backend.analytics_summary(&p).await
+        }
+        "get_allocation" => {
+            let p = analytics_params(args, "get_allocation", false, true)?;
+            ctx.backend.analytics_allocation(&p).await
+        }
+        "get_equity_curve" => {
+            let p = analytics_params(args, "get_equity_curve", true, false)?;
+            ctx.backend.analytics_equity_curve(&p).await
+        }
+        "get_operations_summary" => {
+            let p = analytics_params(args, "get_operations_summary", false, false)?;
+            ctx.backend.analytics_operations_summary(&p).await
         }
         _ => Err(ApiError::new(
             ErrorCode::NotFound,

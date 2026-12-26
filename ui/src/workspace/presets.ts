@@ -147,32 +147,46 @@ export const PRESETS: Record<PresetId, Preset> = {
   portfolio: {
     id: "portfolio",
     title: "Портфель и аналитика",
-    description: "Портфель и счета, блоттер, карточка инструмента и котировки",
+    description:
+      "Сводка аналитики и риск, кривая капитала и атрибуция P&L, аллокация и портфель",
     panels: [
-      { id: "portfolio", widget: "W-portfolio", link: "none" },
+      { id: "analytics-summary", widget: "W-analytics-summary", link: "none", initialWidth: 320 },
       {
-        id: "watch",
-        widget: "W-watch",
-        link: BLUE,
-        position: { referencePanel: "portfolio", direction: "left" },
-        initialWidth: 300,
-      },
-      {
-        id: "card",
-        widget: "W-card",
-        link: BLUE,
-        position: { referencePanel: "watch", direction: "above" },
-        initialHeight: 112,
-      },
-      {
-        id: "blotter",
-        widget: "W-blotter",
+        id: "risk",
+        widget: "W-risk",
         link: "none",
-        position: { referencePanel: "portfolio", direction: "below" },
-        initialHeight: 280,
+        position: { referencePanel: "analytics-summary", direction: "below" },
+        initialHeight: 340,
+      },
+      {
+        id: "equity-curve",
+        widget: "W-equity-curve",
+        link: "none",
+        position: { referencePanel: "analytics-summary", direction: "right" },
+      },
+      {
+        id: "pnl-attribution",
+        widget: "W-pnl-attribution",
+        link: "none",
+        position: { referencePanel: "equity-curve", direction: "below" },
+        initialHeight: 340,
+      },
+      {
+        id: "allocation",
+        widget: "W-allocation",
+        link: "none",
+        position: { referencePanel: "equity-curve", direction: "right" },
+        initialWidth: 380,
+      },
+      {
+        id: "portfolio",
+        widget: "W-portfolio",
+        link: "none",
+        position: { referencePanel: "allocation", direction: "below" },
+        initialHeight: 340,
       },
     ],
-    activePanel: "portfolio",
+    activePanel: "analytics-summary",
   },
 };
 

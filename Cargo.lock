@@ -751,9 +751,11 @@ name = "desk-mcp"
 version = "0.1.0"
 dependencies = [
  "desk-adapter-tinvest",
+ "desk-analytics",
  "desk-backend",
  "desk-core",
  "desk-engine",
+ "rust_decimal",
  "serde",
  "serde_json",
  "tokio",

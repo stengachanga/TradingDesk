@@ -68,6 +68,11 @@ import type { LiveQuote } from "@/lib/quotes";
 import {
   BlotterWidget,
   ConnectionsWidget,
+  AllocationWidget,
+  AnalyticsSummaryWidget,
+  EquityCurveWidget,
+  PnlAttributionWidget,
+  RiskWidget,
   CardWidget,
   ChartWidget,
   PortfolioWidget,
@@ -87,6 +92,11 @@ const components = {
   "W-blotter": BlotterWidget,
   "W-portfolio": PortfolioWidget,
   "W-connections": ConnectionsWidget,
+  "W-analytics-summary": AnalyticsSummaryWidget,
+  "W-allocation": AllocationWidget,
+  "W-equity-curve": EquityCurveWidget,
+  "W-pnl-attribution": PnlAttributionWidget,
+  "W-risk": RiskWidget,
 };
 
 const SAVE_DEBOUNCE_MS = 400;

@@ -2,6 +2,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { Blotter } from "@/components/Blotter";
 import { Connections } from "@/components/Connections";
+import { Allocation } from "@/components/analytics/Allocation";
+import { AnalyticsSummary } from "@/components/analytics/AnalyticsSummary";
+import { EquityCurve } from "@/components/analytics/EquityCurve";
+import { PnlAttribution } from "@/components/analytics/PnlAttribution";
+import { Risk } from "@/components/analytics/Risk";
 import { ChartPane, type ChartInterval } from "@/components/ChartPane";
 import { InstrumentCard } from "@/components/InstrumentCard";
 import { InstrumentSearch } from "@/components/InstrumentSearch";
@@ -191,6 +196,46 @@ export function ConnectionsWidget() {
   return (
     <Frame>
       <Connections />
+    </Frame>
+  );
+}
+
+export function AnalyticsSummaryWidget() {
+  return (
+    <Frame>
+      <AnalyticsSummary />
+    </Frame>
+  );
+}
+
+export function AllocationWidget() {
+  return (
+    <Frame>
+      <Allocation />
+    </Frame>
+  );
+}
+
+export function EquityCurveWidget() {
+  return (
+    <Frame>
+      <EquityCurve />
+    </Frame>
+  );
+}
+
+export function PnlAttributionWidget() {
+  return (
+    <Frame>
+      <PnlAttribution />
+    </Frame>
+  );
+}
+
+export function RiskWidget() {
+  return (
+    <Frame>
+      <Risk />
     </Frame>
   );
 }

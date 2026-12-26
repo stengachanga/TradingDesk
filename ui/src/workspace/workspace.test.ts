@@ -57,8 +57,13 @@ describe("widget registry", () => {
       "W-blotter",
       "W-portfolio",
       "W-connections",
+      "W-analytics-summary",
+      "W-allocation",
+      "W-equity-curve",
+      "W-pnl-attribution",
+      "W-risk",
     ]);
-    assert.equal(WIDGET_LIST.length, 8);
+    assert.equal(WIDGET_LIST.length, 13);
     for (const meta of WIDGET_LIST) {
       assert.equal(meta.id, WIDGET_REGISTRY[meta.id].id);
       assert.match(meta.title, /[А-Яа-яЁё]/);
@@ -89,7 +94,9 @@ describe("presets", () => {
   it("default preset contains every MVP widget and tabs blotter with portfolio", () => {
     const layout = buildPresetLayout(PRESETS[DEFAULT_PRESET_ID]);
     const widgets = Object.values(layout.panels).map((p) => p.contentComponent);
-    for (const id of WIDGET_IDS.filter((w) => w !== "W-connections"))
+    for (const id of WIDGET_IDS.filter(
+      (w) => w !== "W-connections" && !w.startsWith("W-analytics") && !["W-allocation", "W-equity-curve", "W-pnl-attribution", "W-risk"].includes(w),
+    ))
       assert.ok(widgets.includes(id), id);
     const root = layout.grid.root as { type: string; data: unknown };
     assert.equal(root.type, "branch");
