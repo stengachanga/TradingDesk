@@ -7,9 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 
+mod broker;
 mod error;
 mod model;
 mod preview;
+
+pub use broker::*;
 
 pub use error::{ApiError, ErrorCode};
 

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-pub use desk_core::{InstrumentId, OrderStatus, Side, LIVE_TRADING_DEFAULT};
+pub use desk_core::{AccountKey, InstrumentId, OrderStatus, Side, LIVE_TRADING_DEFAULT};
 
 /// Whether this process will route live orders by default. Always `false`.
 pub fn live_trading_enabled() -> bool {
@@ -121,6 +121,9 @@ pub struct ReconcileReport {
 #[derive(Clone, Debug, Default)]
 pub struct OmsStore {
     orders: BTreeMap<String, OmsOrder>,
+    /// Orders scoped by `AccountKey` (V2-1). Separate from the legacy single-account map,
+    /// so identical broker `order_id`s on different accounts never collide.
+    scoped: BTreeMap<(AccountKey, String), OmsOrder>,
 }
 
 impl OmsStore {
@@ -203,6 +206,121 @@ impl OmsStore {
         }
 
         report
+    }
+
+    // ----- Multi-account scope (V2-1) -----
+
+    /// Number of orders stored under any `AccountKey`.
+    pub fn scoped_len(&self) -> usize {
+        self.scoped.len()
+    }
+
+    pub fn get_for_account(&self, account: &AccountKey, order_id: &str) -> Option<&OmsOrder> {
+        self.scoped.get(&(account.clone(), order_id.to_string()))
+    }
+
+    /// Record a locally submitted order for one account.
+    pub fn upsert_local_for_account(&mut self, account: &AccountKey, mut order: OmsOrder) {
+        order.account_id = account.account_id().to_string();
+        self.scoped
+            .insert((account.clone(), order.order_id.clone()), order);
+    }
+
+    /// Mark an active order of one account as `PendingCancel`.
+    pub fn mark_pending_cancel_for_account(
+        &mut self,
+        account: &AccountKey,
+        order_id: &str,
+    ) -> bool {
+        if let Some(existing) = self
+            .scoped
+            .get_mut(&(account.clone(), order_id.to_string()))
+        {
+            if can_transition(existing.status, OrderStatus::PendingCancel) {
+                existing.status = OrderStatus::PendingCancel;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Reconcile the snapshot of exactly one account. Orders of other `AccountKey`s
+    /// (including the same `accountId` on another connection or broker) are never
+    /// inserted, updated or pruned.
+    pub fn reconcile_snapshot_for_account(
+        &mut self,
+        account: &AccountKey,
+        broker_orders: Vec<OmsOrder>,
+    ) -> ReconcileReport {
+        let mut report = ReconcileReport::default();
+        let mut seen = HashSet::with_capacity(broker_orders.len());
+
+        for mut order in broker_orders {
+            order.account_id = account.account_id().to_string();
+            seen.insert(order.order_id.clone());
+            let key = (account.clone(), order.order_id.clone());
+            match self.scoped.get(&key) {
+                None => {
+                    report.inserted += 1;
+                    self.scoped.insert(key, order);
+                }
+                Some(prev) => {
+                    if prev != &order {
+                        report.updated += 1;
+                        self.scoped.insert(key, order);
+                    }
+                }
+            }
+        }
+
+        let stale: Vec<(AccountKey, String)> = self
+            .scoped
+            .iter()
+            .filter(|((acc, id), existing)| {
+                acc == account && !seen.contains(id) && !is_terminal_status(existing.status)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            self.scoped.remove(&key);
+            report.pruned_stale += 1;
+        }
+        report
+    }
+
+    /// Orders of one account, newest first.
+    pub fn list_for_account(&self, account: &AccountKey, only_active: bool) -> Vec<OmsOrder> {
+        let mut out: Vec<OmsOrder> = self
+            .scoped
+            .iter()
+            .filter(|((acc, _), order)| {
+                acc == account && !(only_active && is_terminal_status(order.status))
+            })
+            .map(|(_, order)| order.clone())
+            .collect();
+        out.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.order_id.cmp(&a.order_id))
+        });
+        out
+    }
+
+    /// Every scoped order across accounts, newest first (aggregate "all accounts" view).
+    pub fn list_all_accounts(&self, only_active: bool) -> Vec<(AccountKey, OmsOrder)> {
+        let mut out: Vec<(AccountKey, OmsOrder)> = self
+            .scoped
+            .iter()
+            .filter(|(_, order)| !(only_active && is_terminal_status(order.status)))
+            .map(|((acc, _), order)| (acc.clone(), order.clone()))
+            .collect();
+        out.sort_by(|a, b| {
+            b.1.created_at
+                .cmp(&a.1.created_at)
+                .then_with(|| b.1.order_id.cmp(&a.1.order_id))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        out
     }
 
     /// Return orders sorted newest-first, optionally filtered by account and active status.
@@ -405,5 +523,112 @@ mod tests {
         assert_eq!(oms.get("ord-1").unwrap().status, OrderStatus::PendingCancel);
         assert!(!oms.mark_pending_cancel("ord-2"));
         assert_eq!(oms.get("ord-2").unwrap().status, OrderStatus::Filled);
+    }
+
+    fn key(connection: &str, broker: desk_core::BrokerId, account: &str) -> AccountKey {
+        AccountKey::new(
+            desk_core::ConnectionId::parse(connection).unwrap(),
+            broker,
+            account,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn scoped_oms_isolates_same_order_id_across_accounts_and_brokers() {
+        use desk_core::BrokerId;
+        let a = key("conn-a", BrokerId::TInvest, "acc-1");
+        let b = key("conn-b", BrokerId::TInvest, "acc-1");
+        let f = key("conn-f", BrokerId::Finam, "acc-1");
+        let mut oms = OmsStore::new();
+        oms.upsert_local_for_account(
+            &a,
+            sample_order("ord-1", "x", OrderStatus::New, "2026-12-27T10:00:00Z"),
+        );
+        oms.upsert_local_for_account(
+            &b,
+            sample_order("ord-1", "x", OrderStatus::New, "2026-12-27T10:00:00Z"),
+        );
+        oms.upsert_local_for_account(
+            &f,
+            sample_order("ord-1", "x", OrderStatus::Filled, "2026-12-27T10:00:00Z"),
+        );
+        assert_eq!(oms.scoped_len(), 3);
+
+        assert!(oms.mark_pending_cancel_for_account(&a, "ord-1"));
+        assert_eq!(
+            oms.get_for_account(&a, "ord-1").unwrap().status,
+            OrderStatus::PendingCancel
+        );
+        assert_eq!(
+            oms.get_for_account(&b, "ord-1").unwrap().status,
+            OrderStatus::New
+        );
+        assert_eq!(
+            oms.get_for_account(&f, "ord-1").unwrap().status,
+            OrderStatus::Filled
+        );
+        assert_eq!(
+            oms.get_for_account(&a, "ord-1").unwrap().account_id,
+            "acc-1"
+        );
+
+        // Snapshot of account b with no orders prunes only b.
+        let report = oms.reconcile_snapshot_for_account(&b, vec![]);
+        assert_eq!(report.pruned_stale, 1);
+        assert!(oms.get_for_account(&b, "ord-1").is_none());
+        assert!(oms.get_for_account(&a, "ord-1").is_some());
+        assert!(oms.get_for_account(&f, "ord-1").is_some());
+
+        assert_eq!(oms.list_for_account(&a, true).len(), 1);
+        assert_eq!(oms.list_for_account(&f, true).len(), 0);
+        assert_eq!(oms.list_for_account(&f, false).len(), 1);
+        assert_eq!(oms.list_all_accounts(false).len(), 2);
+        // Legacy unscoped map is untouched by scoped writes.
+        assert!(oms.is_empty());
+    }
+
+    #[test]
+    fn scoped_reconcile_updates_and_keeps_terminal_history() {
+        use desk_core::BrokerId;
+        let a = key("conn-a", BrokerId::TInvest, "acc-1");
+        let mut oms = OmsStore::new();
+        oms.upsert_local_for_account(
+            &a,
+            sample_order(
+                "done",
+                "acc-1",
+                OrderStatus::Cancelled,
+                "2026-12-27T09:00:00Z",
+            ),
+        );
+        oms.upsert_local_for_account(
+            &a,
+            sample_order(
+                "live",
+                "acc-1",
+                OrderStatus::PendingNew,
+                "2026-12-27T10:00:00Z",
+            ),
+        );
+        let report = oms.reconcile_snapshot_for_account(
+            &a,
+            vec![sample_order(
+                "live",
+                "acc-1",
+                OrderStatus::New,
+                "2026-12-27T10:00:00Z",
+            )],
+        );
+        assert_eq!(report.updated, 1);
+        assert_eq!(report.pruned_stale, 0);
+        assert_eq!(
+            oms.get_for_account(&a, "done").unwrap().status,
+            OrderStatus::Cancelled
+        );
+        assert_eq!(
+            oms.get_for_account(&a, "live").unwrap().status,
+            OrderStatus::New
+        );
     }
 }

@@ -12,7 +12,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v1.1.0 — MVP M1–M12 complete, план v2 в §25.1a)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v1.2.0 — MVP M1–M12 complete, план v2 в §25.1a, V2-1 реализован)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 14 tools, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)

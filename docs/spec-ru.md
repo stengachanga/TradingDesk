@@ -1,7 +1,7 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 1.1.0  
-**Дата:** 25 декабря 2026 (Europe/Moscow)  
+**Версия документа:** 1.2.0  
+**Дата:** 27 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
 **Лицензия:** Apache-2.0 (`LICENSE`, `NOTICE`)  
@@ -57,6 +57,8 @@
 **Патч v1.0.1 (25 декабря 2026).** Исправления по итогам живого E2E-прогона песочницы: поиск инструментов ранжируется по релевантности до обрезки по `limit` (точное совпадение тикера → префикс тикера → точный ISIN/FIGI → подстрока; акции/ETF и доступные через API выше) одинаково в `GET /api/instruments/search` и MCP `find_instruments`; некорректный `isin` в HTTP-поиске даёт `400 InvalidFilter`, как в MCP; `GET /api/orders` сохраняет снятые в текущей сессии заявки со статусом `cancelled` (фильтр «Снятые»); `notional` в preview форматируется минимум с двумя знаками после запятой, ответ preview содержит `currency`, `commission` (`null`) и `commissionNote`.
 
 **Версия 1.1.0 (25 декабря 2026).** Добавлен план развития v2 (V2-1…V2-8): несколько мониторов, гибкие рабочие столы, несколько аккаунтов и брокеров, аналитика портфеля. План, граф зависимостей и разбор противоречий с архитектурой MVP — [docs/roadmap-v2-ru.md](roadmap-v2-ru.md). Кратко план включён в §25.1a, требования к производительности и надёжности v2 — в §26.8. Код и контракты MVP эта версия не меняет.
+
+**Версия 1.2.0 (27 декабря 2026).** Реализован этап V2-1 «Доменный фундамент мультиаккаунта»: в `desk-core` добавлены `BrokerId`, `ConnectionId`, `AccountKey` (`connectionId` + `brokerId` + `accountId`), `AccountMode`, `ConnectionProfile`, `AccountSummary`, `CanonicalInstrumentKey`, `BrokerInstrumentRef`, `AdapterCapabilities`, object-safe трейты `MarketDataProvider` / `AccountProvider` / `TradingProvider` / `OperationsProvider` / `BrokerAdapter` и поаккаунтный `AccountSafetyGuard` с `PreviewBinding`; `desk_engine::OmsStore` получил хранилище заявок по `AccountKey`; `desk-adapter-tinvest` реализует `BrokerAdapter` (`TInvestAdapter`). Внешние контракты HTTP и MCP не изменены; обязательный `accountKey` в торговых маршрутах — V2-3. Подробности — [docs/roadmap-v2-ru.md](roadmap-v2-ru.md), раздел V2-1.
 
 **Пустой список — успех.** `{ "items": [] }` не является ошибкой. Ошибка — отдельный конверт с `isError: true`.
 
@@ -966,7 +968,7 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 
 | ID | Этап | Требование | Сдано, когда | Зависит от | Состояние |
 | --- | --- | --- | --- | --- | --- |
-| V2-1 | Доменный фундамент мультиаккаунта | 3 | `BrokerId`, `ConnectionId`, `AccountKey`, `CanonicalInstrumentKey` + `BrokerInstrumentRef`, трейты `BrokerAdapter`, `AccountSafetyGuard`; текущие тесты без изменения контрактов | M1–M12 | план |
+| V2-1 | Доменный фундамент мультиаккаунта | 3 | `BrokerId`, `ConnectionId`, `AccountKey`, `CanonicalInstrumentKey` + `BrokerInstrumentRef`, трейты `BrokerAdapter`, `AccountSafetyGuard`; текущие тесты без изменения контрактов | M1–M12 | реализовано |
 | V2-2 | Гибкие рабочие столы в одном окне (P2-1, P2-2) | 2 | `dockview-react` (MIT), `WidgetRegistry` виджетов MVP, цветовые группы, пресеты, `schemaVersion` и откат битого файла; браузерный pop-out выключен (C2) | M1–M12, параллельно с V2-1 | план |
 | V2-3 | Единый бэкенд, подключения, Keychain, `accountKey` | 3 | Оркестрация вынесена из example `quote_feed.rs`; `/api/connections`; `place`/`cancel` без `accountKey` дают `InvalidArgument`, а не первый счёт; два подключения не смешивают OMS; снятые заявки видны после перезапуска и в `desk-mcp` | V2-1 | план |
 | V2-4 | Мультимонитор Tauri 2 | 1 | Нативные окна `desk-win-*`, один брокерский поток на все окна, синхронизация цветовых групп, окно с отключённого монитора возвращается на основной | V2-2, мягко V2-3 | план |

@@ -19,6 +19,7 @@ pub mod api {
     tonic::include_proto!("tinkoff.public.invest.api.contract.v1");
 }
 
+mod adapter;
 mod bbo;
 mod blotter;
 mod errors;
@@ -31,6 +32,7 @@ mod route;
 mod session;
 mod stream;
 
+pub use adapter::{tinvest_capabilities, TInvestAdapter};
 pub use blotter::{new_session_blotter, SessionBlotter, SessionBlotterHandle};
 pub use errors::{classify_adapter_error, map_tonic_status};
 pub use history::{load_candles, load_share, CandleBar, ShareFacts};
