@@ -92,15 +92,9 @@ export function WatchWidget(props: IDockviewPanelProps<WidgetParams>) {
 export function SearchWidget(props: IDockviewPanelProps<WidgetParams>) {
   const ws = useWorkspace();
   const params = usePanelParams(props);
-  const { instrument, link } = usePanelInstrument(props, params);
+  const { link } = usePanelInstrument(props, params);
   return (
     <Frame scroll>
-      <div className="flex h-8 shrink-0 items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-panel)] px-3 text-[11px]">
-        <span className="text-[var(--color-muted)]">Выбрано</span>
-        <span className="font-mono text-[var(--color-text)]">
-          {instrument.ticker} · {instrument.venue}
-        </span>
-      </div>
       <InstrumentSearch
         onAddAndSelect={(row) => ws.addAndSelect(props.api.id, link, row)}
       />

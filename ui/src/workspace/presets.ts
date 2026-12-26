@@ -60,7 +60,7 @@ export const PRESETS: Record<PresetId, Preset> = {
         widget: "W-search",
         link: BLUE,
         position: { referencePanel: "watch", direction: "above" },
-        initialHeight: 110,
+        initialHeight: 92,
       },
       {
         id: "chart",
@@ -74,14 +74,14 @@ export const PRESETS: Record<PresetId, Preset> = {
         widget: "W-card",
         link: BLUE,
         position: { referencePanel: "chart", direction: "above" },
-        initialHeight: 64,
+        initialHeight: 112,
       },
       {
         id: "ticket",
         widget: "W-ticket",
         link: BLUE,
         position: { referencePanel: "chart", direction: "below" },
-        initialHeight: 176,
+        initialHeight: 196,
       },
       {
         id: "blotter",
@@ -111,7 +111,7 @@ export const PRESETS: Record<PresetId, Preset> = {
         widget: "W-search",
         link: BLUE,
         position: { referencePanel: "watch", direction: "above" },
-        initialHeight: 110,
+        initialHeight: 92,
       },
       {
         id: "chart-main",
@@ -132,7 +132,7 @@ export const PRESETS: Record<PresetId, Preset> = {
         widget: "W-ticket",
         link: BLUE,
         position: { referencePanel: "chart-main", direction: "below" },
-        initialHeight: 210,
+        initialHeight: 270,
       },
       {
         id: "blotter",
@@ -162,7 +162,7 @@ export const PRESETS: Record<PresetId, Preset> = {
         widget: "W-card",
         link: BLUE,
         position: { referencePanel: "watch", direction: "above" },
-        initialHeight: 90,
+        initialHeight: 112,
       },
       {
         id: "blotter",
