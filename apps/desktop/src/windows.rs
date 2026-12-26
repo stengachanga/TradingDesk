@@ -75,24 +75,23 @@ fn desk_engine_data_dir() -> PathBuf {
 
 fn monitors(app: &AppHandle) -> Vec<MonitorArea> {
     let primary = app.primary_monitor().ok().flatten();
-    let primary_key = primary.as_ref().map(|m| (m.position.x, m.position.y));
+    let primary_key = primary.as_ref().map(|m| (m.position().x, m.position().y));
     let list = app.available_monitors().unwrap_or_default();
     list.iter()
         .enumerate()
         .map(|(index, m)| {
-            let id = m
-                .name
-                .clone()
-                .unwrap_or_else(|| format!("monitor-{index}@{},{}", m.position.x, m.position.y));
+            let id = m.name().cloned().unwrap_or_else(|| {
+                format!("monitor-{index}@{},{}", m.position().x, m.position().y)
+            });
             let is_primary = primary_key
-                .map(|key| key == (m.position.x, m.position.y))
+                .map(|key| key == (m.position().x, m.position().y))
                 .unwrap_or(index == 0);
-            let area = &m.work_area;
+            let area = m.work_area();
             monitor_area_from_physical(
                 id,
                 (area.position.x, area.position.y),
                 (area.size.width, area.size.height),
-                m.scale_factor,
+                m.scale_factor(),
                 is_primary,
             )
         })
@@ -101,7 +100,7 @@ fn monitors(app: &AppHandle) -> Vec<MonitorArea> {
 
 fn monitor_id_of(window: &WebviewWindow, monitors: &[MonitorArea]) -> Option<String> {
     let current = window.current_monitor().ok().flatten()?;
-    let name = current.name.clone();
+    let name = current.name().cloned();
     if let Some(name) = name {
         if monitors.iter().any(|m| m.id == name) {
             return Some(name);
@@ -116,8 +115,8 @@ fn monitor_id_of(window: &WebviewWindow, monitors: &[MonitorArea]) -> Option<Str
             } else {
                 1.0
             };
-            (m.x * scale).round() as i32 == current.position.x
-                && (m.y * scale).round() as i32 == current.position.y
+            (m.x * scale).round() as i32 == current.position().x
+                && (m.y * scale).round() as i32 == current.position().y
         })
         .map(|m| m.id.clone())
 }
