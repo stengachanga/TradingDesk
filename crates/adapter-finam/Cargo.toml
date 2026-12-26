@@ -13,5 +13,13 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
 # REST over HTTPS with rustls + ring (pure Rust/asm, no protoc, no cmake/aws-lc C build).
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+# hyper + hyper-rustls with the OS certificate store (rustls-native-certs).
+# reqwest 0.13 always pulls rustls-platform-verifier -> webpki-root-certs (CDLA-Permissive-2.0),
+# which is outside the allowed license set.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client", "client-legacy", "http1", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
+http-body-util = "0.1"
+bytes = "1"
+http = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

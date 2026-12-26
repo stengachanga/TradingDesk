@@ -2,7 +2,7 @@
 //!
 //! Transport: Finam Trade API **REST** gateway (`https://api.finam.ru`), which
 //! mirrors the gRPC services one-to-one. REST keeps the build free of `protoc`
-//! and of generated gRPC stubs; HTTPS uses `reqwest` + rustls (ring).
+//! and of generated gRPC stubs; HTTPS uses hyper + rustls (ring) and the OS certificate store.
 //!
 //! Auth is two-stage: the user's secret API token is exchanged for a short-lived
 //! JWT (`POST /v1/sessions`), and the JWT goes into the `Authorization` header.
@@ -580,11 +580,106 @@ struct AssetsCache {
     items: Arc<Vec<Value>>,
 }
 
+type HttpConnector =
+    hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>;
+type HttpClient =
+    hyper_util::client::legacy::Client<HttpConnector, http_body_util::Full<bytes::Bytes>>;
+
+struct TransportError {
+    timeout: bool,
+}
+
+fn build_http_client() -> Result<HttpClient, ApiError> {
+    install_crypto_provider();
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_provider_and_native_roots({
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider();
+            provider
+        })
+        .map_err(|_| {
+            finam_error(
+                ErrorCode::Internal,
+                "Не удалось загрузить системные корневые сертификаты.",
+                "finam_client",
+            )
+        })?
+        .https_or_http()
+        .enable_http1()
+        .build();
+    Ok(
+        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+            .build(https),
+    )
+}
+
+impl FinamClient {
+    async fn send(
+        &self,
+        method: http::Method,
+        url: &str,
+        authorization: Option<&str>,
+        body: Option<&Value>,
+        op: &str,
+    ) -> Result<(u16, Value), ApiError> {
+        let mut builder = http::Request::builder()
+            .method(method)
+            .uri(url)
+            .header(http::header::USER_AGENT, FINAM_SOURCE_APP_ID)
+            .header(http::header::ACCEPT, "application/json");
+        if let Some(token) = authorization {
+            builder = builder.header(http::header::AUTHORIZATION, token);
+        }
+        let payload = if let Some(body) = body {
+            builder = builder.header(http::header::CONTENT_TYPE, "application/json");
+            serde_json::to_vec(body).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let request = builder
+            .body(http_body_util::Full::new(bytes::Bytes::from(payload)))
+            .map_err(|_| {
+                finam_error(
+                    ErrorCode::Internal,
+                    "Не удалось собрать HTTP-запрос к Финаму.",
+                    op,
+                )
+            })?;
+        let response = match tokio::time::timeout(REQUEST_TIMEOUT, self.http.request(request)).await
+        {
+            Ok(Ok(response)) => response,
+            Ok(Err(_)) => {
+                return Err(self.transport_error(&TransportError { timeout: false }, op));
+            }
+            Err(_) => {
+                return Err(self.transport_error(&TransportError { timeout: true }, op));
+            }
+        };
+        let status = response.status().as_u16();
+        let bytes = match tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            http_body_util::BodyExt::collect(response.into_body()),
+        )
+        .await
+        {
+            Ok(Ok(collected)) => collected.to_bytes(),
+            Ok(Err(_)) => {
+                return Err(self.transport_error(&TransportError { timeout: false }, op));
+            }
+            Err(_) => {
+                return Err(self.transport_error(&TransportError { timeout: true }, op));
+            }
+        };
+        let value = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+        Ok((status, value))
+    }
+}
+
 /// HTTP client for one Finam connection.
 pub struct FinamClient {
     base_url: String,
     secret: FinamSecret,
-    http: reqwest::Client,
+    http: HttpClient,
     jwt: tokio::sync::Mutex<Option<CachedJwt>>,
     breaker: CircuitBreaker,
     assets: Mutex<Option<AssetsCache>>,
@@ -671,17 +766,7 @@ impl FinamClient {
             )
             .with_detail("field", "endpoint"));
         }
-        let http = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .user_agent(FINAM_SOURCE_APP_ID)
-            .build()
-            .map_err(|_| {
-                finam_error(
-                    ErrorCode::Internal,
-                    "Не удалось создать HTTP-клиент.",
-                    "finam_client",
-                )
-            })?;
+        let http = build_http_client()?;
         Ok(Self {
             base_url: base.trim_end_matches('/').to_string(),
             secret: FinamSecret::new(secret),
@@ -701,20 +786,13 @@ impl FinamClient {
         &self.breaker
     }
 
-    fn transport_error(&self, err: &reqwest::Error, op: &str) -> ApiError {
+    fn transport_error(&self, err: &TransportError, op: &str) -> ApiError {
         self.breaker.on_failure();
-        if err.is_timeout() {
+        if err.timeout {
             finam_error(ErrorCode::Timeout, "Финам не ответил вовремя.", op)
         } else {
             finam_error(ErrorCode::Unavailable, "Нет связи с Finam Trade API.", op)
         }
-    }
-
-    async fn read_body(response: reqwest::Response) -> (u16, Value) {
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
-        let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
-        (status, value)
     }
 
     fn broker_message(body: &Value) -> Option<String> {
@@ -739,14 +817,15 @@ impl FinamClient {
             ));
         }
         self.breaker.check(op)?;
-        let response = self
-            .http
-            .post(format!("{}/v1/sessions", self.base_url))
-            .json(&json!({ "secret": self.secret.expose(), "source_app_id": FINAM_SOURCE_APP_ID }))
-            .send()
-            .await
-            .map_err(|err| self.transport_error(&err, op))?;
-        let (status, body) = Self::read_body(response).await;
+        let (status, body) = self
+            .send(
+                http::Method::POST,
+                &format!("{}/v1/sessions", self.base_url),
+                None,
+                Some(&json!({ "secret": self.secret.expose(), "source_app_id": FINAM_SOURCE_APP_ID })),
+                op,
+            )
+            .await?;
         if status != 200 {
             if status >= 500 || status == 429 {
                 self.breaker.on_failure();
@@ -781,7 +860,7 @@ impl FinamClient {
     /// Authorized request with one JWT refresh on 401.
     async fn call(
         &self,
-        method: reqwest::Method,
+        method: http::Method,
         path: &str,
         body: Option<Value>,
         op: &str,
@@ -789,18 +868,15 @@ impl FinamClient {
         for attempt in 0..2 {
             let jwt = self.jwt(op).await?;
             self.breaker.check(op)?;
-            let mut request = self
-                .http
-                .request(method.clone(), format!("{}{}", self.base_url, path))
-                .header("Authorization", jwt.expose());
-            if let Some(body) = &body {
-                request = request.json(body);
-            }
-            let response = request
-                .send()
-                .await
-                .map_err(|err| self.transport_error(&err, op))?;
-            let (status, value) = Self::read_body(response).await;
+            let (status, value) = self
+                .send(
+                    method.clone(),
+                    &format!("{}{}", self.base_url, path),
+                    Some(jwt.expose()),
+                    body.as_ref(),
+                    op,
+                )
+                .await?;
             if status == 401 && attempt == 0 {
                 self.invalidate_jwt().await;
                 continue;
@@ -836,14 +912,15 @@ impl FinamClient {
         let op = "get_accounts";
         let jwt = self.jwt(op).await?;
         self.breaker.check(op)?;
-        let response = self
-            .http
-            .post(format!("{}/v1/sessions/details", self.base_url))
-            .json(&json!({ "token": jwt.expose() }))
-            .send()
-            .await
-            .map_err(|err| self.transport_error(&err, op))?;
-        let (status, body) = Self::read_body(response).await;
+        let (status, body) = self
+            .send(
+                http::Method::POST,
+                &format!("{}/v1/sessions/details", self.base_url),
+                None,
+                Some(&json!({ "token": jwt.expose() })),
+                op,
+            )
+            .await?;
         if status != 200 {
             if status >= 500 || status == 429 {
                 self.breaker.on_failure();
@@ -874,7 +951,7 @@ impl FinamClient {
 
     pub async fn account(&self, account_id: &str) -> Result<Value, ApiError> {
         self.call(
-            reqwest::Method::GET,
+            http::Method::GET,
             &format!("/v1/accounts/{}", percent_encode(account_id)),
             None,
             "get_portfolio",
@@ -892,7 +969,7 @@ impl FinamClient {
             }
         }
         let body = self
-            .call(reqwest::Method::GET, "/v1/assets", None, "find_instruments")
+            .call(http::Method::GET, "/v1/assets", None, "find_instruments")
             .await?;
         let items: Vec<Value> = body
             .get("assets")
@@ -913,7 +990,7 @@ impl FinamClient {
             path.push_str(&format!("?account_id={}", percent_encode(account)));
         }
         let asset = self
-            .call(reqwest::Method::GET, &path, None, "get_instrument")
+            .call(http::Method::GET, &path, None, "get_instrument")
             .await?;
         if let Some(lot) = asset
             .get("lot_size")
@@ -937,7 +1014,7 @@ impl FinamClient {
         if let Some(account) = account_id {
             path.push_str(&format!("?account_id={}", percent_encode(account)));
         }
-        self.call(reqwest::Method::GET, &path, None, "get_instrument")
+        self.call(http::Method::GET, &path, None, "get_instrument")
             .await
     }
 
@@ -1309,7 +1386,7 @@ impl FinamAdapter {
         let body = self
             .client
             .call(
-                reqwest::Method::GET,
+                http::Method::GET,
                 &format!("/v1/accounts/{}/orders", percent_encode(account_id)),
                 None,
                 "get_orders",
@@ -1444,7 +1521,7 @@ impl FinamAdapter {
         let response = self
             .client
             .call(
-                reqwest::Method::POST,
+                http::Method::POST,
                 &format!(
                     "/v1/accounts/{}/orders",
                     percent_encode(account.account_id())
@@ -1481,7 +1558,7 @@ impl FinamAdapter {
         }
         self.client
             .call(
-                reqwest::Method::DELETE,
+                http::Method::DELETE,
                 &format!(
                     "/v1/accounts/{}/orders/{}",
                     percent_encode(account.account_id()),
@@ -1527,7 +1604,7 @@ impl MarketDataProvider for FinamAdapter {
             let body = self
                 .client
                 .call(
-                    reqwest::Method::GET,
+                    http::Method::GET,
                     &format!("/v1/instruments/{}/quotes/latest", percent_encode(&symbol)),
                     None,
                     "get_quote",
@@ -1563,7 +1640,7 @@ impl MarketDataProvider for FinamAdapter {
             let body = self
                 .client
                 .call(
-                    reqwest::Method::GET,
+                    http::Method::GET,
                     &format!("/v1/instruments/{}/orderbook", percent_encode(&symbol)),
                     None,
                     "get_orderbook",
@@ -1630,7 +1707,7 @@ impl MarketDataProvider for FinamAdapter {
             let body = self
                 .client
                 .call(
-                    reqwest::Method::GET,
+                    http::Method::GET,
                     &format!(
                         "/v1/instruments/{}/bars?timeframe={frame}&interval.start_time={start}&interval.end_time={end}",
                         percent_encode(&symbol)
