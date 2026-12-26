@@ -26,6 +26,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         run_quote_stream(stream_board, stream_notify).await;
     });
 
+    // V2-4 shared quote hub: the single upstream stream feeds the hub once, and
+    // the hub fans frames out to every window (bounded per-subscriber queues).
+    {
+        let hub = &backend.windows.quotes;
+        hub.mark_upstream_stream_started();
+        for (ticker, _) in desk_adapter_tinvest::WATCH {
+            hub.register_upstream_subscription(&format!("{ticker}@MOEX"));
+        }
+    }
+    let bridge_backend = backend.clone();
+    let bridge_board = board.clone();
+    let mut bridge_rx = notify.subscribe();
+    tokio::spawn(async move {
+        loop {
+            match bridge_rx.recv().await {
+                Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let payload = current_json(&bridge_board).await;
+                    let value = serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null);
+                    bridge_backend.windows.quotes.publish_quotes(value);
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
     let listener = TcpListener::bind("127.0.0.1:3921").await?;
     eprintln!("quote feed on http://127.0.0.1:3921");
     loop {
@@ -71,7 +96,31 @@ async fn handle(
         return write_api_error(&mut socket, &err).await;
     }
     match classify_request(method, target) {
-        FeedRoute::Stream => write_stream(&mut socket, board, notify).await,
+        FeedRoute::Stream => {
+            // Legacy SSE clients are subscribers of the same hub as well.
+            let id = backend.windows.quotes.subscribe("legacy-stream");
+            let result = write_stream(&mut socket, board, notify).await;
+            backend.windows.quotes.unsubscribe(id);
+            result
+        }
+        FeedRoute::HubStream { window_id } => {
+            write_hub_stream(&mut socket, &backend, window_id.as_deref(), &board).await
+        }
+        FeedRoute::QuoteHub => write_json(&mut socket, 200, &backend.windows.quotes.stats()).await,
+        FeedRoute::WindowLinks => {
+            write_json(&mut socket, 200, &backend.windows.links.snapshot()).await
+        }
+        FeedRoute::WindowLinksUpdate => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            let result = backend.windows.links.update(body);
+            if result.is_ok() {
+                backend
+                    .windows
+                    .quotes
+                    .publish("links", backend.windows.links.snapshot());
+            }
+            respond(&mut socket, result).await
+        }
         FeedRoute::Quotes => {
             let body = current_json(&board).await;
             write_status(&mut socket, 200, "application/json", body.as_bytes()).await
@@ -432,6 +481,56 @@ async fn write_cancel(
         guard.view(order_id)
     };
     respond(socket, backend.cancel(&value, &before, &lookup).await).await
+}
+
+/// V2-4: SSE subscriber of the shared quote hub. The hub coalesces quote frames
+/// and drops intermediate quotes for slow windows, never reliable events.
+async fn write_hub_stream(
+    socket: &mut tokio::net::TcpStream,
+    backend: &Arc<DeskBackend>,
+    window_id: Option<&str>,
+    board: &BoardHandle,
+) -> Result<(), std::io::Error> {
+    let header = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: keep-alive\r\n\r\n";
+    socket.write_all(header.as_bytes()).await?;
+    let hub = &backend.windows.quotes;
+    let id = hub.subscribe(window_id.unwrap_or("window"));
+    let initial = current_json(board).await;
+    let mut result = socket
+        .write_all(format!("event: quotes\ndata: {initial}\n\n").as_bytes())
+        .await;
+    while result.is_ok() {
+        let hub_ref = backend.clone();
+        let events = tokio::task::spawn_blocking(move || {
+            hub_ref
+                .windows
+                .quotes
+                .wait(id, std::time::Duration::from_secs(15))
+        })
+        .await
+        .unwrap_or_default();
+        if events.is_empty() {
+            // Heartbeat keeps proxies and closed sockets detectable.
+            result = socket.write_all(b": ping\n\n").await;
+            continue;
+        }
+        for event in events {
+            let payload = serde_json::to_string(&event.payload).unwrap_or_else(|_| "null".into());
+            let kind: String = event
+                .kind
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            result = socket
+                .write_all(format!("event: {kind}\ndata: {payload}\n\n").as_bytes())
+                .await;
+            if result.is_err() {
+                break;
+            }
+        }
+    }
+    hub.unsubscribe(id);
+    Ok(())
 }
 
 async fn current_json(board: &BoardHandle) -> String {

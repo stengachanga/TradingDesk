@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { PRESET_LIST, type PresetId } from "@/workspace/presets";
 import { WIDGET_LIST, type WidgetId } from "@/workspace/registry";
+import type { WindowSummary } from "@/workspace/windows";
+
+export type WindowControls = {
+  label: string;
+  secondary: boolean;
+  native: boolean;
+  windows: WindowSummary[];
+  onNewWindow: () => void;
+  onDetachPanel: () => void;
+  onFocusWindow: (label: string) => void;
+  onCloseWindow: (label: string) => void;
+  onResetWindows: () => void;
+};
 
 type Props = {
   presetId: PresetId | null;
@@ -9,6 +22,7 @@ type Props = {
   onAddWidget: (id: WidgetId) => void;
   onExport: () => void;
   onImportFile: (file: File) => void;
+  windowControls?: WindowControls;
 };
 
 export function WorkspaceToolbar({
@@ -18,10 +32,29 @@ export function WorkspaceToolbar({
   onAddWidget,
   onExport,
   onImportFile,
+  windowControls,
 }: Props) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const [windowsOpen, setWindowsOpen] = useState(false);
+  const windowsRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!windowsOpen) return;
+    const close = (event: MouseEvent) => {
+      if (!windowsRef.current?.contains(event.target as Node)) setWindowsOpen(false);
+    };
+    const esc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setWindowsOpen(false);
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [windowsOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -97,6 +130,133 @@ export function WorkspaceToolbar({
           </div>
         )}
       </div>
+      {windowControls && (
+        <div className="relative flex items-center gap-1.5" ref={windowsRef}>
+          {windowControls.secondary && (
+            <span
+              className="desk-window-badge"
+              data-testid="window-label"
+              title="Это дополнительное нативное окно"
+            >
+              Окно {windowControls.label}
+            </span>
+          )}
+          <button
+            type="button"
+            className="desk-toolbar-button"
+            data-testid="new-window"
+            onClick={() => {
+              setWindowsOpen(false);
+              windowControls.onNewWindow();
+            }}
+            title="Открыть рабочий стол в новом нативном окне (Tauri)"
+          >
+            Новое окно
+          </button>
+          <button
+            type="button"
+            className="desk-toolbar-button"
+            aria-haspopup="menu"
+            aria-expanded={windowsOpen}
+            data-testid="windows-menu-button"
+            onClick={() => setWindowsOpen((v) => !v)}
+            title="Окна и мониторы"
+          >
+            Окна
+            {windowControls.windows.filter((w) => w.open).length > 1
+              ? " · " + windowControls.windows.filter((w) => w.open).length
+              : ""}
+          </button>
+          {windowsOpen && (
+            <div className="desk-menu desk-windows-menu" role="menu" data-testid="windows-menu">
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="detach-panel"
+                onClick={() => {
+                  windowControls.onDetachPanel();
+                  setWindowsOpen(false);
+                }}
+              >
+                <span className="text-[12px] text-[var(--color-text)]">
+                  Вынести активную панель в окно
+                </span>
+                <span className="text-[10px] text-[var(--color-muted)]">
+                  Нативное окно Tauri с этим виджетом
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="new-workspace-window"
+                onClick={() => {
+                  windowControls.onNewWindow();
+                  setWindowsOpen(false);
+                }}
+              >
+                <span className="text-[12px] text-[var(--color-text)]">
+                  Новый рабочий стол в окне
+                </span>
+                <span className="text-[10px] text-[var(--color-muted)]">
+                  Отдельное окно для другого монитора
+                </span>
+              </button>
+              {windowControls.native && windowControls.windows.length > 0 && (
+                <div className="desk-windows-list" data-testid="windows-list">
+                  {windowControls.windows.map((w) => (
+                    <div key={w.label} className="desk-windows-row">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="desk-windows-focus"
+                        onClick={() => windowControls.onFocusWindow(w.label)}
+                        title="Перейти к окну"
+                      >
+                        <span className="font-mono text-[11px]">{w.label}</span>
+                        <span className="text-[10px] text-[var(--color-muted)]">
+                          {w.open ? "открыто" : "закрыто"}
+                          {w.monitorId ? " · " + w.monitorId : ""}
+                        </span>
+                      </button>
+                      {w.label !== "main" && w.open && (
+                        <button
+                          type="button"
+                          className="desk-windows-close"
+                          aria-label={"Закрыть окно " + w.label}
+                          onClick={() => windowControls.onCloseWindow(w.label)}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!windowControls.native && (
+                <p className="px-2 py-1 text-[10px] text-[var(--color-muted)]" data-testid="windows-browser-note">
+                  Браузерный режим: нативные окна недоступны, каналы синхронизируются между вкладками.
+                </p>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="reset-windows"
+                onClick={() => {
+                  windowControls.onResetWindows();
+                  setWindowsOpen(false);
+                }}
+              >
+                <span className="text-[12px] text-[var(--color-text)]">
+                  Сбросить раскладку окон
+                </span>
+                <span className="text-[10px] text-[var(--color-muted)]">
+                  Закрыть дополнительные окна и забыть их геометрию
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       <button
         type="button"
         className="desk-toolbar-button"
