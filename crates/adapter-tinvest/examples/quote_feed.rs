@@ -244,6 +244,11 @@ async fn write_api_error(
     .await
 }
 
+/// `accountKey=all` means «Все счета» across brokers (V2-5).
+fn is_all_scope(raw: Option<&str>) -> bool {
+    raw.map(str::trim) == Some("all")
+}
+
 fn parse_key(raw: Option<&str>) -> Result<Option<desk_core::AccountKey>, ApiError> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => desk_core::AccountKey::parse(raw).map(Some),
@@ -288,9 +293,13 @@ async fn write_portfolio(
     account_id: Option<&str>,
     account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
-    let result = match parse_key(account_key) {
-        Ok(key) => backend.portfolio(key.as_ref(), account_id).await,
-        Err(err) => Err(err),
+    let result = if is_all_scope(account_key) {
+        backend.portfolio_all().await
+    } else {
+        match parse_key(account_key) {
+            Ok(key) => backend.portfolio(key.as_ref(), account_id).await,
+            Err(err) => Err(err),
+        }
     };
     respond(socket, result).await
 }
@@ -302,15 +311,16 @@ async fn write_orders(
     account_key: Option<&str>,
     blotter: &SessionBlotterHandle,
 ) -> Result<(), std::io::Error> {
-    let result = match parse_key(account_key) {
-        Ok(key) => {
-            let session = |snapshot: Vec<desk_adapter_tinvest::SandboxOrder>,
-                           scope: Option<&str>| {
-                reconcile_session_orders(blotter, snapshot, scope)
-            };
-            backend.orders(key.as_ref(), account_id, &session).await
+    let session = |snapshot: Vec<desk_adapter_tinvest::SandboxOrder>, scope: Option<&str>| {
+        reconcile_session_orders(blotter, snapshot, scope)
+    };
+    let result = if is_all_scope(account_key) {
+        backend.orders_all(&session).await
+    } else {
+        match parse_key(account_key) {
+            Ok(key) => backend.orders(key.as_ref(), account_id, &session).await,
+            Err(err) => Err(err),
         }
-        Err(err) => Err(err),
     };
     respond(socket, result).await
 }

@@ -2,8 +2,11 @@ import { useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import {
+  BROKER_CHOICES,
   brokerLabel,
+  buildConnectionRequest,
   refreshAccounts,
+  type BrokerChoice,
   setActiveAccount,
   useAccountState,
 } from "@/lib/accounts";
@@ -14,6 +17,9 @@ export function Connections() {
   const [connectionId, setConnectionId] = useState("");
   const [label, setLabel] = useState("");
   const [token, setToken] = useState("");
+  const [brokerId, setBrokerId] = useState<BrokerChoice>("tinvest");
+  const [clientId, setClientId] = useState("");
+  const [endpoint, setEndpoint] = useState("");
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -161,21 +167,32 @@ export function Connections() {
         className="mt-auto flex flex-wrap items-end gap-1.5 border-t border-[var(--color-line)] px-3 py-2"
         onSubmit={(event) => {
           event.preventDefault();
-          void post("/api/connections", {
-            connectionId: connectionId.trim(),
-            brokerId: "tinvest",
-            mode: "sandbox",
-            label: label.trim() || undefined,
-            token: token.trim() || undefined,
-          }).then((ok) => {
+          void post(
+            "/api/connections",
+            buildConnectionRequest({ connectionId, brokerId, label, token, clientId, endpoint }),
+          ).then((ok) => {
             if (ok) {
               setConnectionId("");
               setLabel("");
               setToken("");
+              setClientId("");
+              setEndpoint("");
             }
           });
         }}
       >
+        <select
+          aria-label="Брокер подключения"
+          value={brokerId}
+          onChange={(e) => setBrokerId(e.target.value as BrokerChoice)}
+          className="h-7 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-1"
+        >
+          {BROKER_CHOICES.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.label}
+            </option>
+          ))}
+        </select>
         <input
           aria-label="connectionId"
           placeholder="connectionId"
@@ -192,19 +209,37 @@ export function Connections() {
         />
         <input
           aria-label="Токен подключения"
-          placeholder="Токен (в хранилище секретов)"
+          placeholder={brokerId === "finam" ? "Секретный токен Финама" : "Токен (в хранилище секретов)"}
           type="password"
           autoComplete="off"
           value={token}
           onChange={(e) => setToken(e.target.value)}
           className="h-7 w-48 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2"
         />
+        {brokerId === "finam" && (
+          <>
+            <input
+              aria-label="Счёт Финама (clientId)"
+              placeholder="Счёт (необяз.)"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              className="h-7 w-28 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+            <input
+              aria-label="endpoint Финама"
+              placeholder="endpoint (необяз.)"
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+              className="h-7 w-36 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+          </>
+        )}
         <button
           type="submit"
           disabled={pending || !connectionId.trim()}
           className="h-7 rounded-sm bg-[var(--color-panel-2)] px-2 disabled:opacity-50"
         >
-          Добавить sandbox
+          {brokerId === "finam" ? "Добавить Финам" : "Добавить sandbox"}
         </button>
       </form>
     </div>

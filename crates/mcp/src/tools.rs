@@ -51,6 +51,14 @@ impl McpContext {
     }
 }
 
+/// `accountKey: "all"` aggregates every account of every broker (V2-5, read-only).
+fn is_all_scope(args: &Value) -> bool {
+    args.get("accountKey")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        == Some("all")
+}
+
 fn key_arg(args: &Value) -> Result<Option<desk_core::AccountKey>, ApiError> {
     desk_backend::parse_account_key_value(args.get("accountKey"))
 }
@@ -468,6 +476,9 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         }
         "get_portfolio" => {
             let parsed: AccountOptionalArgs = parse_args(args.clone(), "get_portfolio")?;
+            if is_all_scope(&args) {
+                return ctx.backend.portfolio_all().await;
+            }
             let key = key_arg(&args)?;
             ctx.backend
                 .portfolio(key.as_ref(), parsed.account_id.as_deref())
@@ -475,6 +486,11 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         }
         "get_orders" => {
             let parsed: OrdersArgs = parse_args(args.clone(), "get_orders")?;
+            if is_all_scope(&args) {
+                let session = |snapshot: Vec<desk_adapter_tinvest::SandboxOrder>,
+                               _scope: Option<&str>| snapshot;
+                return ctx.backend.orders_all(&session).await;
+            }
             let key = key_arg(&args)?;
             let session =
                 |snapshot: Vec<desk_adapter_tinvest::SandboxOrder>, _scope: Option<&str>| snapshot;

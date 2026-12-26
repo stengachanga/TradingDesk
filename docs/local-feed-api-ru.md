@@ -496,7 +496,7 @@ curl -s "http://127.0.0.1:3921/api/instrument?ticker=SBER&venue=MOEX"
 | Метод | Путь | Назначение |
 | --- | --- | --- |
 | GET | `/api/connections` | Список подключений: `connectionId`, `brokerId`, `mode`, `label`, `isDefault`, `tokenConfigured`, `tokenSource`, `liveEnabled`, `liveTrading`, `status`. Токены не возвращаются |
-| POST | `/api/connections` | Создать sandbox-подключение: `{ connectionId, brokerId?, mode?, label?, token? }`. Токен уходит в `SecretStore` и не возвращается. `mode: live` → `PermissionDenied` |
+| POST | `/api/connections` | Создать sandbox-подключение: `{ connectionId, brokerId?, mode?, label?, token?, clientId?, endpoint? }`. `brokerId`: `tinvest` (по умолчанию) или `finam` (V2-5); `clientId` и `endpoint` — необязательные подсказки для Финама. Токен уходит в `SecretStore` и не возвращается. `mode: live` → `PermissionDenied` |
 | POST | `/api/connections/live` | `{ connectionId, liveEnabled }` — opt-in live только этого подключения |
 | POST / DELETE | `/api/connections/delete` | Удалить подключение (`connectionId` в query или теле). Подключение по умолчанию удалить нельзя |
 
@@ -505,6 +505,8 @@ curl -s "http://127.0.0.1:3921/api/instrument?ticker=SBER&venue=MOEX"
 - `POST /api/preview` принимает необязательный `accountKey` (без него — первый счёт подключения по умолчанию, preview ничего не выставляет) и возвращает `accountKey`, `brokerId`, `mode`, `liveTrading`.
 - `POST /api/place` и `POST /api/cancel` требуют `accountKey`. Нет ключа → `400 InvalidArgument`. Live выключен для этого счёта → `LiveDisabled`. Неизвестное подключение → `NotFound`. `place` может передать `previewAccountKey`, `previewBrokerId`, `previewMode` из ответа preview; несовпадение → `AccountMismatch`.
 - `TINVEST_SANDBOX_LIVE=1` остаётся opt-in только для подключения по умолчанию `tinvest-sandbox-default`.
+
+V2-5: `/api/accounts` включает счета подключений Финама (`brokerId: "finam"`, `accountKey` = `connectionId:finam:accountId`). `/api/portfolio`, `/api/orders`, `/api/preview`, `/api/place` и `/api/cancel` с `accountKey` счёта Финама идут в адаптер Финама; preview возвращает `lot`, `priceStep`, `currency` Финама, а также `brokerSymbol`, `canonicalKey` и `instrumentRef`. `accountKey=all` в `/api/portfolio` и `/api/orders` возвращает `{ scope: "all", items, errors }` по всем счетам всех брокеров; строки заявок содержат `brokerId`. Ошибка подключения Финама попадает в `errors` и не скрывает другие подключения.
 
 Хранение: `DESK_DATA_DIR` (иначе каталог данных пользователя) содержит `connections.json` и `desk.sqlite`. Токены дополнительных подключений можно задать через `DESK_TOKEN_<CONNECTION_ID>`.
 

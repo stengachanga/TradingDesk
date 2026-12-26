@@ -1,6 +1,6 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 1.5.0  
+**Версия документа:** 1.6.0  
 **Дата:** 27 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
@@ -66,6 +66,8 @@
 
 **Версия 1.5.0 (27 декабря 2026).** Реализован этап V2-4 «Мультимонитор Tauri 2 и общий хаб котировок». Нативные дополнительные окна `desk-win-*` создаются Rust-командой через `WebviewWindowBuilder` (браузерный pop-out и `window.open` не используются, C2); в браузерном режиме команда показывает пояснение. Геометрия главного и дополнительных окон хранится в `window-layout.json` (`schemaVersion: 1`) в каталоге конфигурации приложения: `label`, `title`, `role`, `bounds` (логические пиксели `x`, `y`, `width`, `height`), `monitorId`, `scaleFactor`, `maximized`, `workspacePreset`, `detached`. Запись атомарная (temp + rename) с резервной копией `.bak`; битый файл или неизвестная версия открывают раскладку по умолчанию. Окно, сохранённое на отключённом мониторе или вне видимой области, переносится на основной монитор. Все окна — подписчики одного хаба котировок `QuoteHub` в `desk-backend`: число upstream-потоков не растёт с числом окон (NFR-PERF-1), очереди подписчиков ограничены, кадры котировок склеиваются (NFR-PERF-2). Цветовые каналы `blue`, `green`, `amber` синхронизируются между окнами через Tauri-события, `BroadcastChannel` и шину `/api/windows/links` без петель обратной связи. Закрытие главного окна закрывает дополнительные окна и сохраняет их для следующего запуска; закрытие дополнительного окна не останавливает остальные (NFR-REL-9). Подробности — [docs/roadmap-v2-ru.md](roadmap-v2-ru.md), раздел V2-4.
 
+
+**Версия 1.6.0 (27 декабря 2026).** Реализован этап V2-5 «Второй брокер — адаптер Finam Trade API». Новый крейт `desk-adapter-finam` реализует `BrokerAdapter` через REST-шлюз Finam Trade API (`https://api.finam.ru`, зеркало gRPC-сервисов; без `protoc`). Авторизация двухэтапная: секретный токен подключения обменивается на JWT (`POST /v1/sessions`), JWT передаётся в заголовке `Authorization` и обновляется до истечения и при `401`; секрет хранится в `SecretStore` (`DESK_TOKEN_<CONNECTION_ID>` или `FINAM_API_TOKEN` для подключений Финама), маскируется в `Debug`/`Display` и не попадает в `connections.json`, ответы и логи. `POST /api/connections` принимает `brokerId: "finam"` и необязательные `clientId` (подсказка счёта) и `endpoint` (только `https://` или локальный mock). Инструмент Финама `ticker@mic` (например `SBER@MISX`) отображается в `CanonicalInstrumentKey` по ISIN и публичной площадке (MIC `MISX` → `MOEX`), а `BrokerInstrumentRef` хранит символ Финама, его лот, шаг цены и валюту; preview и place на счёте Финама проверяются по правилам Финама. Capabilities: котировки, стакан, свечи, счета, портфель, заявки и демо-режим (`sandbox`) поддерживаются; `live_trading` и история операций — нет. Ошибки Финама нормализуются в `ApiError` (401 → `Unauthenticated`, 404 → `NotFound`, 429 → `Unavailable` с `reason=rateLimited`, 5xx → `Unavailable`); circuit breaker на подключение открывается после трёх подряд транспортных ошибок на 15 с, отказ Финама не скрывает счета и заявки других подключений. C1 действует для Финама: `accountKey` обязателен для place/cancel в HTTP и MCP, live выключен по умолчанию на каждом подключении, несовпадение preview → `AccountMismatch`, журнал заявок по `(accountKey, orderId)`. `accountKey=all` возвращает сводный портфель и блоттер всех счетов с `brokerId`. UI: выбор брокера в `W-connections`, бейджи «T-Invest» / «Финам» в верхней панели, тикете, блоттере и сводном портфеле. Подробности — [docs/roadmap-v2-ru.md](roadmap-v2-ru.md), раздел V2-5.
 
 **Пустой список — успех.** `{ "items": [] }` не является ошибкой. Ошибка — отдельный конверт с `isError: true`.
 
@@ -796,6 +798,7 @@ Desktop: сайдбар 300px + график. Mobile/web preview: вочлист
 | Адаптер | ОС | Статус | Заметки |
 | --- | --- | --- | --- |
 | T-Invest sandbox | все | MVP | gRPC на `sandbox-invest-public-api.tbank.ru:443`. Proto зафиксированы в `crates/adapter-tinvest/proto` (снимок контрактов, commit `4a4490fd2991043b41a9a07520e8d6428a1de91a`). Заголовок `x-app-name`: `deskterminal.TradingDesk`. |
+| Finam Trade API | все | V2-5 | REST-шлюз `https://api.finam.ru`; секрет → JWT; символ `ticker@mic`; демо-счёт как `sandbox`. |
 | T-Invest prod | все | после MVP | Отдельный `brokerEnv`, live всё ещё opt-in. |
 | TRANSAQ | только Windows | фаза 5 | `TXmlConnector.dll` с машины пользователя, не в нашем source distro. На macOS/Linux: `AdapterUnavailable`. |
 | QUIK | Windows (клиент) | фаза 5 | Trans2QUIK / Lua `sendTransaction` / DDE к **уже установленному** QUIK. Не замена workstation. |
@@ -979,7 +982,7 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 | V2-2 | Гибкие рабочие столы в одном окне (P2-1, P2-2) | 2 | `dockview-react` (MIT), `WidgetRegistry` виджетов MVP, цветовые группы, пресеты, `schemaVersion` и откат битого файла; браузерный pop-out выключен (C2) | M1–M12, параллельно с V2-1 | реализовано |
 | V2-3 | Единый бэкенд, подключения, Keychain, `accountKey` | 3 | Оркестрация вынесена из example `quote_feed.rs`; `/api/connections`; `place`/`cancel` без `accountKey` дают `InvalidArgument`, а не первый счёт; два подключения не смешивают OMS; снятые заявки видны после перезапуска и в `desk-mcp` | V2-1 | реализовано |
 | V2-4 | Мультимонитор Tauri 2 | 1 | Нативные окна `desk-win-*`, один брокерский поток на все окна, синхронизация цветовых групп, окно с отключённого монитора возвращается на основной | V2-2, мягко V2-3 | реализовано |
-| V2-5 | Второй брокер: Finam Trade API (gRPC) | 3 | Счета T-Invest и Finam в одном столе и блоттере; заявка проверяется по правилам целевого брокера; отказ Finam не останавливает T-Invest | V2-1, V2-3 | план |
+| V2-5 | Второй брокер: Finam Trade API (gRPC) | 3 | Счета T-Invest и Finam в одном столе и блоттере; заявка проверяется по правилам целевого брокера; отказ Finam не останавливает T-Invest | V2-1, V2-3 | реализовано |
 | V2-6 | SQLite и движок аналитики | 4 | `GetOperationsByCursor` с идемпотентной записью; NAV, P&L, TWR, XIRR, аллокация, HHI, просадка, Sharpe/Sortino, бенчмарки; расчёт в фоне | V2-1, мягко V2-3 | план |
 | V2-7 | Виджеты аналитики и read-only MCP | 4 | `W-analytics-summary`, `W-allocation`, `W-equity-curve`, `W-pnl-attribution`, `W-risk`; `get_portfolio_analytics`, `get_allocation`, `get_equity_curve`, `get_operations_summary` | V2-2, V2-6 | план |
 | V2-8 | Третий брокер Alor OpenAPI и выпуск v2.0 | 1–4 | gRPC- и REST+WS-адаптеры работают одновременно; экспорт раскладок без секретов; E2E на трёх ОС | V2-4, V2-5, V2-7 | план |

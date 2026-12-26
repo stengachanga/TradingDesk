@@ -183,3 +183,11 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 - `place_order` и `cancel_order` требуют `accountKey` даже при `dryRun: true`. Нет ключа → `InvalidArgument`. Live проверяется для подключения этого счёта.
 - `place_order` с `dryRun: false` может передать `previewAccountKey`, `previewBrokerId`, `previewMode`; несовпадение с `accountKey` → `AccountMismatch`.
 - Dry-run `place_order` возвращает preview с `accountKey`, `brokerId`, `mode`.
+
+## 7. Второй брокер Финам (V2-5)
+
+- `get_accounts` возвращает и счета подключений Финама (`brokerId: "finam"`).
+- `get_balances`, `get_positions`, `get_portfolio`, `get_orders`, `preview_order`, `place_order` и `cancel_order` с `accountKey` вида `connectionId:finam:accountId` выполняются адаптером Финама. Preview считает лот, шаг цены и валюту по данным Финама и возвращает `brokerSymbol` и `canonicalKey`.
+- `accountKey: "all"` в `get_portfolio` и `get_orders` возвращает сводку `{ scope: "all", items, errors }` по всем счетам всех брокеров (только чтение).
+- C1 без изменений: `place_order` и `cancel_order` без `accountKey` → `InvalidArgument` даже при `dryRun: true`; live выключен по умолчанию на каждом подключении Финама; несовпадение preview binding → `AccountMismatch`.
+- Токен Финама (`DESK_TOKEN_<CONNECTION_ID>` или `FINAM_API_TOKEN`) не возвращается инструментами.

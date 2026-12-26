@@ -39,6 +39,24 @@ export function WorkspaceToolbar({
   const [windowsOpen, setWindowsOpen] = useState(false);
   const windowsRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const [layoutOpen, setLayoutOpen] = useState(false);
+
+  useEffect(() => {
+    if (!layoutOpen) return;
+    const close = (event: MouseEvent) => {
+      if (!layoutRef.current?.contains(event.target as Node)) setLayoutOpen(false);
+    };
+    const esc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setLayoutOpen(false);
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [layoutOpen]);
 
   useEffect(() => {
     if (!windowsOpen) return;
@@ -75,7 +93,7 @@ export function WorkspaceToolbar({
   return (
     <div className="flex items-center gap-1.5" data-testid="workspace-toolbar">
       <label className="flex items-center gap-1 text-[11px] text-[var(--color-muted)]">
-        <span className="hidden whitespace-nowrap lg:inline">Рабочий стол</span>
+        <span className="hidden whitespace-nowrap 2xl:inline">Рабочий стол</span>
         <select
           aria-label="Пресет рабочего стола"
           data-testid="preset-select"
@@ -264,11 +282,51 @@ export function WorkspaceToolbar({
         onClick={onReset}
         title="Вернуть пресет «Терминал MVP»"
       >
-        Сбросить раскладку
+        Сброс
       </button>
+      <div className="relative 2xl:hidden" ref={layoutRef}>
+        <button
+          type="button"
+          className="desk-toolbar-button"
+          aria-haspopup="menu"
+          aria-expanded={layoutOpen}
+          aria-label="Экспорт и импорт раскладки"
+          data-testid="layout-more"
+          title="Экспорт и импорт раскладки"
+          onClick={() => setLayoutOpen((v) => !v)}
+        >
+          ⋯
+        </button>
+        {layoutOpen && (
+          <div className="desk-menu" role="menu" data-testid="layout-more-menu">
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="export-layout-menu"
+              onClick={() => {
+                onExport();
+                setLayoutOpen(false);
+              }}
+            >
+              <span className="text-[12px] text-[var(--color-text)]">Экспорт</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="import-layout-menu"
+              onClick={() => {
+                fileRef.current?.click();
+                setLayoutOpen(false);
+              }}
+            >
+              <span className="text-[12px] text-[var(--color-text)]">Импорт</span>
+            </button>
+          </div>
+        )}
+      </div>
       <button
         type="button"
-        className="desk-toolbar-button hidden md:inline-block"
+        className="desk-toolbar-button hidden 2xl:inline-block"
         data-testid="export-layout"
         onClick={onExport}
         title="Скачать раскладку JSON без секретов"
@@ -277,7 +335,7 @@ export function WorkspaceToolbar({
       </button>
       <button
         type="button"
-        className="desk-toolbar-button hidden md:inline-block"
+        className="desk-toolbar-button hidden 2xl:inline-block"
         data-testid="import-layout"
         onClick={() => fileRef.current?.click()}
       >
