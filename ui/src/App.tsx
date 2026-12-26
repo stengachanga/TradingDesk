@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
-import { Blotter } from "@/components/Blotter";
-import { ChartPane } from "@/components/ChartPane";
-import { Portfolio } from "@/components/Portfolio";
+import { useEffect, useRef, useState } from "react";
 import { StatusBar } from "@/components/StatusBar";
 import { TopBar } from "@/components/TopBar";
-import { Watchlist } from "@/components/Watchlist";
+import { WorkspaceToolbar } from "@/components/WorkspaceToolbar";
+import {
+  WorkspaceDock,
+  type WorkspaceHandle,
+  type WorkspaceStatus,
+} from "@/workspace/WorkspaceDock";
+import { DEFAULT_PRESET_ID } from "@/workspace/presets";
 import type { ApiErrorEnvelope } from "@/lib/errors";
 import { indexQuotes, type LiveQuote, type QuoteBoard } from "@/lib/quotes";
 import { readAppStatus, type AppStatus } from "@/lib/status";
@@ -23,24 +26,19 @@ const FALLBACK_STATUS: AppStatus = {
 export default function App() {
   const [status, setStatus] = useState<AppStatus>(FALLBACK_STATUS);
   const [rows, setRows] = useState<WatchlistRow[]>(SAMPLE_WATCHLIST);
-  const [selected, setSelected] = useState<WatchlistRow>(DEFAULT_WATCHLIST_ROW);
+  const [selected] = useState<WatchlistRow>(DEFAULT_WATCHLIST_ROW);
   const [quotes, setQuotes] = useState<Map<string, LiveQuote>>(new Map());
   const [feed, setFeed] = useState<"loading" | "live" | "offline">("loading");
   const [feedError, setFeedError] = useState<ApiErrorEnvelope | null>(null);
   const [liveTrading, setLiveTrading] = useState(false);
   const [tokenConfigured, setTokenConfigured] = useState<boolean | null>(null);
   const [ordersRefresh, setOrdersRefresh] = useState(0);
-  const [bottomTab, setBottomTab] = useState<"orders" | "portfolio">("orders");
-
-  const handleAddAndSelect = useCallback((row: WatchlistRow) => {
-    setRows((prev) => {
-      const exists = prev.some(
-        (item) => item.ticker === row.ticker && item.venue === row.venue,
-      );
-      return exists ? prev : [row, ...prev];
-    });
-    setSelected(row);
-  }, []);
+  const [workspace, setWorkspace] = useState<WorkspaceStatus>({
+    presetId: DEFAULT_PRESET_ID,
+    notice: null,
+  });
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const dock = useRef<WorkspaceHandle>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,7 +109,7 @@ export default function App() {
     return () => source.close();
   }, []);
 
-  const selectedQuote = quotes.get(`${selected.ticker}:${selected.venue}`);
+  const notice = importNotice ?? workspace.notice;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--color-bg)] text-[var(--color-text)]">
@@ -119,61 +117,68 @@ export default function App() {
         status={{ ...status, liveTrading }}
         feed={feed}
         tokenConfigured={tokenConfigured}
-      />
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[280px_1fr]">
-        <Watchlist
-          rows={rows}
-          quotes={quotes}
-          feed={feed}
-          feedError={feedError}
-          selected={selected}
-          onSelect={setSelected}
-          onAddAndSelect={handleAddAndSelect}
+      >
+        <WorkspaceToolbar
+          presetId={workspace.presetId}
+          onPreset={(id) => {
+            setImportNotice(null);
+            dock.current?.applyPreset(id);
+          }}
+          onReset={() => {
+            setImportNotice(null);
+            dock.current?.resetLayout();
+          }}
+          onAddWidget={(id) => dock.current?.addWidget(id)}
+          onExport={() => dock.current?.exportWorkspace()}
+          onImportFile={(file) => {
+            file
+              .text()
+              .then((text) => {
+                const result = dock.current?.importWorkspace(text);
+                setImportNotice(
+                  result && !result.ok
+                    ? `Импорт отклонён (${result.reason ?? "неверный формат"}). Текущая раскладка не изменена.`
+                    : null,
+                );
+              })
+              .catch(() =>
+                setImportNotice("Импорт отклонён: файл не прочитан."),
+              );
+          }}
         />
-        <div className="flex min-h-0 flex-col">
-          <ChartPane
-            instrument={selected}
-            quote={selectedQuote}
-            liveTrading={liveTrading}
-            onOrderPlaced={() => setOrdersRefresh((n) => n + 1)}
-          />
-          <section className="flex h-56 shrink-0 flex-col border-t border-[var(--color-line)] bg-[var(--color-panel)]">
-            <div className="flex h-8 shrink-0 items-center gap-1 border-b border-[var(--color-line)] px-3 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setBottomTab("orders")}
-                className={
-                  bottomTab === "orders"
-                    ? "rounded-sm bg-[var(--color-panel-2)] px-2.5 py-0.5 font-medium text-[var(--color-text)]"
-                    : "rounded-sm px-2.5 py-0.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"
-                }
-              >
-                Заявки
-              </button>
-              <button
-                type="button"
-                onClick={() => setBottomTab("portfolio")}
-                className={
-                  bottomTab === "portfolio"
-                    ? "rounded-sm bg-[var(--color-panel-2)] px-2.5 py-0.5 font-medium text-[var(--color-text)]"
-                    : "rounded-sm px-2.5 py-0.5 text-[var(--color-muted)] hover:text-[var(--color-text)]"
-                }
-              >
-                Портфель
-              </button>
-            </div>
-            {bottomTab === "orders" ? (
-              <Blotter
-                liveTrading={liveTrading}
-                feed={feed}
-                refreshNonce={ordersRefresh}
-              />
-            ) : (
-              <Portfolio feed={feed} refreshNonce={ordersRefresh} />
-            )}
-          </section>
+      </TopBar>
+      {notice && (
+        <div
+          role="status"
+          data-testid="workspace-notice"
+          className="flex shrink-0 items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-panel-2)] px-3 py-1 text-[11px] text-[var(--color-muted)]"
+        >
+          <span>{notice}</span>
+          <button
+            type="button"
+            className="px-2 text-[var(--color-text)]"
+            onClick={() => {
+              setImportNotice(null);
+              setWorkspace((prev) => ({ ...prev, notice: null }));
+            }}
+          >
+            Скрыть
+          </button>
         </div>
-      </div>
+      )}
+      <WorkspaceDock
+        ref={dock}
+        rows={rows}
+        setRows={setRows}
+        quotes={quotes}
+        feed={feed}
+        feedError={feedError}
+        liveTrading={liveTrading}
+        ordersRefresh={ordersRefresh}
+        bumpOrders={() => setOrdersRefresh((n) => n + 1)}
+        defaultInstrument={selected}
+        onStatus={setWorkspace}
+      />
       <StatusBar status={{ ...status, liveTrading }} feed={feed} />
     </div>
   );

@@ -1,0 +1,147 @@
+/* TradingDesk workspace (V2-2): dockview restyled to the dark terminal theme. */
+.desk-workspace {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.desk-workspace .dockview-theme-abyss {
+  --dv-tabs-and-actions-container-height: 30px;
+  --dv-tabs-and-actions-container-font-size: 11px;
+  --dv-group-view-background-color: var(--color-bg);
+  --dv-tabs-and-actions-container-background-color: var(--color-panel);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--color-panel-2);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--color-panel);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--color-panel);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--color-panel);
+  --dv-activegroup-visiblepanel-tab-color: var(--color-text);
+  --dv-activegroup-hiddenpanel-tab-color: var(--color-muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--color-muted);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--color-muted);
+  --dv-tab-divider-color: var(--color-line);
+  --dv-separator-border: var(--color-line);
+  --dv-sash-color: var(--color-line);
+  --dv-active-sash-color: var(--color-accent);
+  --dv-drag-over-background-color: rgba(61, 156, 240, 0.18);
+  --dv-drag-over-border: 1px solid var(--color-accent);
+  --dv-paneview-header-border-color: var(--color-line);
+  width: 100%;
+  height: 100%;
+}
+
+.desk-workspace .dv-groupview {
+  border: 1px solid var(--color-line);
+}
+
+.desk-workspace .dv-tabs-and-actions-container {
+  border-bottom: 1px solid var(--color-line);
+}
+
+.desk-workspace .dv-tab {
+  padding: 0;
+}
+
+.desk-workspace .dv-sash {
+  z-index: 5;
+}
+
+.desk-tab {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  white-space: nowrap;
+}
+
+.desk-tab-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.desk-tab-close {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 2px;
+  color: var(--color-muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.desk-tab-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-text);
+}
+
+.desk-link-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border: 1px solid var(--color-muted);
+  border-radius: 9999px;
+}
+
+.desk-link-picker {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+}
+
+.desk-link-picker select {
+  height: 20px;
+  border: 1px solid var(--color-line);
+  border-radius: 2px;
+  background: var(--color-panel-2);
+  color: var(--color-text);
+  font-size: 10px;
+}
+
+.desk-toolbar-button {
+  height: 24px;
+  border: 1px solid var(--color-line);
+  border-radius: 2px;
+  background: var(--color-panel-2);
+  padding: 0 8px;
+  color: var(--color-text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.desk-toolbar-button:hover {
+  border-color: var(--color-accent);
+}
+
+.desk-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 50;
+  min-width: 240px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  background: var(--color-panel);
+  padding: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.desk-menu button {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  border-radius: 2px;
+  padding: 5px 8px;
+  text-align: left;
+}
+
+.desk-menu button:hover {
+  background: var(--color-panel-2);
+}

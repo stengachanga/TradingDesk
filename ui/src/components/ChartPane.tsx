@@ -15,7 +15,7 @@ import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
 
 const INTERVALS = ["1m", "5m", "1h", "D"] as const;
-type Interval = (typeof INTERVALS)[number];
+export type ChartInterval = (typeof INTERVALS)[number];
 
 type CandleBar = {
   time: number;
@@ -30,6 +30,12 @@ type ChartPaneProps = {
   quote?: LiveQuote;
   liveTrading: boolean;
   onOrderPlaced?: () => void;
+  /** Controlled interval (workspace panel param). Uncontrolled when absent. */
+  interval?: ChartInterval;
+  onIntervalChange?: (interval: ChartInterval) => void;
+  /** Workspace renders W-card and W-ticket as separate panels. */
+  showCard?: boolean;
+  showTicket?: boolean;
 };
 
 export function ChartPane({
@@ -37,8 +43,17 @@ export function ChartPane({
   quote,
   liveTrading,
   onOrderPlaced,
+  interval: controlledInterval,
+  onIntervalChange,
+  showCard = true,
+  showTicket = true,
 }: ChartPaneProps) {
-  const [interval, setInterval] = useState<Interval>("D");
+  const [ownInterval, setOwnInterval] = useState<ChartInterval>("D");
+  const interval = controlledInterval ?? ownInterval;
+  const setChartInterval = (next: ChartInterval) => {
+    setOwnInterval(next);
+    onIntervalChange?.(next);
+  };
   const [bars, setBars] = useState<CandleBar[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "empty" | "error">(
     "loading",
@@ -157,7 +172,7 @@ export function ChartPane({
             <button
               key={tf}
               type="button"
-              onClick={() => setInterval(tf)}
+              onClick={() => setChartInterval(tf)}
               className={cn(
                 "rounded-sm px-1.5 py-0.5",
                 tf === interval
@@ -170,7 +185,9 @@ export function ChartPane({
           ))}
         </div>
       </div>
-      <InstrumentCard ticker={instrument.ticker} venue={instrument.venue} />
+      {showCard && (
+        <InstrumentCard ticker={instrument.ticker} venue={instrument.venue} />
+      )}
       {error && <ErrorBanner error={error} onRetry={retry} />}
       <div className="relative min-h-[200px] flex-1">
         <div ref={host} className="absolute inset-0" />
@@ -199,12 +216,14 @@ export function ChartPane({
         </span>
         <span>Не стакан. Лестница уровней будет отдельным срезом.</span>
       </div>
+      {showTicket && (
       <OrderTicket
         ticker={instrument.ticker}
         quote={quote}
         liveTrading={liveTrading}
         onOrderPlaced={onOrderPlaced}
       />
+      )}
     </section>
   );
 }

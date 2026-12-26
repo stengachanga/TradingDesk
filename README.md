@@ -12,7 +12,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v1.2.0 — MVP M1–M12 complete, план v2 в §25.1a, V2-1 реализован)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v1.3.0 — MVP M1–M12 complete, план v2 в §25.1a, V2-1 и V2-2 реализованы)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 14 tools, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
@@ -112,6 +112,9 @@ Or from the repo root with `tauri-cli`: `cargo tauri dev --manifest-path apps/de
 ```bash
 # Rust unit tests (workspace or individual crates if WebKitGTK is not installed)
 cargo test --workspace --locked
+
+# UI unit tests (workspace registry, presets, layout persistence, link channels)
+npm run test:ui
 cargo fmt --all -- --check
 
 # UI typecheck + production bundle
@@ -138,7 +141,7 @@ npx openspec validate --all --strict
 | `openspec/` | Spec review: active `openspec/specs/` and archived changes. |
 | `strategies/` | Future examples; not the engine. |
 
-All MVP milestones (**M1–M12**) are complete. DOM UI, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
+All MVP milestones (**M1–M12**) are complete. v2 progress: V2-1 (multi-account domain) and V2-2 (flexible workspaces: `dockview-react` docking, widget registry `W-*`, colour link channels, presets, versioned layout in `localStorage` with export/import) are implemented. DOM UI, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
 
 ## License
 
