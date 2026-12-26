@@ -1,6 +1,6 @@
 # TradingDesk v2 — план развития, зависимости, противоречия, производительность и надёжность
 
-**Статус:** план (ни один этап V2 ещё не начат)
+**Статус:** V2-1 реализован (доменный фундамент мультиаккаунта); V2-2…V2-8 — план
 **База:** `main` @ `1469658`, спецификация v1.0.1, MVP M1–M12 завершён
 **Дата:** 25 декабря 2026 (Europe/Moscow)
 **Связанные документы:** [spec-ru.md](spec-ru.md) §25.1a, §26; [local-feed-api-ru.md](local-feed-api-ru.md); [mcp-ru.md](mcp-ru.md)
@@ -61,6 +61,19 @@ MVP (§25.1, M1–M12) закрыт: одно окно, один sandbox-ток�
 - все текущие тесты и `openspec validate --all --strict` проходят без изменения контрактов;
 - opt-in одного счёта не разрешает `place`/`cancel` на другом счёте (тест);
 - FIGI не появляется как публичный ключ в UI и MCP.
+
+**Состояние:** реализовано (ветка `feat/v2-1-multi-account-domain-traits`).
+
+| Состав | Реализация |
+| --- | --- |
+| Подключения и счета | `crates/core/src/broker.rs`: `BrokerId` (`tinvest`, `finam`, `alor`), `ConnectionId` (1–128 символов `[A-Za-z0-9._-]`), `AccountKey` = `connectionId` + `brokerId` + `accountId`; JSON-объект `{ connectionId, brokerId, accountId }` и каноническая строка `connectionId:brokerId:accountId`; короткая форма C10 `connectionId:accountId` разбирается только с известным брокером (`AccountKey::parse_short`). Режим `AccountMode` = `sandbox` / `live`. `ConnectionProfile` и `AccountSummary` не содержат токенов |
+| Идентичность инструмента (C5) | `CanonicalInstrumentKey`: `isin` + MIC/venue, без валидного ISIN — `ticker` + `venue`; строка `isin:…@MIC` / `tv:…@VENUE`. `BrokerInstrumentRef`: брокер, канонический ключ, `ticker` + `venue`, символ брокера (`SBER_TQBR`), FIGI и `instrument_uid` как детали адаптера, лот, шаг цены, валюта, торговый статус, доступность через API. Публичный ключ `ticker` + `venue` не меняется |
+| Возможности и трейты | `AdapterCapabilities` (alias `BrokerCapabilities`): quotes, orderbook, candles, accounts, portfolio, orders, sandbox, liveTrading, operationsHistory. Object-safe трейты `MarketDataProvider`, `AccountProvider`, `TradingProvider`, `OperationsProvider` и `BrokerAdapter` возвращают `AdapterFuture` (boxed future) без новых зависимостей. Торговые методы всегда принимают `AccountKey` |
+| Предохранитель (C1) | `AccountSafetyGuard`: opt-in live хранится на подключении и на счёте, у каждого нового подключения и счёта он `false`. `require_live_allowed(None)` → `InvalidArgument`; известный счёт без opt-in → `LiveDisabled`; неизвестный счёт → `NotFound`; чужой `brokerId` → `AccountMismatch`. Opt-in счёта не открывает другой счёт; opt-in подключения не открывает другие подключения. `apply_legacy_tinvest_sandbox_live` применяет `TINVEST_SANDBOX_LIVE=1` только к sandbox-счетам единственного подключения `tinvest-sandbox-default` и никогда к режиму `live`. `PreviewBinding` + `verify_preview_binding`: смена счёта, брокера или режима после preview → `AccountMismatch` |
+| OMS | `desk_engine::OmsStore`: отдельное хранилище по `(AccountKey, order_id)` — `upsert_local_for_account`, `get_for_account`, `mark_pending_cancel_for_account`, `reconcile_snapshot_for_account` (снимок одного счёта не трогает другие `AccountKey`, даже с тем же `accountId` у другого подключения или брокера), `list_for_account`, `list_all_accounts`. Прежние методы и тесты не изменены |
+| Адаптер T-Invest | `desk_adapter_tinvest::TInvestAdapter` реализует `BrokerAdapter`; `tinvest_capabilities()`: sandbox, без боевой торговли и без истории операций (V2-6). `AccountKey` другого подключения или брокера → `AccountMismatch`; place/cancel без opt-in подключения → `LiveDisabled` до сети; place идёт на явный счёт и проверяет шаг цены этого брокера. Дополнительное подключение не наследует `TINVEST_SANDBOX_LIVE`. Маршруты HTTP и MCP продолжают вызывать прежние функции, их контракты не изменены |
+
+Обязательный `accountKey` в `POST /api/place` и `POST /api/cancel`, `/api/connections` и Keychain остаются задачей V2-3.
 
 ### V2-2. Гибкие рабочие столы в одном окне
 
