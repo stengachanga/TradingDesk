@@ -688,6 +688,7 @@ dependencies = [
 name = "desk-desktop"
 version = "0.1.0"
 dependencies = [
+ "desk-backend",
  "desk-core",
  "desk-engine",
  "serde",

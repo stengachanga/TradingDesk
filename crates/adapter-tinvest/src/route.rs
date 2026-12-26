@@ -42,6 +42,16 @@ pub enum FeedRoute {
     ConnectionsDelete {
         connection_id: Option<String>,
     },
+    /// V2-4: SSE stream registered in the shared quote hub for one window.
+    HubStream {
+        window_id: Option<String>,
+    },
+    /// V2-4: quote hub counters (subscribers vs upstream streams).
+    QuoteHub,
+    /// V2-4: current colour-channel instruments shared by all windows.
+    WindowLinks,
+    /// V2-4: publish a colour-channel change from one window.
+    WindowLinksUpdate,
     NotFound,
 }
 
@@ -51,6 +61,12 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("GET" | "HEAD", "/api/quotes") => FeedRoute::Quotes,
         ("GET" | "HEAD", "/api/status") => FeedRoute::Status,
         ("GET" | "HEAD", "/api/stream") => FeedRoute::Stream,
+        ("GET" | "HEAD", "/api/hub/stream") => FeedRoute::HubStream {
+            window_id: query_value(query, "window").filter(|v| !v.is_empty()),
+        },
+        ("GET" | "HEAD", "/api/quote-hub") => FeedRoute::QuoteHub,
+        ("GET" | "HEAD", "/api/windows/links") => FeedRoute::WindowLinks,
+        ("POST", "/api/windows/links") => FeedRoute::WindowLinksUpdate,
         ("GET" | "HEAD", "/api/orders") => FeedRoute::Orders {
             account_id: query_value(query, "accountId").filter(|v| !v.is_empty()),
             account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),

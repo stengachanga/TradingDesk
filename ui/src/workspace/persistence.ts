@@ -285,13 +285,14 @@ export type StorageLike = {
 export function loadWorkspace(
   storage: StorageLike | null,
   initial?: InstrumentRef,
+  storageKey: string = WORKSPACE_STORAGE_KEY,
 ): LoadResult {
   if (!storage) {
     return { document: defaultDocument(DEFAULT_PRESET_ID, initial), source: "default" };
   }
   let raw: string | null = null;
   try {
-    raw = storage.getItem(WORKSPACE_STORAGE_KEY);
+    raw = storage.getItem(storageKey);
   } catch {
     raw = null;
   }
@@ -301,10 +302,11 @@ export function loadWorkspace(
 export function saveWorkspace(
   storage: StorageLike | null,
   doc: WorkspaceDocument,
+  storageKey: string = WORKSPACE_STORAGE_KEY,
 ): boolean {
   if (!storage) return false;
   try {
-    storage.setItem(WORKSPACE_STORAGE_KEY, serializeWorkspace(doc));
+    storage.setItem(storageKey, serializeWorkspace(doc));
     return true;
   } catch {
     return false;

@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+desk-backend = { path = "../../crates/backend" }
 desk-core.workspace = true
 desk-engine.workspace = true
 serde.workspace = true

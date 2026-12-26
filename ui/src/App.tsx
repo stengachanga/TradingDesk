@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusBar } from "@/components/StatusBar";
 import { TopBar } from "@/components/TopBar";
 import { refreshAccounts } from "@/lib/accounts";
@@ -8,7 +8,18 @@ import {
   type WorkspaceHandle,
   type WorkspaceStatus,
 } from "@/workspace/WorkspaceDock";
-import { DEFAULT_PRESET_ID } from "@/workspace/presets";
+import { DEFAULT_PRESET_ID, type PresetId } from "@/workspace/presets";
+import {
+  MAIN_WINDOW_LABEL,
+  closeWindow,
+  focusWindow,
+  listWindows,
+  openDetachedWindow,
+  readWindowContext,
+  resetWindowLayout,
+  type WindowContext,
+  type WindowSummary,
+} from "@/workspace/windows";
 import type { ApiErrorEnvelope } from "@/lib/errors";
 import { indexQuotes, type LiveQuote, type QuoteBoard } from "@/lib/quotes";
 import { readAppStatus, type AppStatus } from "@/lib/status";
@@ -40,6 +51,53 @@ export default function App() {
   });
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const dock = useRef<WorkspaceHandle>(null);
+  const [windowContext, setWindowContext] = useState<WindowContext | null>(null);
+  // Do not open the quote stream before the window label is known.
+  const contextReady = windowContext !== null;
+  const [windowList, setWindowList] = useState<WindowSummary[]>([]);
+  const [windowNotice, setWindowNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    readWindowContext().then((ctx) => {
+      if (!cancelled) {
+        setWindowContext(ctx);
+        if (ctx.label !== MAIN_WINDOW_LABEL) {
+          document.title = "Desk Terminal · " + ctx.label;
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshWindows = useCallback(() => {
+    void listWindows().then((snapshot) => {
+      if (snapshot) setWindowList(snapshot.windows);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!windowContext?.native) return;
+    refreshWindows();
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen("desk-windows-changed", () => refreshWindows()).then((fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        }),
+      )
+      .catch(() => undefined);
+    const timer = window.setInterval(refreshWindows, 5000);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.clearInterval(timer);
+    };
+  }, [refreshWindows, windowContext?.native]);
 
   useEffect(() => {
     let cancelled = false;
@@ -86,7 +144,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const source = new EventSource("/api/stream");
+    if (!contextReady) return;
+    const label = windowContext?.label ?? MAIN_WINDOW_LABEL;
+    const source = new EventSource(
+      "/api/hub/stream?window=" + encodeURIComponent(label),
+    );
+    source.addEventListener("quotes", (event) =>
+      apply((event as MessageEvent<string>).data),
+    );
     const apply = (raw: string) => {
       const board = JSON.parse(raw) as QuoteBoard;
       setQuotes(indexQuotes(board.items));
@@ -114,9 +179,42 @@ export default function App() {
       });
     };
     return () => source.close();
-  }, []);
+  }, [contextReady, windowContext?.label]);
 
-  const notice = importNotice ?? workspace.notice;
+
+  const notice = windowNotice ?? importNotice ?? workspace.notice;
+
+  const openWorkspaceWindow = () => {
+    const preset: PresetId | null = dock.current?.currentPreset() ?? null;
+    void openDetachedWindow({
+      kind: "workspace",
+      ...(preset ? { presetId: preset } : {}),
+      title: "Desk Terminal · рабочий стол",
+    }).then((result) => {
+      setWindowNotice(result.message);
+      refreshWindows();
+    });
+  };
+
+  const detachActivePanel = () => {
+    const target = dock.current?.detachActivePanel();
+    if (!target) {
+      setWindowNotice("Нет активной панели для выноса в окно.");
+      return;
+    }
+    void openDetachedWindow({
+      kind: "widget",
+      widget: target.widget,
+      panelId: target.panelId,
+      link: target.link,
+      ...(target.interval ? { interval: target.interval } : {}),
+      ...(target.instrument ? { instrument: target.instrument } : {}),
+      title: "Desk Terminal · " + target.title,
+    }).then((result) => {
+      setWindowNotice(result.message);
+      refreshWindows();
+    });
+  };
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--color-bg)] text-[var(--color-text)]">
@@ -136,6 +234,26 @@ export default function App() {
             dock.current?.resetLayout();
           }}
           onAddWidget={(id) => dock.current?.addWidget(id)}
+          windowControls={
+            windowContext
+              ? {
+                  label: windowContext.label,
+                  secondary: windowContext.label !== MAIN_WINDOW_LABEL,
+                  native: windowContext.native,
+                  windows: windowList,
+                  onNewWindow: openWorkspaceWindow,
+                  onDetachPanel: detachActivePanel,
+                  onFocusWindow: (label) => void focusWindow(label),
+                  onCloseWindow: (label) =>
+                    void closeWindow(label).then(() => refreshWindows()),
+                  onResetWindows: () =>
+                    void resetWindowLayout().then((result) => {
+                      setWindowNotice(result.message);
+                      refreshWindows();
+                    }),
+                }
+              : undefined
+          }
           onExport={() => dock.current?.exportWorkspace()}
           onImportFile={(file) => {
             file
@@ -166,6 +284,7 @@ export default function App() {
             className="px-2 text-[var(--color-text)]"
             onClick={() => {
               setImportNotice(null);
+              setWindowNotice(null);
               setWorkspace((prev) => ({ ...prev, notice: null }));
             }}
           >
@@ -173,7 +292,10 @@ export default function App() {
           </button>
         </div>
       )}
+      {contextReady && (
       <WorkspaceDock
+        key={windowContext.label}
+        windowContext={windowContext}
         ref={dock}
         rows={rows}
         setRows={setRows}
@@ -186,6 +308,7 @@ export default function App() {
         defaultInstrument={selected}
         onStatus={setWorkspace}
       />
+      )}
       <StatusBar status={{ ...status, liveTrading }} feed={feed} />
     </div>
   );

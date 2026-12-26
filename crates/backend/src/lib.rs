@@ -5,6 +5,9 @@
 //! same connections, the same per-connection live opt-in and the same cancelled
 //! orders. Tokens never leave the SecretStore except to call the broker.
 
+pub mod quote_hub;
+pub mod window_layout;
+
 use std::sync::Arc;
 
 use desk_adapter_tinvest::{
@@ -28,6 +31,8 @@ pub const DEFAULT_CONNECTION_ID: &str = "tinvest-sandbox-default";
 pub struct DeskBackend {
     pub manager: ConnectionManager,
     pub journal: OrderJournal,
+    /// Shared quote hub and cross-window link bus (V2-4).
+    pub windows: quote_hub::WindowHub,
 }
 
 /// Parse an optional accountKey from JSON: string or object, empty = None.
@@ -87,7 +92,11 @@ impl DeskBackend {
         let secrets = Arc::new(LayeredSecretStore::platform(env));
         let manager = ConnectionManager::new(Some(connections_path()), secrets, legacy_live);
         let journal = OrderJournal::open(&journal_path());
-        Self { manager, journal }
+        Self {
+            manager,
+            journal,
+            windows: quote_hub::WindowHub::new(),
+        }
     }
 
     /// In-memory backend for tests: no files, no OS keychain.
@@ -96,6 +105,7 @@ impl DeskBackend {
         Self {
             manager: ConnectionManager::new(None, secrets, legacy_live),
             journal: OrderJournal::memory(),
+            windows: quote_hub::WindowHub::new(),
         }
     }
 

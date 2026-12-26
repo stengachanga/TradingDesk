@@ -507,3 +507,14 @@ curl -s "http://127.0.0.1:3921/api/instrument?ticker=SBER&venue=MOEX"
 - `TINVEST_SANDBOX_LIVE=1` остаётся opt-in только для подключения по умолчанию `tinvest-sandbox-default`.
 
 Хранение: `DESK_DATA_DIR` (иначе каталог данных пользователя) содержит `connections.json` и `desk.sqlite`. Токены дополнительных подключений можно задать через `DESK_TOKEN_<CONNECTION_ID>`.
+
+## 7. Мультимонитор и общий хаб котировок (V2-4)
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| GET | `/api/hub/stream?window=<label>` | SSE-подписка окна на общий хаб котировок. События `quotes` (снимок BBO, склейка кадров) и `links` (изменение цветовых каналов). Каждое окно — отдельный подписчик с ограниченной очередью; upstream-поток к брокеру один |
+| GET | `/api/quote-hub` | Счётчики хаба: `upstreamStreams`, `upstreamSubscriptions`, `subscribers`, `windows`, `peakSubscribers`, `published`, параметры очередей и по каждому подписчику `delivered`, `droppedQuotes`, `coalesced` |
+| GET | `/api/windows/links` | Текущие инструменты цветовых каналов: `{ revision, channels: { blue: { instrument, revision, origin } } }` |
+| POST | `/api/windows/links` | `{ channel: "blue" \| "green" \| "amber", instrument: { ticker, venue, name }, origin }` — публикует смену инструмента канала из окна `origin`. Тот же инструмент не увеличивает `revision`. Некорректный `channel`, `origin` или `instrument` → `400 InvalidArgument` |
+
+`GET /api/stream` сохранён для совместимости; его клиенты тоже учитываются в хабе как подписчики.

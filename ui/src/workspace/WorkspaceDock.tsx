@@ -47,6 +47,22 @@ import {
 } from "./presets";
 import { WIDGET_REGISTRY, isWidgetId, type WidgetId } from "./registry";
 import { WorkspaceContext, type FeedState, type WorkspaceContextValue } from "./WorkspaceContext";
+import {
+  MAIN_WINDOW_LABEL,
+  applyRemoteLink,
+  createSeqTracker,
+  detachedPresetLayout,
+  detachedWidgetLayout,
+  workspaceStorageKey,
+  type LinkMessage,
+  type WindowContext,
+} from "./windows";
+import {
+  backendLinksToMessages,
+  openLinkTransport,
+  type LinkTransport,
+} from "./crossWindow";
+import { WORKSPACE_STORAGE_KEY } from "./persistence";
 import type { ApiErrorEnvelope } from "@/lib/errors";
 import type { LiveQuote } from "@/lib/quotes";
 import {
@@ -89,6 +105,9 @@ export type WorkspaceHandle = {
   addWidget: (widget: WidgetId) => void;
   exportWorkspace: () => void;
   importWorkspace: (text: string) => { ok: boolean; reason?: string };
+  /** Serialized workspace of this window (for detaching the whole workspace). */
+  currentPreset: () => PresetId | null;
+  detachActivePanel: () => DetachTarget | null;
 };
 
 export type WorkspaceStatus = {
@@ -96,7 +115,17 @@ export type WorkspaceStatus = {
   notice: string | null;
 };
 
+export type DetachTarget = {
+  panelId: string;
+  widget: WidgetId;
+  title: string;
+  link: LinkChannel;
+  interval?: string;
+  instrument?: WatchlistRow;
+};
+
 type Props = {
+  windowContext?: WindowContext;
   rows: WatchlistRow[];
   setRows: React.Dispatch<React.SetStateAction<WatchlistRow[]>>;
   quotes: Map<string, LiveQuote>;
@@ -116,9 +145,19 @@ function safeLinks(layout: SerializedDockview, links: LinkState): LinkState {
 export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
   function WorkspaceDock(props, ref) {
     const { defaultInstrument, onStatus } = props;
+    const windowContext = props.windowContext;
+    const windowLabel = windowContext?.label ?? MAIN_WINDOW_LABEL;
+    const storageKey = workspaceStorageKey(WORKSPACE_STORAGE_KEY, { label: windowLabel });
+    const selfId = useRef<string>(
+      windowLabel + "." + Math.random().toString(36).slice(2, 8),
+    ).current;
+    const transport = useRef<LinkTransport | null>(null);
+    const seqRef = useRef(0);
+    const acceptSeq = useRef(createSeqTracker()).current;
+    const lastLocalPublish = useRef(0);
     const apiRef = useRef<DockviewApi | null>(null);
     const [links, setLinks] = useState<LinkState>(
-      () => loadWorkspace(browserStorage(), defaultInstrument).document.links,
+      () => loadWorkspace(browserStorage(), defaultInstrument, storageKey).document.links,
     );
     const linksRef = useRef(links);
     linksRef.current = links;
@@ -145,9 +184,9 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
       saveTimer.current = window.setTimeout(() => {
         saveTimer.current = null;
         const doc = snapshot();
-        if (doc) saveWorkspace(browserStorage(), doc);
+        if (doc) saveWorkspace(browserStorage(), doc, storageKey);
       }, SAVE_DEBOUNCE_MS);
-    }, [snapshot]);
+    }, [snapshot, storageKey]);
 
     const applyDocument = useCallback(
       (doc: WorkspaceDocument) => {
@@ -173,7 +212,40 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
       (event: { api: DockviewApi }) => {
         const api = event.api;
         apiRef.current = api;
-        const loaded = loadWorkspace(browserStorage(), defaultInstrument);
+        const storage = browserStorage();
+        let loaded = loadWorkspace(storage, defaultInstrument, storageKey);
+        const detached = windowContext?.detached ?? null;
+        const hasOwn = (() => {
+          try {
+            return storage?.getItem(storageKey) != null;
+          } catch {
+            return false;
+          }
+        })();
+        if (!hasOwn && windowLabel !== MAIN_WINDOW_LABEL && detached) {
+          if (detached.kind === "widget") {
+            loaded = {
+              document: {
+                schemaVersion: WORKSPACE_SCHEMA_VERSION,
+                presetId: null,
+                links: loaded.document.links,
+                layout: detachedWidgetLayout(detached),
+              },
+              source: "stored",
+            };
+          } else {
+            const preset = detachedPresetLayout(detached);
+            loaded = {
+              document: {
+                schemaVersion: WORKSPACE_SCHEMA_VERSION,
+                presetId: preset.presetId,
+                links: loaded.document.links,
+                layout: preset.layout,
+              },
+              source: "stored",
+            };
+          }
+        }
         applyDocument(loaded.document);
         onStatus({
           presetId: loaded.document.presetId,
@@ -197,10 +269,10 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
         if (saveTimer.current !== null) {
           window.clearTimeout(saveTimer.current);
           const doc = snapshot();
-          if (doc) saveWorkspace(browserStorage(), doc);
+          if (doc) saveWorkspace(browserStorage(), doc, storageKey);
         }
       },
-      [snapshot],
+      [snapshot, storageKey],
     );
 
     const markCustom = useCallback(() => {
@@ -223,7 +295,7 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
           onStatus({ presetId: id, notice: null });
           restoring.current = false;
           const doc = snapshot();
-          if (doc) saveWorkspace(browserStorage(), doc);
+          if (doc) saveWorkspace(browserStorage(), doc, storageKey);
         },
         resetLayout: () => {
           applyDocument({
@@ -234,7 +306,7 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
           });
           onStatus({ presetId: DEFAULT_PRESET_ID, notice: null });
           const doc = snapshot();
-          if (doc) saveWorkspace(browserStorage(), doc);
+          if (doc) saveWorkspace(browserStorage(), doc, storageKey);
         },
         addWidget: (widget) => {
           const api = apiRef.current;
@@ -281,6 +353,23 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
           a.click();
           window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         },
+        currentPreset: () => presetRef.current,
+        detachActivePanel: () => {
+          const api = apiRef.current;
+          const panel = api?.activePanel;
+          if (!panel) return null;
+          const widget = panel.view.contentComponent;
+          if (!isWidgetId(widget)) return null;
+          const params = (panel.params ?? {}) as WidgetParams;
+          return {
+            panelId: panel.id,
+            widget,
+            title: panel.api.title ?? WIDGET_REGISTRY[widget].title,
+            link: panelLink(params),
+            interval: params.interval,
+            instrument: params.instrument,
+          };
+        },
         importWorkspace: (text) => {
           const parsed = parseWorkspace(text, defaultInstrument);
           if (parsed.source !== "stored") {
@@ -289,18 +378,36 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
           applyDocument(parsed.document);
           onStatus({ presetId: parsed.document.presetId, notice: null });
           const doc = snapshot();
-          if (doc) saveWorkspace(browserStorage(), doc);
+          if (doc) saveWorkspace(browserStorage(), doc, storageKey);
           return { ok: true };
         },
       }),
       [applyDocument, defaultInstrument, markCustom, onStatus, snapshot],
     );
 
+    const publishChannel = useCallback(
+      (link: LinkChannel, row: WatchlistRow) => {
+        if (link === "none") return;
+        seqRef.current += 1;
+        const message: LinkMessage = {
+          type: "link",
+          origin: selfId,
+          channel: link,
+          instrument: row,
+          seq: seqRef.current,
+        };
+        lastLocalPublish.current = Date.now();
+        transport.current?.publish(message);
+      },
+      [selfId],
+    );
+
     const select = useCallback(
       (panelId: string, link: LinkChannel, row: WatchlistRow) => {
         setLinks((prev) => selectInstrument(prev, { panelId, link }, row));
+        publishChannel(link, row);
       },
-      [],
+      [publishChannel],
     );
 
     const addAndSelect = useCallback(
@@ -313,9 +420,45 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
             : [row, ...prev],
         );
         setLinks((prev) => selectInstrument(prev, { panelId, link }, row));
+        publishChannel(link, row);
       },
-      [props],
+      [props, publishChannel],
     );
+
+    // Cross-window colour channels (V2-4): receive remote changes without echoing.
+    useEffect(() => {
+      const applyMessage = (message: LinkMessage) => {
+        if (!acceptSeq(message)) return;
+        setLinks((prev) => applyRemoteLink(prev, message, selfId));
+      };
+      const t = openLinkTransport(selfId, applyMessage);
+      transport.current = t;
+      const pull = () => {
+        void t.pull().then((links) => {
+          if (!links) return;
+          // A pull that raced with our own POST could carry the previous
+          // instrument; skip backend snapshots right after a local change.
+          if (Date.now() - lastLocalPublish.current < 2000) return;
+          for (const message of backendLinksToMessages(links, selfId)) {
+            setLinks((prev) => applyRemoteLink(prev, message, selfId));
+          }
+        });
+      };
+      pull();
+      // Fallback sync through the backend link bus (covers windows without
+      // BroadcastChannel or Tauri events). Cheap GET, every 1.5 s.
+      const timer = window.setInterval(pull, 1500);
+      const onVisible = () => {
+        if (document.visibilityState === "visible") pull();
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      return () => {
+        window.clearInterval(timer);
+        document.removeEventListener("visibilitychange", onVisible);
+        t.close();
+        transport.current = null;
+      };
+    }, [acceptSeq, selfId]);
 
     const context = useMemo<WorkspaceContextValue>(
       () => ({
