@@ -9,6 +9,7 @@ description = "Shared local backend (V2-3): connection manager, accountKey routi
 
 [dependencies]
 desk-adapter-tinvest = { path = "../adapter-tinvest" }
+desk-adapter-finam = { path = "../adapter-finam" }
 desk-core.workspace = true
 desk-engine.workspace = true
 serde.workspace = true

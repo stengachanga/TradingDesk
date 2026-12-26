@@ -1,6 +1,6 @@
 # TradingDesk v2 — план развития, зависимости, противоречия, производительность и надёжность
 
-**Статус:** V2-1, V2-2, V2-3 и V2-4 реализованы (доменный фундамент мультиаккаунта; гибкие рабочие столы; подключения и `accountKey` в HTTP и MCP; мультимонитор на нативных окнах Tauri 2); V2-5…V2-8 — план
+**Статус:** V2-1, V2-2, V2-3, V2-4 и V2-5 реализованы (доменный фундамент мультиаккаунта; гибкие рабочие столы; подключения и `accountKey` в HTTP и MCP; мультимонитор на нативных окнах Tauri 2; второй брокер — адаптер Finam Trade API); V2-6…V2-8 — план
 **База:** `main` @ `1469658`, спецификация v1.0.1, MVP M1–M12 завершён
 **Дата:** 25 декабря 2026 (Europe/Moscow)
 **Связанные документы:** [spec-ru.md](spec-ru.md) §25.1a, §26; [local-feed-api-ru.md](local-feed-api-ru.md); [mcp-ru.md](mcp-ru.md)
@@ -175,6 +175,23 @@ MVP (§25.1, M1–M12) закрыт: одно окно, один sandbox-ток�
 - одна бумага у двух брокеров сопоставляется по ISIN, но заявка проверяется по правилам целевого брокера;
 - обрыв Finam не останавливает котировки и заявки T-Invest (тест с имитацией отказа);
 - `cargo deny check licenses` чистый.
+
+**Состояние:** реализовано (ветка `feat/v2-5-finam-adapter`).
+
+| Состав | Реализация |
+| --- | --- |
+| Адаптер | Новый крейт `crates/adapter-finam` (`desk-adapter-finam`) реализует `BrokerAdapter` (`MarketDataProvider`, `AccountProvider`, `TradingProvider`, `OperationsProvider`). Транспорт — REST-шлюз Finam Trade API (`https://api.finam.ru`), который повторяет gRPC-сервисы; сборка не требует `protoc`. HTTPS — `reqwest` 0.13 + rustls с провайдером `ring` (без C-сборки aws-lc) |
+| Авторизация | Двухэтапная: секретный токен → JWT (`POST /v1/sessions`, `source_app_id` = `deskterminal.TradingDesk`); JWT кэшируется до `exp` и один раз обновляется при `401`. Секрет и JWT маскируются в `Debug`/`Display`. Токен читается из `SecretStore` (`DESK_TOKEN_<CONNECTION_ID>`, затем `FINAM_API_TOKEN` только для подключений Финама) и не пишется в `connections.json`, ответы и логи |
+| Endpoint | По умолчанию `https://api.finam.ru`; необязательный `endpoint` подключения (или `FINAM_API_BASE_URL`) — только `https://` либо `http://127.0.0.1`/`localhost` для локального mock |
+| Инструменты | `GET /v1/assets`, `/v1/assets/{symbol}`, `/v1/assets/{symbol}/params`. `CanonicalInstrumentKey` = ISIN + публичная площадка (MIC `MISX` → `MOEX`), иначе ticker + venue; `BrokerInstrumentRef.broker_symbol` = `ticker@mic` (`SBER@MISX`). Лот (`lot_size` / `trade_lot_size`), шаг цены (`min_step / 10^decimals`, иначе `price_step.step`) и валюта берутся у Финама |
+| Котировки | `/v1/instruments/{symbol}/quotes/latest`, `/orderbook`, `/bars` |
+| Счета и портфель | Счета из `POST /v1/sessions/details` (`account_ids`), портфель из `GET /v1/accounts/{account_id}` |
+| Заявки | `GET/POST /v1/accounts/{id}/orders`, `DELETE /v1/accounts/{id}/orders/{order_id}`. Количество Финама — в штуках: `qtyLots × lot`. Лимитная заявка, `TIME_IN_FORCE_DAY` |
+| Capabilities | `quotes`, `orderbook`, `candles`, `accounts`, `portfolio`, `orders`, `sandbox` = true (демо-счёт Финама работает на том же API и отображается как `sandbox`); `live_trading` = false (боевой режим в v2 не включается); `operations_history` = false (V2-6) |
+| Ошибки и circuit breaker | 400 → `InvalidArgument`, 401 → `Unauthenticated`, 403 → `PermissionDenied`, 404 → `NotFound`, 409 → `Rejected`, 429 → `Unavailable` + `reason=rateLimited`, 5xx → `Unavailable`, 504 → `Timeout`; ошибки помечены `brokerId=finam` и `connectionId`. Circuit breaker на подключение: после 3 подряд транспортных ошибок вызовы 15 с завершаются сразу `Unavailable` (`reason=circuitOpen`) |
+| Бэкенд, HTTP, MCP | `POST /api/connections` принимает `brokerId: "finam"`, `mode`, `label`, `token`, необязательные `clientId` и `endpoint`. `accountKey` = `connectionId:finam:accountId`. Счета, портфель, заявки, preview, place и cancel маршрутизируются по брокеру подключения. C1 действует и для Финама: `accountKey` обязателен для place/cancel, live выключен по умолчанию, несовпадение preview → `AccountMismatch`, журнал SQLite по `(accountKey, orderId)`. `accountKey=all` в `/api/portfolio`, `/api/orders` и MCP `get_portfolio`/`get_orders` возвращает сводку по всем счетам всех брокеров; ошибка одного подключения попадает в `errors` |
+| UI | `W-connections`: выбор брокера T-Invest / Финам, необязательные счёт и endpoint для Финама. Бейдж брокера в `TopBar`, строка брокера в `OrderTicket`, колонка «Брокер» в блоттере, «Все счета» в портфеле показывает позиции всех брокеров с колонкой брокера |
+| Проверка | 16 тестов `desk-adapter-finam` и 5 тестов `desk-backend` на локальном mock Finam REST; живой прогон с реальным токеном Финама не выполнялся |
 
 ### V2-6. Хранилище и движок аналитики
 

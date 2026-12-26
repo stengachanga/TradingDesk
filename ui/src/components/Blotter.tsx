@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useAccountState } from "@/lib/accounts";
+import { brokerLabel, brokerOfAccountKey, useAccountState } from "@/lib/accounts";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice } from "@/lib/quotes";
@@ -22,7 +22,29 @@ export type SandboxOrder = {
   status: string;
   cancellable: boolean;
   createdAt?: string | null;
+  brokerId?: string | null;
 };
+
+function orderBroker(order: SandboxOrder): string {
+  return order.brokerId ?? brokerOfAccountKey(order.accountKey) ?? "tinvest";
+}
+
+function BrokerBadge({ brokerId }: { brokerId: string }) {
+  return (
+    <span
+      data-testid="broker-badge"
+      data-broker={brokerId}
+      className={
+        "inline-block whitespace-nowrap rounded-sm border px-1 text-[10px] " +
+        (brokerId === "finam"
+          ? "border-[var(--color-accent)]/50 text-[var(--color-accent)]"
+          : "border-[var(--color-line)] text-[var(--color-muted)]")
+      }
+    >
+      {brokerLabel(brokerId)}
+    </span>
+  );
+}
 
 type OrdersResponse = {
   items?: SandboxOrder[];
@@ -126,11 +148,13 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
       const responses = await Promise.all(urls.map((u) => fetch(u)));
       const bodies = (await Promise.all(responses.map((r) => r.json()))) as OrdersResponse[];
       const failed = responses.findIndex((r, i) => !r.ok || isApiErrorBody(bodies[i]));
-      const response = failed >= 0 ? responses[failed] : responses[0];
+      // A failing account (e.g. Finam outage) must not hide orders of other brokers.
+      const okBodies = bodies.filter((b, i) => responses[i].ok && !isApiErrorBody(b));
       const body: OrdersResponse =
-        failed >= 0
+        okBodies.length === 0 && failed >= 0
           ? bodies[failed]
-          : { ...bodies[0], items: bodies.flatMap((b) => b.items ?? []) };
+          : { ...(okBodies[0] ?? {}), items: okBodies.flatMap((b) => b.items ?? []) };
+      const response = okBodies.length > 0 ? responses[0] : responses[Math.max(failed, 0)];
       if (!response.ok || isApiErrorBody(body)) {
         setError(
           extractApiError(
@@ -298,7 +322,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
             {selectedOrder.clientOrderId &&
               ` · clientId ${selectedOrder.clientOrderId}`}
             {" · счёт "}
-            {selectedOrder.accountId}
+            {brokerLabel(orderBroker(selectedOrder))} · {selectedOrder.accountId}
             {selectedOrder.avgFillPrice &&
               ` · ср. цена ${formatPrice(selectedOrder.avgFillPrice)}`}
           </span>
@@ -324,17 +348,18 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
               : "Нет заявок с выбранным статусом"}
           </p>
         ) : (
-          <table className="w-full border-collapse text-left font-mono text-[11px]">
+          <table className="w-full border-collapse whitespace-nowrap text-left font-mono text-[11px]">
             <thead className="sticky top-0 bg-[var(--color-panel)] text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
               <tr className="border-b border-[var(--color-line)]">
                 <th className="px-3 py-1.5 font-normal">Время</th>
+                <th className="px-2 py-1.5 font-normal">Брокер</th>
                 <th className="px-2 py-1.5 font-normal">Инструмент</th>
                 <th className="px-2 py-1.5 font-normal">Сторона</th>
                 <th className="px-2 py-1.5 font-normal">Тип</th>
                 <th className="px-2 py-1.5 font-normal text-right">Лоты</th>
                 <th className="px-2 py-1.5 font-normal text-right">Цена</th>
                 <th className="px-2 py-1.5 font-normal">Статус</th>
-                <th className="px-2 py-1.5 font-normal">ID</th>
+                <th className="min-w-10 px-2 py-1.5 font-normal">ID</th>
                 <th className="px-3 py-1.5 font-normal text-right">Действие</th>
               </tr>
             </thead>
@@ -356,6 +381,9 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                   >
                     <td className="px-3 py-1.5 text-[var(--color-muted)]">
                       {formatTime(order.createdAt)}
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <BrokerBadge brokerId={orderBroker(order)} />
                     </td>
                     <td className="px-2 py-1.5 text-[var(--color-text)]">
                       {order.ticker}

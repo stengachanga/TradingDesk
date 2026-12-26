@@ -12,7 +12,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v1.5.0 — MVP M1–M12 complete, план v2 в §25.1a, V2-1, V2-2, V2-3 и V2-4 реализованы)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v1.6.0 — MVP M1–M12 complete, план v2 в §25.1a, V2-1, V2-2, V2-3, V2-4 и V2-5 реализованы)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 14 tools, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
@@ -141,7 +141,7 @@ npx openspec validate --all --strict
 | `openspec/` | Spec review: active `openspec/specs/` and archived changes. |
 | `strategies/` | Future examples; not the engine. |
 
-All MVP milestones (**M1–M12**) are complete. v2 progress: V2-1 (multi-account domain) and V2-2 (flexible workspaces: `dockview-react` docking, widget registry `W-*`, colour link channels, presets, versioned layout in `localStorage` with export/import) and V2-3 (shared `desk-backend`, connection manager with OS keychain/env secret store, `/api/connections`, mandatory `accountKey` for place/cancel in HTTP and MCP, SQLite order journal, `W-connections` and account selector) and V2-4 (multi-monitor: native Tauri 2 windows `desk-win-*`, `window-layout.json` with disconnected-monitor fallback, shared `QuoteHub` with bounded per-window queues, cross-window colour-channel sync) are implemented. DOM UI, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
+All MVP milestones (**M1–M12**) are complete. v2 progress: V2-1 (multi-account domain) and V2-2 (flexible workspaces: `dockview-react` docking, widget registry `W-*`, colour link channels, presets, versioned layout in `localStorage` with export/import) and V2-3 (shared `desk-backend`, connection manager with OS keychain/env secret store, `/api/connections`, mandatory `accountKey` for place/cancel in HTTP and MCP, SQLite order journal, `W-connections` and account selector) and V2-4 (multi-monitor: native Tauri 2 windows `desk-win-*`, `window-layout.json` with disconnected-monitor fallback, shared `QuoteHub` with bounded per-window queues, cross-window colour-channel sync) and V2-5 (second broker: `desk-adapter-finam` over the Finam Trade API REST gateway with secret → JWT auth, ISIN-based cross-broker instrument mapping, Finam routing by `accountKey` in HTTP and MCP, broker badges and the «Все счета» multi-broker portfolio) are implemented. DOM UI, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
 
 ## License
 

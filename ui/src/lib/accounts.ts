@@ -133,10 +133,88 @@ export function brokerLabel(brokerId: string): string {
     case "tinvest":
       return "T-Invest";
     case "finam":
-      return "Finam";
+      return "Финам";
     case "alor":
       return "Alor";
     default:
       return brokerId;
   }
+}
+
+export type BrokerChoice = "tinvest" | "finam";
+
+export const BROKER_CHOICES: Array<{ id: BrokerChoice; label: string }> = [
+  { id: "tinvest", label: "T-Invest" },
+  { id: "finam", label: "Финам" },
+];
+
+/** Broker of an accountKey `connectionId:brokerId:accountId`. */
+export function brokerOfAccountKey(accountKey?: string | null): string | null {
+  if (!accountKey) return null;
+  const parts = accountKey.split(":");
+  return parts.length === 3 ? parts[1] : null;
+}
+
+export type ConnectionFormInput = {
+  connectionId: string;
+  brokerId: BrokerChoice;
+  label: string;
+  token: string;
+  clientId?: string;
+  endpoint?: string;
+};
+
+/** Body of POST /api/connections. Empty optional fields are omitted; the token is never stored by the UI. */
+export function buildConnectionRequest(input: ConnectionFormInput): Record<string, string> {
+  const body: Record<string, string> = {
+    connectionId: input.connectionId.trim(),
+    brokerId: input.brokerId,
+    mode: "sandbox",
+  };
+  if (input.label.trim()) body.label = input.label.trim();
+  if (input.token.trim()) body.token = input.token.trim();
+  if (input.brokerId === "finam") {
+    if (input.clientId?.trim()) body.clientId = input.clientId.trim();
+    if (input.endpoint?.trim()) body.endpoint = input.endpoint.trim();
+  }
+  return body;
+}
+
+/**
+ * Cross-broker canonical key (C5): ISIN + venue when ISIN is valid, else ticker + venue.
+ * Finam MIC `MISX` is the public venue `MOEX`, so SBER at T-Invest and SBER@MISX at
+ * Finam share `isin:RU0009029540@MOEX`.
+ */
+export function canonicalInstrumentKey(input: {
+  ticker: string;
+  venue?: string | null;
+  isin?: string | null;
+}): string {
+  const venue = publicVenue(input.venue ?? "MOEX");
+  const isin = (input.isin ?? "").trim().toUpperCase();
+  if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)) return `isin:${isin}@${venue}`;
+  return `tv:${input.ticker.trim().toUpperCase()}@${venue}`;
+}
+
+export function publicVenue(venueOrMic: string): string {
+  const v = venueOrMic.trim().toUpperCase();
+  return v === "MISX" || v === "TQBR" || v === "" ? "MOEX" : v;
+}
+
+/** Finam broker symbol `ticker@mic` for a public ticker + venue. */
+export function finamSymbol(ticker: string, venue?: string | null): string {
+  const t = ticker.trim().toUpperCase();
+  if (t.includes("@")) return t;
+  const v = publicVenue(venue ?? "MOEX");
+  return `${t}@${v === "MOEX" ? "MISX" : v}`;
+}
+
+/** Merge multi-account rows; rows keep their brokerId for badges. */
+export function mergeByAccount<T extends { accountKey?: string | null; brokerId?: string | null }>(
+  groups: T[][],
+): Array<T & { brokerId: string | null }> {
+  return groups.flat().map((row) => ({
+    ...row,
+    brokerId: row.brokerId ?? brokerOfAccountKey(row.accountKey),
+  }));
 }

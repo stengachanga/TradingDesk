@@ -8,8 +8,10 @@
 pub mod quote_hub;
 pub mod window_layout;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
+use desk_adapter_finam::{FinamAdapter, FinamOrderRow};
 use desk_adapter_tinvest::{
     cancel_sandbox_order_on_account, classify_adapter_error, list_sandbox_accounts,
     list_sandbox_orders, load_sandbox_portfolio, load_sandbox_token, load_share,
@@ -33,6 +35,8 @@ pub struct DeskBackend {
     pub journal: OrderJournal,
     /// Shared quote hub and cross-window link bus (V2-4).
     pub windows: quote_hub::WindowHub,
+    /// Finam adapters per connection (V2-5): keep the JWT cache and circuit breaker.
+    finam: Mutex<HashMap<String, (u64, String, Arc<FinamAdapter>)>>,
 }
 
 /// Parse an optional accountKey from JSON: string or object, empty = None.
@@ -67,6 +71,13 @@ pub fn missing_account_key(op: &str) -> ApiError {
     .with_detail("operation", op)
 }
 
+fn fingerprint(secret: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    secret.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn no_token(connection_id: &str) -> ApiError {
     ApiError::new(
         ErrorCode::Unauthenticated,
@@ -96,6 +107,7 @@ impl DeskBackend {
             manager,
             journal,
             windows: quote_hub::WindowHub::new(),
+            finam: Mutex::new(HashMap::new()),
         }
     }
 
@@ -106,6 +118,7 @@ impl DeskBackend {
             manager: ConnectionManager::new(None, secrets, legacy_live),
             journal: OrderJournal::memory(),
             windows: quote_hub::WindowHub::new(),
+            finam: Mutex::new(HashMap::new()),
         }
     }
 
@@ -153,14 +166,65 @@ impl DeskBackend {
 
     pub fn remove_connection(&self, connection_id: &str) -> Result<Value, ApiError> {
         self.manager.remove(connection_id.trim())?;
+        self.finam
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(connection_id.trim());
         Ok(json!({ "ok": true }))
     }
 
     fn token_for(&self, connection_id: &str) -> Result<String, ApiError> {
-        self.manager
-            .token(connection_id)
-            .map(|s| s.expose().to_string())
-            .ok_or_else(|| no_token(connection_id))
+        if let Some(secret) = self.manager.token(connection_id) {
+            return Ok(secret.expose().to_string());
+        }
+        // V2-5: FINAM_API_TOKEN is a fallback only for Finam connections.
+        if self
+            .manager
+            .get(connection_id)
+            .is_some_and(|c| c.broker_id == BrokerId::Finam)
+        {
+            if let Ok(value) = std::env::var(desk_adapter_finam::FINAM_TOKEN_ENV) {
+                if !value.trim().is_empty() {
+                    return Ok(value.trim().to_string());
+                }
+            }
+        }
+        Err(no_token(connection_id))
+    }
+
+    fn broker_of(&self, connection_id: &str) -> Option<BrokerId> {
+        self.manager.get(connection_id).map(|c| c.broker_id)
+    }
+
+    /// Cached Finam adapter for a connection. Rebuilt when the secret or endpoint changes.
+    fn finam_adapter(&self, connection_id: &str) -> Result<Arc<FinamAdapter>, ApiError> {
+        let conn = self
+            .manager
+            .get(connection_id)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Подключение не найдено."))?;
+        let token = self.token_for(connection_id)?;
+        let print = fingerprint(&token);
+        let endpoint = conn.endpoint.clone().unwrap_or_default();
+        let mut cache = self.finam.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((cached_print, cached_endpoint, existing)) = cache.get(connection_id) {
+            if *cached_print == print && *cached_endpoint == endpoint {
+                return Ok(existing.clone());
+            }
+        }
+        let adapter = Arc::new(
+            FinamAdapter::new(
+                conn.connection_id.clone(),
+                conn.mode,
+                token,
+                conn.endpoint.as_deref(),
+            )?
+            .with_account_hint(conn.client_id.clone()),
+        );
+        cache.insert(
+            connection_id.to_string(),
+            (print, endpoint, adapter.clone()),
+        );
+        Ok(adapter)
     }
 
     /// Resolve a read target. Without accountKey the default connection is used
@@ -216,6 +280,18 @@ impl DeskBackend {
                 }));
                 continue;
             };
+            if conn.broker_id == BrokerId::Finam {
+                match self.finam_accounts(&connection_id).await {
+                    Ok(rows) => items.extend(rows),
+                    Err(api) => errors.push(json!({
+                        "connectionId": connection_id,
+                        "brokerId": "finam",
+                        "code": api.code,
+                        "message": api.message,
+                    })),
+                }
+                continue;
+            }
             let result =
                 with_sandbox_token(token.expose().to_string(), list_sandbox_accounts()).await;
             match result {
@@ -264,6 +340,39 @@ impl DeskBackend {
         Ok(json!({ "items": items, "errors": errors }))
     }
 
+    /// Finam accounts of one connection, tagged like T-Invest rows.
+    async fn finam_accounts(&self, connection_id: &str) -> Result<Vec<Value>, ApiError> {
+        let conn = self
+            .manager
+            .get(connection_id)
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Подключение не найдено."))?;
+        let adapter = self.finam_adapter(connection_id)?;
+        let accounts = adapter
+            .accounts()
+            .await
+            .map_err(|e| e.with_detail("connectionId", connection_id))?;
+        let ids: Vec<String> = accounts.iter().map(|a| a.account_id.clone()).collect();
+        self.manager.register_accounts(connection_id, &ids);
+        let mut rows = Vec::new();
+        for account in accounts {
+            let key = AccountKey::new(
+                conn.connection_id.clone(),
+                BrokerId::Finam,
+                &account.account_id,
+            )?;
+            let mut value = serde_json::to_value(&account).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+                obj.insert("connectionId".into(), json!(connection_id));
+                obj.insert("brokerId".into(), json!("finam"));
+                obj.insert("mode".into(), json!(conn.mode));
+                obj.insert("liveTrading".into(), json!(self.manager.live_allowed(&key)));
+            }
+            rows.push(value);
+        }
+        Ok(rows)
+    }
+
     /// Resolve the accountKey of a read when the caller did not pass one:
     /// default connection + the account actually used.
     fn key_for_default(&self, account_id: &str) -> Option<String> {
@@ -278,6 +387,9 @@ impl DeskBackend {
         legacy_account_id: Option<&str>,
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
+        if self.broker_of(&target.connection_id) == Some(BrokerId::Finam) {
+            return self.finam_portfolio(&target).await;
+        }
         let snapshot = with_sandbox_token(
             target.token.clone(),
             load_sandbox_portfolio(target.account_id.as_deref()),
@@ -322,6 +434,113 @@ impl DeskBackend {
         Ok(value)
     }
 
+    async fn finam_portfolio(&self, target: &Target) -> Result<Value, ApiError> {
+        let adapter = self.finam_adapter(&target.connection_id)?;
+        let account_id = match &target.account_id {
+            Some(id) => id.clone(),
+            None => adapter
+                .accounts()
+                .await
+                .map_err(|e| e.with_detail("connectionId", &target.connection_id))?
+                .first()
+                .map(|a| a.account_id.clone())
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Счёт Финама не найден."))?,
+        };
+        let mut value = adapter
+            .portfolio_json(&account_id)
+            .await
+            .map_err(|e| e.with_detail("connectionId", &target.connection_id))?;
+        let key = AccountKey::parse(&format!("{}:finam:{}", target.connection_id, account_id))?;
+        self.manager
+            .register_accounts(&target.connection_id, std::slice::from_ref(&account_id));
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+            obj.insert("connectionId".into(), json!(target.connection_id));
+            obj.insert("brokerId".into(), json!("finam"));
+        }
+        Ok(value)
+    }
+
+    /// «Все счета»: portfolio snapshots of every account of every connection.
+    /// A failing connection is reported in `errors` and does not hide the others.
+    pub async fn portfolio_all(&self) -> Result<Value, ApiError> {
+        let accounts = self.accounts().await?;
+        let mut items = Vec::new();
+        let mut errors = accounts
+            .get("errors")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for account in accounts
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
+            let Some(key) = account
+                .get("accountKey")
+                .and_then(|v| v.as_str())
+                .and_then(|k| AccountKey::parse(k).ok())
+            else {
+                continue;
+            };
+            match self.portfolio(Some(&key), None).await {
+                Ok(snapshot) => items.push(snapshot),
+                Err(err) => errors.push(json!({
+                    "connectionId": key.connection_id().as_str(),
+                    "brokerId": key.broker_id(),
+                    "accountKey": key.to_canonical_string(),
+                    "code": err.code,
+                    "message": err.message,
+                })),
+            }
+        }
+        Ok(json!({ "scope": "all", "items": items, "errors": errors }))
+    }
+
+    /// «Все счета»: orders of every account of every connection, each tagged with brokerId.
+    pub async fn orders_all(
+        &self,
+        session: &(dyn Fn(Vec<SandboxOrder>, Option<&str>) -> Vec<SandboxOrder> + Sync),
+    ) -> Result<Value, ApiError> {
+        let accounts = self.accounts().await?;
+        let mut items = Vec::new();
+        let mut errors = accounts
+            .get("errors")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for account in accounts
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
+            let Some(key) = account
+                .get("accountKey")
+                .and_then(|v| v.as_str())
+                .and_then(|k| AccountKey::parse(k).ok())
+            else {
+                continue;
+            };
+            match self.orders(Some(&key), None, session).await {
+                Ok(snapshot) => {
+                    if let Some(rows) = snapshot.get("items").and_then(|v| v.as_array()) {
+                        items.extend(rows.iter().cloned());
+                    }
+                }
+                Err(err) => errors.push(json!({
+                    "connectionId": key.connection_id().as_str(),
+                    "brokerId": key.broker_id(),
+                    "accountKey": key.to_canonical_string(),
+                    "code": err.code,
+                    "message": err.message,
+                })),
+            }
+        }
+        Ok(json!({ "scope": "all", "items": items, "errors": errors }))
+    }
+
     /// Orders for the blotter: broker snapshot reconciled with the session blotter,
     /// plus cancelled orders from the shared SQLite journal.
     pub async fn orders(
@@ -331,6 +550,69 @@ impl DeskBackend {
         session: &(dyn Fn(Vec<SandboxOrder>, Option<&str>) -> Vec<SandboxOrder> + Sync),
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
+        if self.broker_of(&target.connection_id) == Some(BrokerId::Finam) {
+            return self.finam_orders(&target).await;
+        }
+        let mut value = self.tinvest_orders(&target, session).await?;
+        if let Some(rows) = value.get_mut("items").and_then(|v| v.as_array_mut()) {
+            for row in rows {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.entry("brokerId").or_insert(json!("tinvest"));
+                }
+            }
+        }
+        Ok(value)
+    }
+
+    async fn finam_orders(&self, target: &Target) -> Result<Value, ApiError> {
+        let adapter = self.finam_adapter(&target.connection_id)?;
+        let account_id = match &target.account_id {
+            Some(id) => id.clone(),
+            None => adapter
+                .accounts()
+                .await?
+                .first()
+                .map(|a| a.account_id.clone())
+                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Счёт Финама не найден."))?,
+        };
+        let key = AccountKey::parse(&format!("{}:finam:{}", target.connection_id, account_id))?;
+        self.manager
+            .register_accounts(&target.connection_id, std::slice::from_ref(&account_id));
+        let rows = adapter
+            .order_rows(&key)
+            .await
+            .map_err(|e| e.with_detail("connectionId", &target.connection_id))?;
+        let scope = key.to_canonical_string();
+        let mut items: Vec<Value> = rows.iter().map(|row| finam_row_json(row, &scope)).collect();
+        for row in self.journal.cancelled(Some(&scope)) {
+            if let Some(existing) = items
+                .iter_mut()
+                .find(|o| o.get("orderId").and_then(|v| v.as_str()) == Some(row.order_id.as_str()))
+            {
+                existing["status"] = json!("cancelled");
+                existing["cancellable"] = json!(false);
+                continue;
+            }
+            if let Ok(mut stored) = serde_json::from_str::<Value>(&row.payload) {
+                stored["status"] = json!("cancelled");
+                stored["cancellable"] = json!(false);
+                items.push(stored);
+            }
+        }
+        Ok(json!({
+            "items": items,
+            "accountKey": scope,
+            "connectionId": target.connection_id,
+            "brokerId": "finam",
+        }))
+    }
+
+    async fn tinvest_orders(
+        &self,
+        target: &Target,
+        session: &(dyn Fn(Vec<SandboxOrder>, Option<&str>) -> Vec<SandboxOrder> + Sync),
+    ) -> Result<Value, ApiError> {
+        let target = target.clone();
         let snapshot = with_sandbox_token(
             target.token.clone(),
             list_sandbox_orders(target.account_id.as_deref()),
@@ -431,6 +713,12 @@ impl DeskBackend {
             );
         }
         let (account_key, token) = self.preview_account(key.as_ref()).await?;
+        if account_key.broker_id() == BrokerId::Finam {
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self
+                .finam_preview(&account_key, &ticker, venue, side, qty_lots, &price)
+                .await;
+        }
         let share = with_sandbox_token(token, load_share(&ticker))
             .await
             .map_err(|err| {
@@ -454,6 +742,104 @@ impl DeskBackend {
             "brokerId": binding.broker_id,
             "mode": binding.mode,
             "liveTrading": self.manager.live_allowed(&account_key),
+        }))
+    }
+
+    /// Preview against Finam rules: lot, price step and currency come from Finam,
+    /// never from T-Invest. Nothing is sent to the exchange.
+    async fn finam_preview(
+        &self,
+        account_key: &AccountKey,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        qty_lots: u32,
+        price: &str,
+    ) -> Result<Value, ApiError> {
+        let connection_id = account_key.connection_id().as_str().to_string();
+        let adapter = self.finam_adapter(&connection_id)?;
+        let facts = adapter
+            .resolve_instrument(ticker, venue, Some(account_key.account_id()))
+            .await
+            .map_err(|e| {
+                e.with_detail("ticker", ticker)
+                    .with_detail("connectionId", &connection_id)
+            })?;
+        let lot = u32::try_from(facts.instrument.lot.max(1)).unwrap_or(1);
+        let step = facts
+            .instrument
+            .price_step
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default();
+        let outcome = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
+        let binding = self.manager.binding(account_key)?;
+        Ok(json!({
+            "ok": outcome.ok,
+            "dryRun": outcome.dry_run,
+            "side": side,
+            "notional": outcome.notional.as_ref().map(|value| value.as_str()),
+            "issues": outcome.issues,
+            "lot": facts.instrument.lot,
+            "priceStep": step,
+            "currency": facts.instrument.currency,
+            "commission": Option::<String>::None,
+            "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
+            "accountKey": account_key.to_canonical_string(),
+            "brokerId": binding.broker_id,
+            "mode": binding.mode,
+            "liveTrading": self.manager.live_allowed(account_key),
+            "brokerSymbol": facts.reference.broker_symbol,
+            "canonicalKey": facts.reference.canonical.to_canonical_string(),
+            "instrumentRef": facts.reference,
+        }))
+    }
+
+    /// Cross-broker instrument resolution for one account: canonical key + broker rules.
+    pub async fn resolve_instrument(
+        &self,
+        key: Option<&AccountKey>,
+        ticker: &str,
+        venue: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        if let Some(key) = key {
+            if key.broker_id() == BrokerId::Finam {
+                self.manager.route_read(Some(key))?;
+                let adapter = self.finam_adapter(key.connection_id().as_str())?;
+                let facts = adapter
+                    .resolve_instrument(ticker, venue, Some(key.account_id()))
+                    .await?;
+                return Ok(json!({
+                    "instrument": facts.instrument,
+                    "instrumentRef": facts.reference,
+                    "canonicalKey": facts.reference.canonical.to_canonical_string(),
+                    "brokerId": "finam",
+                    "accountKey": key.to_canonical_string(),
+                }));
+            }
+        }
+        let share = load_share(ticker)
+            .await
+            .map_err(|err| classify_adapter_error(&err, "get_instrument"))?;
+        let canonical = match key {
+            Some(_) | None => format!(
+                "tv:{}@{}",
+                share.ticker.to_ascii_uppercase(),
+                share.venue.to_ascii_uppercase()
+            ),
+        };
+        Ok(json!({
+            "instrument": {
+                "ticker": share.ticker,
+                "venue": share.venue,
+                "name": share.name,
+                "lot": share.lot,
+                "priceStep": share.price_step,
+                "currency": share.currency,
+            },
+            "canonicalKey": canonical,
+            "brokerId": "tinvest",
+            "accountKey": key.map(|k| k.to_canonical_string()),
         }))
     }
 
@@ -518,6 +904,22 @@ impl DeskBackend {
             .unwrap_or("")
             .to_string();
         let account_id = key.account_id().to_string();
+        if key.broker_id() == BrokerId::Finam {
+            let _ = token;
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            let client_order_id = body.get("clientOrderId").and_then(|v| v.as_str());
+            return self
+                .finam_place(
+                    &key,
+                    &ticker,
+                    venue,
+                    side,
+                    qty_lots,
+                    &price,
+                    client_order_id,
+                )
+                .await;
+        }
         let result = with_sandbox_token(token, async move {
             place_sandbox_limit_on_account(&account_id, &ticker, side, qty_lots, &price, live).await
         })
@@ -540,6 +942,56 @@ impl DeskBackend {
             Err(err) => Err(classify_adapter_error(&err, "place_order")
                 .with_detail("accountKey", &key.to_canonical_string())),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finam_place(
+        &self,
+        key: &AccountKey,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        qty_lots: u32,
+        price: &str,
+        client_order_id: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let connection_id = key.connection_id().as_str().to_string();
+        let adapter = self.finam_adapter(&connection_id)?;
+        adapter.set_live_opt_in(self.manager.live_allowed(key));
+        let facts = adapter
+            .resolve_instrument(ticker, venue, Some(key.account_id()))
+            .await
+            .map_err(|e| e.with_detail("accountKey", &key.to_canonical_string()))?;
+        let lot = u32::try_from(facts.instrument.lot.max(1)).unwrap_or(1);
+        let step = facts
+            .instrument
+            .price_step
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default();
+        let preview = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
+        if !preview.ok {
+            let mut v = serde_json::to_value(&preview).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+                obj.insert("brokerId".into(), json!("finam"));
+            }
+            return Ok(v);
+        }
+        let placed = adapter
+            .place_limit(key, &facts, side, qty_lots, price, client_order_id)
+            .await
+            .map_err(|e| e.with_detail("accountKey", &key.to_canonical_string()))?;
+        Ok(json!({
+            "dryRun": false,
+            "orderId": placed.order_id,
+            "side": side,
+            "status": desk_adapter_finam::order_status_label(placed.status),
+            "lotsRequested": qty_lots,
+            "lotsExecuted": 0,
+            "accountKey": key.to_canonical_string(),
+            "brokerId": "finam",
+        }))
     }
 
     /// Cancel on the explicit accountKey and journal the cancelled row.
@@ -566,6 +1018,48 @@ impl DeskBackend {
             );
         }
         before(&order_id);
+        if key.broker_id() == BrokerId::Finam {
+            let _ = (token, live);
+            let adapter = self.finam_adapter(key.connection_id().as_str())?;
+            adapter.set_live_opt_in(self.manager.live_allowed(&key));
+            let existing = adapter
+                .order_rows(&key)
+                .await
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.order_id == order_id));
+            adapter.cancel(&key, &order_id).await.map_err(|err| {
+                err.with_detail("orderId", &order_id)
+                    .with_detail("accountKey", &key.to_canonical_string())
+            })?;
+            let mut row = existing
+                .map(|r| finam_row_json(&r, &key.to_canonical_string()))
+                .unwrap_or_else(|| {
+                    json!({
+                        "orderId": order_id,
+                        "accountId": key.account_id(),
+                        "accountKey": key.to_canonical_string(),
+                        "brokerId": "finam",
+                        "ticker": "",
+                        "venue": "",
+                        "side": "unknown",
+                        "orderType": "limit",
+                        "qtyLots": 0,
+                        "filledQtyLots": 0,
+                        "currency": "",
+                    })
+                });
+            row["status"] = json!("cancelled");
+            row["cancellable"] = json!(false);
+            self.journal
+                .record_cancelled(&key.to_canonical_string(), &order_id, &row.to_string());
+            return Ok(json!({
+                "ok": true,
+                "dryRun": false,
+                "orderId": order_id,
+                "accountKey": key.to_canonical_string(),
+                "brokerId": "finam",
+            }));
+        }
         let account_id = key.account_id().to_string();
         let oid = order_id.clone();
         with_sandbox_token(token, async move {
@@ -609,6 +1103,15 @@ impl DeskBackend {
             "accountKey": key.to_canonical_string(),
         }))
     }
+}
+
+fn finam_row_json(row: &FinamOrderRow, account_key: &str) -> Value {
+    let mut v = serde_json::to_value(row).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("accountKey".into(), json!(account_key));
+        obj.insert("brokerId".into(), json!("finam"));
+    }
+    v
 }
 
 pub fn parse_side(value: Option<&Value>) -> Result<Side, ApiError> {

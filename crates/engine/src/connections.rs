@@ -35,6 +35,12 @@ pub struct StoredConnection {
     /// Explicit per-connection live opt-in. Default false (NFR-SEC-1).
     #[serde(default)]
     pub live_enabled: bool,
+    /// Optional broker API base URL override (V2-5, Finam). Not a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Optional broker account hint (V2-5, Finam `clientId`). Not a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 impl StoredConnection {
@@ -75,6 +81,10 @@ pub struct ConnectionView {
     pub live_trading: bool,
     /// ok | noToken
     pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 /// Input for POST /api/connections. The token is moved into the secret store.
@@ -90,6 +100,12 @@ pub struct NewConnection {
     pub label: Option<String>,
     #[serde(default)]
     pub token: Option<String>,
+    /// Optional API base URL (Finam). Defaults to the broker production gateway.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// Optional account hint (Finam client id).
+    #[serde(default, alias = "accountId")]
+    pub client_id: Option<String>,
 }
 
 impl std::fmt::Debug for NewConnection {
@@ -100,6 +116,8 @@ impl std::fmt::Debug for NewConnection {
             .field("mode", &self.mode)
             .field("label", &self.label)
             .field("token", &self.token.as_ref().map(|_| "***"))
+            .field("endpoint", &self.endpoint)
+            .field("client_id", &self.client_id)
             .finish()
     }
 }
@@ -134,6 +152,8 @@ fn default_connection() -> StoredConnection {
         label: profile.label,
         is_default: true,
         live_enabled: false,
+        endpoint: None,
+        client_id: None,
     }
 }
 
@@ -147,7 +167,7 @@ impl ConnectionManager {
                     if file.schema_version <= CONNECTIONS_SCHEMA_VERSION {
                         for item in file.connections {
                             if item.mode == AccountMode::Sandbox
-                                && item.broker_id == BrokerId::TInvest
+                                && matches!(item.broker_id, BrokerId::TInvest | BrokerId::Finam)
                             {
                                 connections.insert(item.connection_id.clone(), item);
                             }
@@ -231,6 +251,8 @@ impl ConnectionManager {
             live_enabled: item.live_enabled,
             live_trading,
             status: if source.is_some() { "ok" } else { "noToken" },
+            endpoint: item.endpoint.clone(),
+            client_id: item.client_id.clone(),
         }
     }
 
@@ -285,12 +307,34 @@ impl ConnectionManager {
             Some(raw) => BrokerId::parse(raw)?,
             None => BrokerId::TInvest,
         };
-        if broker != BrokerId::TInvest {
+        if !matches!(broker, BrokerId::TInvest | BrokerId::Finam) {
             return Err(invalid(
-                "В V2-3 поддерживаются только подключения T-Invest; другие брокеры появятся в V2-5/V2-8.",
+                "Поддерживаются подключения T-Invest и Финам; другие брокеры появятся в V2-8.",
             )
             .with_detail("field", "brokerId"));
         }
+        let endpoint = input
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(endpoint) = &endpoint {
+            let local = endpoint.starts_with("http://127.0.0.1")
+                || endpoint.starts_with("http://localhost");
+            if !(endpoint.starts_with("https://") || local) || endpoint.len() > 256 {
+                return Err(invalid(
+                    "endpoint должен начинаться с https:// (http:// только для локального mock).",
+                )
+                .with_detail("field", "endpoint"));
+            }
+        }
+        let client_id = input
+            .client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let mode = match input
             .mode
             .as_deref()
@@ -340,6 +384,8 @@ impl ConnectionManager {
             label,
             is_default: false,
             live_enabled: false,
+            endpoint,
+            client_id,
         };
         inner.guard.register_connection(&stored.profile())?;
         if let Some(token) = token {
@@ -572,6 +618,8 @@ mod tests {
             mode: Some("sandbox".into()),
             label: None,
             token: Some(token.into()),
+            endpoint: None,
+            client_id: None,
         })
         .unwrap()
     }
@@ -599,7 +647,9 @@ mod tests {
                 broker_id: None,
                 mode: None,
                 label: None,
-                token: Some("t.very-secret-token-123".into())
+                token: Some("t.very-secret-token-123".into()),
+                endpoint: None,
+                client_id: None,
             }
         );
         assert!(!dbg.contains("very-secret"));
@@ -654,6 +704,8 @@ mod tests {
                 mode: Some("live".into()),
                 label: None,
                 token: None,
+                endpoint: None,
+                client_id: None,
             })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::PermissionDenied);

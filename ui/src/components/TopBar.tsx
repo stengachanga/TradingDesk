@@ -17,7 +17,7 @@ function AccountSelector() {
       <span className="text-[var(--color-muted)]">Счёт</span>
       <select
         aria-label="Активный счёт"
-        className="h-6 max-w-[260px] rounded-sm border border-[var(--color-line)] bg-[var(--color-panel-2)] px-1 text-[11px]"
+        className="h-6 max-w-[168px] rounded-sm border border-[var(--color-line)] bg-[var(--color-panel-2)] px-1 text-[11px]"
         value={state.activeKey ?? ""}
         onChange={(event) => setActiveAccount(event.target.value || null)}
       >
@@ -28,6 +28,14 @@ function AccountSelector() {
           </option>
         ))}
       </select>
+      {active && (
+        <span
+          data-testid="topbar-broker"
+          className="whitespace-nowrap rounded-sm border border-[var(--color-line)] px-1 text-[10px] text-[var(--color-muted)]"
+        >
+          {brokerLabel(active.brokerId)}
+        </span>
+      )}
       {active && (
         <span
           className={
@@ -69,9 +77,9 @@ export function TopBar({ status, feed, tokenConfigured, children }: TopBarProps)
         </span>
       </div>
       {children}
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5">
         <AccountSelector />
-        <Badge variant="accent">Sandbox</Badge>
+        <Badge variant="accent" className="hidden 2xl:inline-flex">Sandbox</Badge>
         <Badge variant="live">
           {status.liveTrading ? "Sandbox live" : "Live off"}
         </Badge>
