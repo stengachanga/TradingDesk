@@ -743,3 +743,127 @@ impl AnalyticsParams {
         }
     }
 }
+
+impl DeskBackend {
+    /// Read-only summary of stored operations for the selected scope and period (V2-7, MCP
+    /// `get_operations_summary`). Uses the same filter validation as the HTTP analytics API.
+    pub async fn analytics_operations_summary(
+        &self,
+        p: &AnalyticsParams,
+    ) -> Result<Value, ApiError> {
+        use std::collections::BTreeMap;
+        let store = self.analytics.store()?;
+        let r = self.resolve(store, p)?;
+        let (scope, report, backend) = self.report(p).await?;
+        let from = r.from.map(fmt_date);
+        let to = r.to.map(fmt_date);
+        let ops = store.operations(Some(&r.keys)).map_err(storage_error)?;
+
+        #[derive(Default)]
+        struct Agg {
+            count: usize,
+            amount: Decimal,
+            inflow: Decimal,
+            outflow: Decimal,
+            fees: Decimal,
+        }
+        let mut by_kind: BTreeMap<&'static str, Agg> = BTreeMap::new();
+        let mut by_currency: BTreeMap<String, Agg> = BTreeMap::new();
+        let mut by_account: BTreeMap<String, usize> = BTreeMap::new();
+        let mut total = 0usize;
+        let mut first: Option<String> = None;
+        let mut last: Option<String> = None;
+        for op in &ops {
+            let date = op.date();
+            if from.as_deref().is_some_and(|f| date < f) || to.as_deref().is_some_and(|t| date > t)
+            {
+                continue;
+            }
+            total += 1;
+            if first.as_deref().is_none_or(|f| date < f) {
+                first = Some(date.to_string());
+            }
+            if last.as_deref().is_none_or(|l| date > l) {
+                last = Some(date.to_string());
+            }
+            *by_account.entry(op.account_key.clone()).or_default() += 1;
+            for agg in [
+                by_kind.entry(op.kind.as_str()).or_default(),
+                by_currency
+                    .entry(op.currency.to_ascii_uppercase())
+                    .or_default(),
+            ] {
+                agg.count += 1;
+                agg.amount += op.amount;
+                if op.amount.is_sign_negative() {
+                    agg.outflow += op.amount;
+                } else {
+                    agg.inflow += op.amount;
+                }
+                agg.fees += op.fee.abs();
+            }
+        }
+        let agg_json = |a: &Agg| {
+            json!({
+                "count": a.count,
+                "amount": money_str(a.amount),
+                "inflow": money_str(a.inflow),
+                "outflow": money_str(a.outflow),
+                "fees": money_str(a.fees),
+            })
+        };
+        let kinds: Vec<Value> = by_kind
+            .iter()
+            .map(|(kind, a)| {
+                let mut v = agg_json(a);
+                v["kind"] = json!(kind);
+                v
+            })
+            .collect();
+        let currencies: Vec<Value> = by_currency
+            .iter()
+            .map(|(cur, a)| {
+                let mut v = agg_json(a);
+                v["currency"] = json!(cur);
+                v
+            })
+            .collect();
+        let accounts: Vec<Value> = r
+            .keys
+            .iter()
+            .map(|k| json!({ "accountKey": k, "count": by_account.get(k).copied().unwrap_or(0) }))
+            .collect();
+        let sync: Vec<Value> = r
+            .keys
+            .iter()
+            .map(|k| {
+                let s = store.sync_state(k).ok().flatten();
+                json!({
+                    "accountKey": k,
+                    "lastSyncAt": s.as_ref().and_then(|s| s.last_sync_at.clone()),
+                    "lastOperationTime": s.as_ref().and_then(|s| s.last_operation_time.clone()),
+                    "operationsStatus": s.as_ref().and_then(|s| s.operations_status.clone()),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "scope": scope,
+            "accountKeys": r.keys,
+            "baseCurrency": r.base,
+            "period": report.period,
+            "operationsCount": total,
+            "firstOperationDate": first,
+            "lastOperationDate": last,
+            "byKind": kinds,
+            "byCurrency": currencies,
+            "byAccount": accounts,
+            "sync": sync,
+            "fxComplete": report.fx_complete,
+            "missingFx": report.missing_fx,
+            "notes": report.notes,
+            "storage": backend,
+            "asOf": now_utc().1,
+            "readOnly": true,
+        }))
+    }
+}

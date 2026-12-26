@@ -74,12 +74,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_exposes_all_14_spec_tools_without_asset_class_in_names() {
+    async fn tools_list_exposes_all_18_spec_tools_without_asset_class_in_names() {
         let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string();
         let resp = handle_line(&req, &test_ctx(false, false)).await.unwrap();
         let tools = resp.result.unwrap()["tools"].as_array().unwrap().clone();
-        assert_eq!(tools.len(), 14);
-        assert_eq!(tool_definitions().len(), 14);
+        assert_eq!(tools.len(), 18);
+        assert_eq!(tool_definitions().len(), 18);
 
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         for expected in [
@@ -354,3 +354,6 @@ mod v23_tests {
         assert!(!listed.contains("mcp-secret"));
     }
 }
+
+#[cfg(test)]
+mod analytics_tests;

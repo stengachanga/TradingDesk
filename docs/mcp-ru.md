@@ -191,3 +191,28 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 - `accountKey: "all"` в `get_portfolio` и `get_orders` возвращает сводку `{ scope: "all", items, errors }` по всем счетам всех брокеров (только чтение).
 - C1 без изменений: `place_order` и `cancel_order` без `accountKey` → `InvalidArgument` даже при `dryRun: true`; live выключен по умолчанию на каждом подключении Финама; несовпадение preview binding → `AccountMismatch`.
 - Токен Финама (`DESK_TOKEN_<CONNECTION_ID>` или `FINAM_API_TOKEN`) не возвращается инструментами.
+
+## 8. Аналитика портфеля (V2-7)
+
+Четыре инструмента только читают локальную историю SQLite через `desk-backend`; торговые действия и синхронизация ими не запускаются. Фильтры проверяются так же, как в HTTP API аналитики ([local-feed-api-ru.md](local-feed-api-ru.md) §8).
+
+| Tool | Результат | Дополнительные аргументы |
+| --- | --- | --- |
+| `get_portfolio_analytics` | То же, что `GET /api/analytics/summary`: `scope`, `navStart`, `navEnd`, `absolutePnl`, `twrPct`, `mwrPct`, `drawdown`, `risk`, `pnl`, `allocation`, `fxComplete`, `missingFx` | — |
+| `get_allocation` | То же, что `GET /api/analytics/allocation` | `topN` (1–100) |
+| `get_equity_curve` | То же, что `GET /api/analytics/equity-curve`: `points`, `drawdown`, `twrPct`, `benchmark` | `benchmark` |
+| `get_operations_summary` | `operationsCount`, `firstOperationDate`, `lastOperationDate`, `byKind`, `byCurrency`, `byAccount`, `sync`, `period`, `missingFx`, `readOnly: true` | — |
+
+Общие аргументы: `accountKey` (`connectionId:brokerId:accountId`, список через запятую или `all`), `accountKeys`, `from`, `to` (`YYYY-MM-DD`), `period` (`1m`, `3m`, `6m`, `ytd`, `1y`, `all`), `baseCurrency` (по умолчанию `RUB`). Без `accountKey` — все счета с локальной историей.
+
+```json
+{ "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+  "params": { "name": "get_portfolio_analytics", "arguments": { "accountKey": "all", "period": "1y", "baseCurrency": "RUB" } } }
+```
+
+```json
+{ "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+  "params": { "name": "get_operations_summary", "arguments": { "accountKey": "tinvest-sandbox-default:tinvest:acc-a", "from": "2026-01-01", "to": "2026-12-31" } } }
+```
+
+Недоступная метрика возвращается как `{ "value": null, "reason": "insufficientData" }` (или другая причина), отсутствующий курс — в `missingFx` с `fxComplete: false`. Ошибки: неизвестный `period`, неверная дата, `from` позже `to`, неверный `baseCurrency`, нестроковый аргумент, неизвестное поле, `topN` вне `get_allocation`, `benchmark` вне `get_equity_curve` → `InvalidArgument`; неизвестный `accountKey` → `NotFound`.
