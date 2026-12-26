@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "npm run dev --prefix ui",
     "build:ui": "npm run build --prefix ui",
-    "check:licenses": "node scripts/check-npm-licenses.mjs"
+    "check:licenses": "node scripts/check-npm-licenses.mjs",
+    "test:ui": "node --test ui/src/workspace/workspace.test.ts"
   },
   "devDependencies": {
     "@fission-ai/openspec": "^2.3.0"

@@ -60,3 +60,5 @@ jobs:
       - name: Typecheck and build UI
         run: npm run build
         working-directory: ui
+      - name: UI unit tests (workspaces)
+        run: npm run test:ui

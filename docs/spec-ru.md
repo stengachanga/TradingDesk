@@ -1,6 +1,6 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 1.2.0  
+**Версия документа:** 1.3.0  
 **Дата:** 27 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
@@ -59,6 +59,8 @@
 **Версия 1.1.0 (25 декабря 2026).** Добавлен план развития v2 (V2-1…V2-8): несколько мониторов, гибкие рабочие столы, несколько аккаунтов и брокеров, аналитика портфеля. План, граф зависимостей и разбор противоречий с архитектурой MVP — [docs/roadmap-v2-ru.md](roadmap-v2-ru.md). Кратко план включён в §25.1a, требования к производительности и надёжности v2 — в §26.8. Код и контракты MVP эта версия не меняет.
 
 **Версия 1.2.0 (27 декабря 2026).** Реализован этап V2-1 «Доменный фундамент мультиаккаунта»: в `desk-core` добавлены `BrokerId`, `ConnectionId`, `AccountKey` (`connectionId` + `brokerId` + `accountId`), `AccountMode`, `ConnectionProfile`, `AccountSummary`, `CanonicalInstrumentKey`, `BrokerInstrumentRef`, `AdapterCapabilities`, object-safe трейты `MarketDataProvider` / `AccountProvider` / `TradingProvider` / `OperationsProvider` / `BrokerAdapter` и поаккаунтный `AccountSafetyGuard` с `PreviewBinding`; `desk_engine::OmsStore` получил хранилище заявок по `AccountKey`; `desk-adapter-tinvest` реализует `BrokerAdapter` (`TInvestAdapter`). Внешние контракты HTTP и MCP не изменены; обязательный `accountKey` в торговых маршрутах — V2-3. Подробности — [docs/roadmap-v2-ru.md](roadmap-v2-ru.md), раздел V2-1.
+
+**Версия 1.3.0 (27 декабря 2026).** Реализован этап V2-2 «Гибкие рабочие столы в одном окне» (P2-1, P2-2): фиксированная сетка `App.tsx` заменена docking-раскладкой `dockview-react` (MIT). Типизированный реестр `ui/src/workspace/registry.ts` содержит виджеты MVP `W-watch`, `W-search`, `W-card`, `W-chart`, `W-ticket`, `W-blotter`, `W-portfolio`; любой из них добавляется через «+ Виджет», переносится, группируется во вкладку, меняет размер и закрывается. Цветовые каналы связи инструмента (`none`, `blue`, `green`, `amber`) задаются на панель; несколько графиков могут показывать разные тикеры и интервалы. Пресеты «Терминал MVP», «Скальпинг», «Портфель и аналитика» и «Сбросить раскладку». Раскладка хранится в `localStorage` как JSON `schemaVersion: 1` с отложенной записью и строгой проверкой; битый или неизвестный документ открывает «Терминал MVP», не удаляя сохранённое значение. Экспорт и импорт JSON не содержат токенов. Браузерный pop-out и плавающие группы `dockview` выключены (C2). Инварианты тикета §17.5 не изменены. Подробности — [docs/roadmap-v2-ru.md](roadmap-v2-ru.md), раздел V2-2.
 
 **Пустой список — успех.** `{ "items": [] }` не является ошибкой. Ошибка — отдельный конверт с `isError: true`.
 
@@ -969,7 +971,7 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 | ID | Этап | Требование | Сдано, когда | Зависит от | Состояние |
 | --- | --- | --- | --- | --- | --- |
 | V2-1 | Доменный фундамент мультиаккаунта | 3 | `BrokerId`, `ConnectionId`, `AccountKey`, `CanonicalInstrumentKey` + `BrokerInstrumentRef`, трейты `BrokerAdapter`, `AccountSafetyGuard`; текущие тесты без изменения контрактов | M1–M12 | реализовано |
-| V2-2 | Гибкие рабочие столы в одном окне (P2-1, P2-2) | 2 | `dockview-react` (MIT), `WidgetRegistry` виджетов MVP, цветовые группы, пресеты, `schemaVersion` и откат битого файла; браузерный pop-out выключен (C2) | M1–M12, параллельно с V2-1 | план |
+| V2-2 | Гибкие рабочие столы в одном окне (P2-1, P2-2) | 2 | `dockview-react` (MIT), `WidgetRegistry` виджетов MVP, цветовые группы, пресеты, `schemaVersion` и откат битого файла; браузерный pop-out выключен (C2) | M1–M12, параллельно с V2-1 | реализовано |
 | V2-3 | Единый бэкенд, подключения, Keychain, `accountKey` | 3 | Оркестрация вынесена из example `quote_feed.rs`; `/api/connections`; `place`/`cancel` без `accountKey` дают `InvalidArgument`, а не первый счёт; два подключения не смешивают OMS; снятые заявки видны после перезапуска и в `desk-mcp` | V2-1 | план |
 | V2-4 | Мультимонитор Tauri 2 | 1 | Нативные окна `desk-win-*`, один брокерский поток на все окна, синхронизация цветовых групп, окно с отключённого монитора возвращается на основной | V2-2, мягко V2-3 | план |
 | V2-5 | Второй брокер: Finam Trade API (gRPC) | 3 | Счета T-Invest и Finam в одном столе и блоттере; заявка проверяется по правилам целевого брокера; отказ Finam не останавливает T-Invest | V2-1, V2-3 | план |

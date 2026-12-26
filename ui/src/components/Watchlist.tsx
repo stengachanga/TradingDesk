@@ -13,6 +13,8 @@ type WatchlistProps = {
   selected: WatchlistRow;
   onSelect: (row: WatchlistRow) => void;
   onAddAndSelect: (row: WatchlistRow) => void;
+  /** Standalone search widget exists separately in a workspace (V2-2). */
+  showSearch?: boolean;
 };
 
 export function Watchlist({
@@ -23,9 +25,10 @@ export function Watchlist({
   selected,
   onSelect,
   onAddAndSelect,
+  showSearch = true,
 }: WatchlistProps) {
   return (
-    <aside className="flex min-h-0 flex-col border-b border-[var(--color-line)] bg-[var(--color-panel)] md:border-b-0 md:border-r">
+    <aside className="flex h-full min-h-0 flex-col border-b border-[var(--color-line)] bg-[var(--color-panel)] md:border-b-0 md:border-r">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--color-line)] px-3">
         <h1 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-muted)]">
           Watchlist
@@ -34,7 +37,7 @@ export function Watchlist({
           {feed === "live" ? "live" : feed === "loading" ? "loading" : "offline"}
         </span>
       </div>
-      <InstrumentSearch onAddAndSelect={onAddAndSelect} />
+      {showSearch && <InstrumentSearch onAddAndSelect={onAddAndSelect} />}
       {feedError && <ErrorBanner error={feedError} />}
       <div className="grid grid-cols-[1fr_auto_4.5rem_4.5rem] gap-x-2 px-3 py-1.5 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
         <span>Ticker</span>
