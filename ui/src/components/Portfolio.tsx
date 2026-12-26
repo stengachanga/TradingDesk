@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { setActiveAccount, useAccountState } from "@/lib/accounts";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice } from "@/lib/quotes";
@@ -6,6 +7,9 @@ import { cn } from "@/lib/utils";
 
 type Account = {
   accountId: string;
+  accountKey?: string;
+  connectionId?: string;
+  brokerId?: string;
   name: string;
   kind: string;
   brokerEnv: string;
@@ -79,6 +83,7 @@ function formatSigned(value?: string | null, suffix = ""): string {
 export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
+  const globalActiveKey = useAccountState().activeKey;
   const [snapshot, setSnapshot] = useState<PortfolioSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
@@ -95,17 +100,24 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
           setAccounts(nextAccounts);
         }
 
+        const globalKey = globalActiveKey;
+        const globalMatch = globalKey
+          ? nextAccounts.find((a) => a.accountKey === globalKey)?.accountId
+          : undefined;
         const effectiveId =
           accountOverride !== undefined
             ? accountOverride
-            : selectedAccountId || nextAccounts[0]?.accountId || "";
+            : globalMatch || selectedAccountId || nextAccounts[0]?.accountId || "";
         if (!selectedAccountId && effectiveId) {
           setSelectedAccountId(effectiveId);
         }
 
-        const url = effectiveId
-          ? `/api/portfolio?accountId=${encodeURIComponent(effectiveId)}`
-          : "/api/portfolio";
+        const keyForId = nextAccounts.find((a) => a.accountId === effectiveId)?.accountKey;
+        const url = keyForId
+          ? `/api/portfolio?accountKey=${encodeURIComponent(keyForId)}`
+          : effectiveId
+            ? `/api/portfolio?accountId=${encodeURIComponent(effectiveId)}`
+            : "/api/portfolio";
         const portResp = await fetch(url);
         const portBody = (await portResp.json()) as PortfolioSnapshot;
         if (!portResp.ok || isApiErrorBody(portBody)) {
@@ -131,7 +143,7 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
         if (!silent) setLoading(false);
       }
     },
-    [selectedAccountId],
+    [selectedAccountId, globalActiveKey],
   );
 
   useEffect(() => {
@@ -161,6 +173,8 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
                 onChange={(event) => {
                   const id = event.target.value;
                   setSelectedAccountId(id);
+                  const key = accounts.find((a) => a.accountId === id)?.accountKey;
+                  if (key) setActiveAccount(key);
                   void loadAll(id, false);
                 }}
                 className="rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-1.5 py-0.5 text-[11px] text-[var(--color-text)]"

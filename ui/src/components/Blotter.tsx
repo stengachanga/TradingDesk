@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAccountState } from "@/lib/accounts";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice } from "@/lib/quotes";
@@ -8,6 +9,7 @@ export type SandboxOrder = {
   orderId: string;
   clientOrderId?: string | null;
   accountId: string;
+  accountKey?: string | null;
   ticker: string;
   venue: string;
   side: string;
@@ -109,11 +111,26 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
+  const accountState = useAccountState();
+  const activeKey = accountState.activeKey;
+  const accountKeys = accountState.accounts.map((a) => a.accountKey).join(",");
+
   const loadOrders = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const response = await fetch("/api/orders");
-      const body = (await response.json()) as OrdersResponse;
+      // V2-3: a concrete active account scopes the blotter; «Все счета» merges every account.
+      const keys = activeKey ? [activeKey] : accountKeys ? accountKeys.split(",") : [];
+      const urls = keys.length
+        ? keys.map((k) => "/api/orders?accountKey=" + encodeURIComponent(k))
+        : ["/api/orders"];
+      const responses = await Promise.all(urls.map((u) => fetch(u)));
+      const bodies = (await Promise.all(responses.map((r) => r.json()))) as OrdersResponse[];
+      const failed = responses.findIndex((r, i) => !r.ok || isApiErrorBody(bodies[i]));
+      const response = failed >= 0 ? responses[failed] : responses[0];
+      const body: OrdersResponse =
+        failed >= 0
+          ? bodies[failed]
+          : { ...bodies[0], items: bodies.flatMap((b) => b.items ?? []) };
       if (!response.ok || isApiErrorBody(body)) {
         setError(
           extractApiError(
@@ -136,7 +153,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, []);
+  }, [activeKey, accountKeys]);
 
   useEffect(() => {
     void loadOrders(false);
@@ -186,7 +203,11 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
       const response = await fetch("/api/cancel", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ orderId }),
+        body: JSON.stringify({
+          orderId,
+          accountKey:
+            orders.find((o) => o.orderId === orderId)?.accountKey ?? activeKey ?? undefined,
+        }),
       });
       const body = (await response.json()) as CancelResponse;
       if (response.ok && body.ok) {

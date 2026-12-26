@@ -1,0 +1,697 @@
+//! Connection manager (V2-3): several named broker connections, per-connection
+//! live opt-in and accountKey routing through AccountSafetyGuard (C1).
+//!
+//! Only non-secret metadata is persisted (connections.json, atomic write).
+//! Tokens are kept in a SecretStore and never appear in profiles or views.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use desk_core::{
+    AccountKey, AccountMode, AccountSafetyGuard, ApiError, BrokerId, ConnectionId,
+    ConnectionProfile, ErrorCode, PreviewBinding,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::secrets::{LayeredSecretStore, Secret, SecretStore, DEFAULT_CONNECTION_ID};
+
+pub const CONNECTIONS_SCHEMA_VERSION: u32 = 1;
+
+fn invalid(message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::InvalidArgument, message)
+}
+
+/// Persisted connection metadata. Never contains a token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredConnection {
+    pub connection_id: ConnectionId,
+    pub broker_id: BrokerId,
+    pub mode: AccountMode,
+    pub label: String,
+    #[serde(default)]
+    pub is_default: bool,
+    /// Explicit per-connection live opt-in. Default false (NFR-SEC-1).
+    #[serde(default)]
+    pub live_enabled: bool,
+}
+
+impl StoredConnection {
+    pub fn profile(&self) -> ConnectionProfile {
+        ConnectionProfile {
+            connection_id: self.connection_id.clone(),
+            broker_id: self.broker_id,
+            mode: self.mode,
+            label: self.label.clone(),
+            is_default: self.is_default,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionsFile {
+    schema_version: u32,
+    connections: Vec<StoredConnection>,
+}
+
+/// Public view of a connection for HTTP/MCP. Never contains a token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionView {
+    pub connection_id: String,
+    pub broker_id: BrokerId,
+    pub mode: AccountMode,
+    pub label: String,
+    pub is_default: bool,
+    pub token_configured: bool,
+    /// memory | os-keychain | env, absent when no token.
+    pub token_source: Option<&'static str>,
+    pub secret_backend: &'static str,
+    /// Explicit opt-in of this connection.
+    pub live_enabled: bool,
+    /// Effective permission for sandbox placement (includes legacy flag on the default connection).
+    pub live_trading: bool,
+    /// ok | noToken
+    pub status: &'static str,
+}
+
+/// Input for POST /api/connections. The token is moved into the secret store.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewConnection {
+    pub connection_id: String,
+    #[serde(default)]
+    pub broker_id: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for NewConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewConnection")
+            .field("connection_id", &self.connection_id)
+            .field("broker_id", &self.broker_id)
+            .field("mode", &self.mode)
+            .field("label", &self.label)
+            .field("token", &self.token.as_ref().map(|_| "***"))
+            .finish()
+    }
+}
+
+/// Resolved routing target for one accountKey.
+#[derive(Clone, Debug)]
+pub struct RoutedAccount {
+    pub account_key: AccountKey,
+    pub connection: StoredConnection,
+}
+
+struct Inner {
+    connections: BTreeMap<ConnectionId, StoredConnection>,
+    guard: AccountSafetyGuard,
+    /// accountKey -> mode, registered lazily.
+    known_accounts: BTreeMap<AccountKey, AccountMode>,
+}
+
+pub struct ConnectionManager {
+    inner: Mutex<Inner>,
+    secrets: Arc<LayeredSecretStore>,
+    path: Option<PathBuf>,
+    legacy_live: bool,
+}
+
+fn default_connection() -> StoredConnection {
+    let profile = ConnectionProfile::default_tinvest_sandbox();
+    StoredConnection {
+        connection_id: profile.connection_id,
+        broker_id: profile.broker_id,
+        mode: profile.mode,
+        label: profile.label,
+        is_default: true,
+        live_enabled: false,
+    }
+}
+
+impl ConnectionManager {
+    /// Build a manager. path = None keeps metadata in memory only (tests).
+    pub fn new(path: Option<PathBuf>, secrets: Arc<LayeredSecretStore>, legacy_live: bool) -> Self {
+        let mut connections = BTreeMap::new();
+        if let Some(path) = &path {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(file) = serde_json::from_str::<ConnectionsFile>(&text) {
+                    if file.schema_version <= CONNECTIONS_SCHEMA_VERSION {
+                        for item in file.connections {
+                            if item.mode == AccountMode::Sandbox
+                                && item.broker_id == BrokerId::TInvest
+                            {
+                                connections.insert(item.connection_id.clone(), item);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let default_id = ConnectionId::default_tinvest_sandbox();
+        connections
+            .entry(default_id)
+            .or_insert_with(default_connection);
+        if let Some(item) = connections.get_mut(&ConnectionId::default_tinvest_sandbox()) {
+            item.is_default = true;
+        }
+        let mut guard = AccountSafetyGuard::new();
+        for item in connections.values() {
+            let _ = guard.register_connection(&item.profile());
+            if item.live_enabled {
+                let _ = guard.set_connection_live_opt_in(&item.connection_id, true);
+            }
+        }
+        guard.apply_legacy_tinvest_sandbox_live(legacy_live);
+        Self {
+            inner: Mutex::new(Inner {
+                connections,
+                guard,
+                known_accounts: BTreeMap::new(),
+            }),
+            secrets,
+            path,
+            legacy_live,
+        }
+    }
+
+    pub fn secrets(&self) -> &Arc<LayeredSecretStore> {
+        &self.secrets
+    }
+
+    pub fn legacy_live(&self) -> bool {
+        self.legacy_live
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn persist(&self, inner: &Inner) {
+        let Some(path) = &self.path else { return };
+        let file = ConnectionsFile {
+            schema_version: CONNECTIONS_SCHEMA_VERSION,
+            connections: inner.connections.values().cloned().collect(),
+        };
+        let Ok(text) = serde_json::to_string_pretty(&file) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    fn view(&self, item: &StoredConnection, inner: &Inner) -> ConnectionView {
+        let id = item.connection_id.as_str();
+        let source = self.secrets.source(id);
+        let live_trading = item.live_enabled
+            || (item.is_default && self.legacy_live && item.mode == AccountMode::Sandbox);
+        let _ = inner;
+        ConnectionView {
+            connection_id: id.to_string(),
+            broker_id: item.broker_id,
+            mode: item.mode,
+            label: item.label.clone(),
+            is_default: item.is_default,
+            token_configured: source.is_some(),
+            token_source: source,
+            secret_backend: self.secrets.writable_backend(),
+            live_enabled: item.live_enabled,
+            live_trading,
+            status: if source.is_some() { "ok" } else { "noToken" },
+        }
+    }
+
+    pub fn list(&self) -> Vec<ConnectionView> {
+        let inner = self.lock();
+        let mut items: Vec<ConnectionView> = inner
+            .connections
+            .values()
+            .map(|c| self.view(c, &inner))
+            .collect();
+        items.sort_by(|a, b| {
+            b.is_default
+                .cmp(&a.is_default)
+                .then(a.connection_id.cmp(&b.connection_id))
+        });
+        items
+    }
+
+    pub fn connections(&self) -> Vec<StoredConnection> {
+        self.lock().connections.values().cloned().collect()
+    }
+
+    pub fn get(&self, connection_id: &str) -> Option<StoredConnection> {
+        self.lock()
+            .connections
+            .values()
+            .find(|c| c.connection_id.as_str() == connection_id)
+            .cloned()
+    }
+
+    /// Number of configured connections.
+    pub fn len(&self) -> usize {
+        self.lock().connections.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn token(&self, connection_id: &str) -> Option<Secret> {
+        self.secrets.get(connection_id).ok().flatten()
+    }
+
+    pub fn add(&self, input: NewConnection) -> Result<ConnectionView, ApiError> {
+        let connection_id = ConnectionId::parse(input.connection_id.trim())?;
+        let broker = match input
+            .broker_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => BrokerId::parse(raw)?,
+            None => BrokerId::TInvest,
+        };
+        if broker != BrokerId::TInvest {
+            return Err(invalid(
+                "В V2-3 поддерживаются только подключения T-Invest; другие брокеры появятся в V2-5/V2-8.",
+            )
+            .with_detail("field", "brokerId"));
+        }
+        let mode = match input
+            .mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some("sandbox") | None => AccountMode::Sandbox,
+            Some(_) => {
+                return Err(ApiError::new(
+                    ErrorCode::PermissionDenied,
+                    "Боевой режим подключений в v2 не включается: доступен только sandbox.",
+                )
+                .with_detail("field", "mode"));
+            }
+        };
+        if connection_id.is_default_tinvest_sandbox() {
+            return Err(invalid(
+                "Подключение по умолчанию уже существует; задайте другой connectionId.",
+            )
+            .with_detail("field", "connectionId"));
+        }
+        let token = input
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(Secret::new);
+        let label = input
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(connection_id.as_str())
+            .to_string();
+        let mut inner = self.lock();
+        if inner.connections.contains_key(&connection_id) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Подключение с таким connectionId уже существует.",
+            )
+            .with_detail("field", "connectionId"));
+        }
+        let stored = StoredConnection {
+            connection_id: connection_id.clone(),
+            broker_id: broker,
+            mode,
+            label,
+            is_default: false,
+            live_enabled: false,
+        };
+        inner.guard.register_connection(&stored.profile())?;
+        if let Some(token) = token {
+            self.secrets
+                .set(connection_id.as_str(), &token)
+                .map_err(|_| ApiError::new(ErrorCode::Internal, "Не удалось сохранить токен."))?;
+        }
+        inner.connections.insert(connection_id, stored.clone());
+        self.persist(&inner);
+        Ok(self.view(&stored, &inner))
+    }
+
+    pub fn remove(&self, connection_id: &str) -> Result<(), ApiError> {
+        let id = ConnectionId::parse(connection_id)?;
+        if id.is_default_tinvest_sandbox() {
+            return Err(invalid("Подключение по умолчанию нельзя удалить."));
+        }
+        let mut inner = self.lock();
+        if inner.connections.remove(&id).is_none() {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                "Подключение не найдено.",
+            ));
+        }
+        inner
+            .known_accounts
+            .retain(|key, _| key.connection_id() != &id);
+        let _ = self.secrets.delete(id.as_str());
+        self.persist(&inner);
+        Ok(())
+    }
+
+    /// Per-connection live opt-in. Never affects other connections.
+    pub fn set_live(&self, connection_id: &str, enabled: bool) -> Result<ConnectionView, ApiError> {
+        let id = ConnectionId::parse(connection_id)?;
+        let mut inner = self.lock();
+        if !inner.connections.contains_key(&id) {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                "Подключение не найдено.",
+            ));
+        }
+        inner.guard.set_connection_live_opt_in(&id, enabled)?;
+        let item = inner.connections.get_mut(&id).expect("checked");
+        item.live_enabled = enabled;
+        let item = item.clone();
+        self.persist(&inner);
+        Ok(self.view(&item, &inner))
+    }
+
+    /// Remember accounts discovered from the broker so the guard can check them.
+    pub fn register_accounts(&self, connection_id: &str, account_ids: &[String]) {
+        let Ok(id) = ConnectionId::parse(connection_id) else {
+            return;
+        };
+        let mut inner = self.lock();
+        let Some(conn) = inner.connections.get(&id).cloned() else {
+            return;
+        };
+        for account_id in account_ids {
+            if let Ok(key) = AccountKey::new(id.clone(), conn.broker_id, account_id) {
+                if inner.guard.register_account(&key, conn.mode).is_ok() {
+                    inner.known_accounts.insert(key, conn.mode);
+                }
+            }
+        }
+    }
+
+    fn ensure_account(inner: &mut Inner, key: &AccountKey) -> Result<StoredConnection, ApiError> {
+        let conn = inner
+            .connections
+            .get(key.connection_id())
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    "Подключение accountKey не зарегистрировано.",
+                )
+                .with_detail("accountKey", key.to_canonical_string())
+            })?;
+        if conn.broker_id != key.broker_id() {
+            return Err(ApiError::new(
+                ErrorCode::AccountMismatch,
+                "brokerId в accountKey не совпадает с брокером подключения.",
+            )
+            .with_detail("accountKey", key.to_canonical_string()));
+        }
+        inner.guard.register_account(key, conn.mode)?;
+        inner.known_accounts.insert(key.clone(), conn.mode);
+        Ok(conn)
+    }
+
+    /// Parse an accountKey string (canonical or object already parsed).
+    pub fn parse_account_key(&self, raw: &str) -> Result<AccountKey, ApiError> {
+        AccountKey::parse(raw)
+    }
+
+    /// Route a read request. None means "all accounts" (legacy default behaviour
+    /// is kept by the caller for the default connection).
+    pub fn route_read(&self, key: Option<&AccountKey>) -> Result<Option<RoutedAccount>, ApiError> {
+        let Some(key) = key else { return Ok(None) };
+        let mut inner = self.lock();
+        let connection = Self::ensure_account(&mut inner, key)?;
+        Ok(Some(RoutedAccount {
+            account_key: key.clone(),
+            connection,
+        }))
+    }
+
+    /// Gate for place/cancel: missing key is InvalidArgument, never the first account.
+    /// Returns LiveDisabled when this account's connection has no opt-in.
+    pub fn require_trade(&self, key: Option<&AccountKey>) -> Result<RoutedAccount, ApiError> {
+        let Some(key) = key else {
+            return Err(invalid(
+                "Для place и cancel обязателен accountKey (connectionId:brokerId:accountId).",
+            )
+            .with_detail("field", "accountKey"));
+        };
+        let mut inner = self.lock();
+        let connection = Self::ensure_account(&mut inner, key)?;
+        inner.guard.require_live_allowed(Some(key))?;
+        Ok(RoutedAccount {
+            account_key: key.clone(),
+            connection,
+        })
+    }
+
+    /// Resolve an account for preview (no live gate: preview is dry-run).
+    pub fn resolve_preview_account(
+        &self,
+        key: Option<&AccountKey>,
+    ) -> Result<RoutedAccount, ApiError> {
+        let mut inner = self.lock();
+        let key = match key {
+            Some(key) => key.clone(),
+            None => {
+                return Err(invalid("preview без accountKey").with_detail("field", "accountKey"));
+            }
+        };
+        let connection = Self::ensure_account(&mut inner, &key)?;
+        Ok(RoutedAccount {
+            account_key: key,
+            connection,
+        })
+    }
+
+    pub fn binding(&self, key: &AccountKey) -> Result<PreviewBinding, ApiError> {
+        let mut inner = self.lock();
+        Self::ensure_account(&mut inner, key)?;
+        inner.guard.preview_binding(key)
+    }
+
+    /// Whether live placement is allowed on this account right now.
+    pub fn live_allowed(&self, key: &AccountKey) -> bool {
+        let mut inner = self.lock();
+        if Self::ensure_account(&mut inner, key).is_err() {
+            return false;
+        }
+        inner.guard.live_allowed(key).unwrap_or(false)
+    }
+
+    /// Default connection token configured?
+    pub fn default_token_configured(&self) -> bool {
+        self.secrets.source(DEFAULT_CONNECTION_ID).is_some()
+    }
+}
+
+/// Data directory for connections.json and the SQLite journal.
+/// DESK_DATA_DIR overrides; otherwise a per-user directory.
+pub fn data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("DESK_DATA_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir.trim());
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(base) = std::env::var("LOCALAPPDATA") {
+            return Path::new(&base).join("TradingDesk");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return Path::new(&home)
+                .join("Library")
+                .join("Application Support")
+                .join("TradingDesk");
+        }
+    }
+    if let Ok(base) = std::env::var("XDG_DATA_HOME") {
+        if !base.trim().is_empty() {
+            return Path::new(&base).join("tradingdesk");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return Path::new(&home)
+            .join(".local")
+            .join("share")
+            .join("tradingdesk");
+    }
+    std::env::temp_dir().join("tradingdesk")
+}
+
+pub fn connections_path() -> PathBuf {
+    data_dir().join("connections.json")
+}
+
+pub fn journal_path() -> PathBuf {
+    data_dir().join("desk.sqlite")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::EnvSecretStore;
+
+    fn manager() -> ConnectionManager {
+        ConnectionManager::new(
+            None,
+            Arc::new(LayeredSecretStore::memory_and_env(EnvSecretStore::new())),
+            false,
+        )
+    }
+
+    fn add(m: &ConnectionManager, id: &str, token: &str) -> ConnectionView {
+        m.add(NewConnection {
+            connection_id: id.into(),
+            broker_id: Some("tinvest".into()),
+            mode: Some("sandbox".into()),
+            label: None,
+            token: Some(token.into()),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn default_connection_exists_and_live_is_off() {
+        let m = manager();
+        let list = m.list();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].is_default);
+        assert!(!list[0].live_enabled);
+    }
+
+    #[test]
+    fn views_never_contain_tokens() {
+        let m = manager();
+        let view = add(&m, "second", "t.very-secret-token-123");
+        let json = serde_json::to_string(&m.list()).unwrap();
+        assert!(!json.contains("very-secret"));
+        assert!(view.token_configured);
+        let dbg = format!(
+            "{:?}",
+            NewConnection {
+                connection_id: "x".into(),
+                broker_id: None,
+                mode: None,
+                label: None,
+                token: Some("t.very-secret-token-123".into())
+            }
+        );
+        assert!(!dbg.contains("very-secret"));
+    }
+
+    #[test]
+    fn place_without_account_key_is_invalid_argument() {
+        let m = manager();
+        let err = m.require_trade(None).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn live_opt_in_is_isolated_between_connections() {
+        let m = manager();
+        add(&m, "second", "tok-second");
+        m.set_live("second", true).unwrap();
+        let second = AccountKey::parse("second:tinvest:acc1").unwrap();
+        let default = AccountKey::parse("tinvest-sandbox-default:tinvest:acc1").unwrap();
+        assert!(m.require_trade(Some(&second)).is_ok());
+        let err = m.require_trade(Some(&default)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::LiveDisabled);
+        m.set_live("second", false).unwrap();
+        m.set_live(DEFAULT_CONNECTION_ID, true).unwrap();
+        assert!(m.require_trade(Some(&default)).is_ok());
+        let err = m.require_trade(Some(&second)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::LiveDisabled);
+    }
+
+    #[test]
+    fn unknown_connection_is_not_found_and_wrong_broker_mismatches() {
+        let m = manager();
+        let missing = AccountKey::parse("ghost:tinvest:acc1").unwrap();
+        assert_eq!(
+            m.require_trade(Some(&missing)).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        let wrong = AccountKey::parse("tinvest-sandbox-default:finam:acc1").unwrap();
+        assert_eq!(
+            m.route_read(Some(&wrong)).unwrap_err().code,
+            ErrorCode::AccountMismatch
+        );
+    }
+
+    #[test]
+    fn live_mode_connections_are_refused() {
+        let m = manager();
+        let err = m
+            .add(NewConnection {
+                connection_id: "battle".into(),
+                broker_id: None,
+                mode: Some("live".into()),
+                label: None,
+                token: None,
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn metadata_persists_without_tokens() {
+        let dir = std::env::temp_dir().join(format!("desk-conn-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("connections.json");
+        let secrets = Arc::new(LayeredSecretStore::memory_and_env(EnvSecretStore::new()));
+        {
+            let m = ConnectionManager::new(Some(path.clone()), secrets.clone(), false);
+            add(&m, "persist-me", "t.persisted-secret-xyz");
+            m.set_live("persist-me", true).unwrap();
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("persisted-secret"));
+        let m = ConnectionManager::new(Some(path.clone()), secrets, false);
+        let restored = m.get("persist-me").unwrap();
+        assert!(restored.live_enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_flag_only_unlocks_default_connection() {
+        let m = ConnectionManager::new(
+            None,
+            Arc::new(LayeredSecretStore::memory_and_env(EnvSecretStore::new())),
+            true,
+        );
+        add(&m, "second", "tok");
+        let default = AccountKey::parse("tinvest-sandbox-default:tinvest:acc1").unwrap();
+        let second = AccountKey::parse("second:tinvest:acc1").unwrap();
+        assert!(m.require_trade(Some(&default)).is_ok());
+        assert_eq!(
+            m.require_trade(Some(&second)).unwrap_err().code,
+            ErrorCode::LiveDisabled
+        );
+    }
+}

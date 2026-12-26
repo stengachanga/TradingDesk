@@ -47,7 +47,7 @@ function memoryStorage(initial?: string): StorageLike & { data: Map<string, stri
 }
 
 describe("widget registry", () => {
-  it("registers all seven MVP widgets with Russian titles", () => {
+  it("registers all MVP and V2-3 widgets with Russian titles", () => {
     assert.deepEqual([...WIDGET_IDS], [
       "W-watch",
       "W-search",
@@ -56,8 +56,9 @@ describe("widget registry", () => {
       "W-ticket",
       "W-blotter",
       "W-portfolio",
+      "W-connections",
     ]);
-    assert.equal(WIDGET_LIST.length, 7);
+    assert.equal(WIDGET_LIST.length, 8);
     for (const meta of WIDGET_LIST) {
       assert.equal(meta.id, WIDGET_REGISTRY[meta.id].id);
       assert.match(meta.title, /[А-Яа-яЁё]/);
@@ -88,7 +89,8 @@ describe("presets", () => {
   it("default preset contains every MVP widget and tabs blotter with portfolio", () => {
     const layout = buildPresetLayout(PRESETS[DEFAULT_PRESET_ID]);
     const widgets = Object.values(layout.panels).map((p) => p.contentComponent);
-    for (const id of WIDGET_IDS) assert.ok(widgets.includes(id), id);
+    for (const id of WIDGET_IDS.filter((w) => w !== "W-connections"))
+      assert.ok(widgets.includes(id), id);
     const root = layout.grid.root as { type: string; data: unknown };
     assert.equal(root.type, "branch");
     const json = JSON.stringify(layout);

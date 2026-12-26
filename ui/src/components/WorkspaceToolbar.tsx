@@ -42,7 +42,7 @@ export function WorkspaceToolbar({
   return (
     <div className="flex items-center gap-1.5" data-testid="workspace-toolbar">
       <label className="flex items-center gap-1 text-[11px] text-[var(--color-muted)]">
-        <span className="hidden lg:inline">Рабочий стол</span>
+        <span className="hidden whitespace-nowrap lg:inline">Рабочий стол</span>
         <select
           aria-label="Пресет рабочего стола"
           data-testid="preset-select"

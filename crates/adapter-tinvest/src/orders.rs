@@ -5,7 +5,7 @@ use desk_core::{
     allow_sandbox_place, decimal_from_units_nano, decimal_to_units_nano,
     preview_limit_order_with_side, venue_from_class_code, PlaceBlock, PreviewOutcome, Side,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tonic::Request;
 
 use crate::api::sandbox_service_client::SandboxServiceClient;
@@ -27,7 +27,7 @@ pub struct PlacedOrder {
     pub lots_executed: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxOrder {
     pub order_id: String,
@@ -484,4 +484,111 @@ mod tests {
         );
         assert_eq!(format_utc_timestamp(-1), None);
     }
+}
+
+/// Place a sandbox limit order on an explicit account (V2-3).
+///
+/// Unlike [`place_sandbox_limit`], this never picks the first account of the
+/// token: the caller passes the account resolved from `accountKey`.
+#[allow(deprecated)]
+pub async fn place_sandbox_limit_on_account(
+    account_id: &str,
+    ticker: &str,
+    side: Side,
+    qty_lots: u32,
+    price: &str,
+    live_opt_in: bool,
+) -> Result<Result<PlacedOrder, PreviewOutcome>, String> {
+    if let Err(block) = allow_sandbox_place(live_opt_in, false) {
+        return Ok(Err(blocked(block)));
+    }
+    let account_id = account_id.trim();
+    if account_id.is_empty() {
+        return Err("InvalidArgument".to_string());
+    }
+    let share = load_share(ticker).await?;
+    let lot = u32::try_from(share.lot).unwrap_or(0);
+    let preview = preview_limit_order_with_side(side, qty_lots, price, &share.price_step, lot);
+    if !preview.ok {
+        return Ok(Err(preview));
+    }
+    let (units, nano) = decimal_to_units_nano(price).map_err(|_| "InvalidArgument".to_string())?;
+    if units < 0 || nano < 0 {
+        return Ok(Err(blocked_message(
+            "InvalidArgument",
+            "Цена лимитной заявки должна быть положительной.",
+        )));
+    }
+    let token = crate::load_sandbox_token()?;
+    let channel = sandbox_channel()
+        .await
+        .map_err(|err| format!("channel: {err}"))?;
+    let mut sandbox =
+        SandboxServiceClient::with_interceptor(channel, InvestHeaders::sandbox(token));
+    let posted = sandbox
+        .post_sandbox_order(Request::new(PostOrderRequest {
+            figi: None,
+            quantity: i64::from(qty_lots),
+            price: Some(Quotation { units, nano }),
+            direction: order_direction(side),
+            account_id: account_id.to_string(),
+            order_type: OrderType::Limit as i32,
+            order_id: new_client_order_id(),
+            instrument_id: format!("{ticker}_TQBR"),
+            time_in_force: TimeInForceType::TimeInForceDay as i32,
+            price_type: 0,
+            confirm_margin_trade: false,
+        }))
+        .await;
+    let response = match posted {
+        Ok(response) => response.into_inner(),
+        Err(status) => {
+            let message = brief(status.message());
+            if message.contains("30099") {
+                return Ok(Err(blocked_message(
+                    "Rejected",
+                    "Цена вне допустимого диапазона инструмента. Заявка не стоит в книге.",
+                )));
+            }
+            return Err(format!("place {message}"));
+        }
+    };
+    Ok(Ok(PlacedOrder {
+        dry_run: false,
+        order_id: response.order_id,
+        side,
+        status: execution_status_name(response.execution_report_status).to_string(),
+        lots_requested: response.lots_requested,
+        lots_executed: response.lots_executed,
+    }))
+}
+
+/// Cancel a sandbox order on an explicit account (V2-3). Never picks the first account.
+pub async fn cancel_sandbox_order_on_account(
+    account_id: &str,
+    order_id: &str,
+    live_opt_in: bool,
+) -> Result<(), String> {
+    allow_sandbox_place(live_opt_in, false).map_err(|block| match block {
+        PlaceBlock::LiveDisabled => "LiveDisabled".to_string(),
+        PlaceBlock::ProductionDisabled => "ProductionDisabled".to_string(),
+    })?;
+    if order_id.trim().is_empty() || account_id.trim().is_empty() {
+        return Err("InvalidArgument".to_string());
+    }
+    let token = crate::load_sandbox_token()?;
+    let channel = sandbox_channel()
+        .await
+        .map_err(|err| format!("channel: {err}"))?;
+    let mut sandbox =
+        SandboxServiceClient::with_interceptor(channel, InvestHeaders::sandbox(token));
+    sandbox
+        .cancel_sandbox_order(Request::new(CancelOrderRequest {
+            account_id: account_id.trim().to_string(),
+            order_id: order_id.trim().to_string(),
+            order_id_type: None,
+        }))
+        .await
+        .map_err(|status| format!("cancel {}", status.code()))?;
+    Ok(())
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { StatusBar } from "@/components/StatusBar";
 import { TopBar } from "@/components/TopBar";
+import { refreshAccounts } from "@/lib/accounts";
 import { WorkspaceToolbar } from "@/components/WorkspaceToolbar";
 import {
   WorkspaceDock,
@@ -48,6 +49,12 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  useEffect(() => {
+    void refreshAccounts();
+    const timer = window.setInterval(() => void refreshAccounts(), 10000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {

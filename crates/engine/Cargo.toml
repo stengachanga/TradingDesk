@@ -9,3 +9,7 @@ description = "Thin OMS, market-data bus, and reconciliation (bootstrap stub)"
 
 [dependencies]
 desk-core.workspace = true
+keyring = { version = "3.6.3", default-features = false, features = ["linux-native", "apple-native", "windows-native"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true

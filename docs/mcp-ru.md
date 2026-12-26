@@ -172,3 +172,14 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
   "retryable": false
 }
 ```
+
+
+## 6. Мультиаккаунт и `accountKey` (V2-3)
+
+`desk-mcp` использует общий бэкенд `desk-backend` и тот же SQLite-журнал, что и локальный HTTP feed, поэтому видит заявки, снятые из UI, в том числе после перезапуска.
+
+- `get_accounts` возвращает счета всех подключений с `accountKey`, `connectionId`, `brokerId`, `mode`.
+- `get_balances`, `get_positions`, `get_portfolio`, `get_orders`, `preview_order` принимают необязательный `accountKey`.
+- `place_order` и `cancel_order` требуют `accountKey` даже при `dryRun: true`. Нет ключа → `InvalidArgument`. Live проверяется для подключения этого счёта.
+- `place_order` с `dryRun: false` может передать `previewAccountKey`, `previewBrokerId`, `previewMode`; несовпадение с `accountKey` → `AccountMismatch`.
+- Dry-run `place_order` возвращает preview с `accountKey`, `brokerId`, `mode`.

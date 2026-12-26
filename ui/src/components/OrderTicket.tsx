@@ -3,6 +3,7 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
+import { activeAccount, brokerLabel, useAccountState } from "@/lib/accounts";
 
 export type OrderSide = "buy" | "sell";
 
@@ -19,6 +20,9 @@ type PreviewResponse = {
   currency?: string | null;
   commission?: string | null;
   commissionNote?: string | null;
+  accountKey?: string | null;
+  brokerId?: string | null;
+  mode?: string | null;
   code?: string;
   message?: string;
   retryable?: boolean;
@@ -68,6 +72,14 @@ export function OrderTicket({
   const [checkedKey, setCheckedKey] = useState<PreviewKey | null>(null);
   const [pending, setPending] = useState(false);
   const [placed, setPlaced] = useState<string | null>(null);
+  const accountState = useAccountState();
+  const account = activeAccount(accountState);
+  const accountKey = account?.accountKey ?? null;
+  const [previewBinding, setPreviewBinding] = useState<{
+    accountKey?: string | null;
+    brokerId?: string | null;
+    mode?: string | null;
+  } | null>(null);
 
   const suggested =
     side === "buy"
@@ -83,11 +95,26 @@ export function OrderTicket({
     setPlaced(null);
   }, [ticker]);
 
-  const previewOk = result?.ok === true && checkedKey === currentKey;
-  const canPlace = liveTrading && previewOk && !pending;
+  // V2-3: switching account or broker drops the preview and confirmation immediately.
+  useEffect(() => {
+    setResult(null);
+    setApiError(null);
+    setCheckedKey(null);
+    setPlaced(null);
+    setPreviewBinding(null);
+  }, [accountKey]);
+
+  const bindingMatches =
+    previewBinding?.accountKey != null && previewBinding.accountKey === accountKey;
+  const previewOk =
+    result?.ok === true && checkedKey === currentKey && accountKey !== null && bindingMatches;
+  const accountLive = account?.liveTrading ?? liveTrading;
+  const canPlace = accountLive && previewOk && !pending;
   const sideLabel = side === "buy" ? "покупку" : "продажу";
 
-  const placeHint = !liveTrading
+  const placeHint = !accountKey
+    ? "Выберите конкретный счёт в верхней панели: place и cancel требуют accountKey."
+    : !accountLive
     ? "«Выставить» недоступно: live песочницы выключен. Нужен quote_feed с TINVEST_SANDBOX_LIVE=1."
     : !previewOk
       ? `«Выставить» станет доступно после успешной проверки «Проверить» для текущих стороны (${side === "buy" ? "покупка" : "продажа"}), лотов и цены.`
@@ -107,12 +134,14 @@ export function OrderTicket({
           side,
           qtyLots: Number(qtyLots),
           price: effectivePrice,
+          ...(accountKey ? { accountKey } : {}),
         }),
       });
       const body = (await response.json()) as PreviewResponse;
       if (!response.ok || isApiErrorBody(body)) {
         setResult(null);
         setCheckedKey(null);
+        setPreviewBinding(null);
         setApiError(
           extractApiError(
             body,
@@ -123,6 +152,11 @@ export function OrderTicket({
       } else {
         setResult(body);
         setCheckedKey(key);
+        setPreviewBinding({
+          accountKey: body.accountKey ?? null,
+          brokerId: body.brokerId ?? null,
+          mode: body.mode ?? null,
+        });
       }
     } catch {
       setResult(null);
@@ -152,6 +186,10 @@ export function OrderTicket({
           side,
           qtyLots: Number(qtyLots),
           price: effectivePrice,
+          accountKey,
+          previewAccountKey: previewBinding?.accountKey ?? accountKey,
+          previewBrokerId: previewBinding?.brokerId ?? account?.brokerId,
+          previewMode: previewBinding?.mode ?? account?.mode,
         }),
       });
       const body = (await response.json()) as PreviewResponse & {
@@ -192,11 +230,34 @@ export function OrderTicket({
   return (
     <form
       className="flex shrink-0 flex-col gap-2 border-t border-[var(--color-line)] px-3 py-2 text-[12px]"
+      data-account-key={accountKey ?? ""}
       onSubmit={(event) => {
         event.preventDefault();
         void check();
       }}
     >
+      <div
+        className="flex items-center justify-between gap-2 text-[11px]"
+        data-testid="ticket-account"
+      >
+        <span className="text-[var(--color-muted)]">Счёт</span>
+        {account ? (
+          <span className="truncate font-mono">
+            {brokerLabel(account.brokerId)} · {account.name} ·{" "}
+            <span
+              className={
+                account.mode === "live"
+                  ? "font-semibold text-[var(--color-ask)]"
+                  : "font-semibold text-[var(--color-accent)]"
+              }
+            >
+              {account.mode === "live" ? "LIVE" : "SANDBOX"}
+            </span>
+          </span>
+        ) : (
+          <span className="text-[var(--color-muted)]">не выбран (Все счета)</span>
+        )}
+      </div>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
           <span>Сторона</span>

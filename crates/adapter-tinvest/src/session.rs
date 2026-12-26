@@ -22,9 +22,29 @@ use crate::{sandbox_channel, InvestHeaders};
 const TOKEN_KEY: &str = "TINVEST_SANDBOX_TOKEN";
 const LIVE_KEY: &str = "TINVEST_SANDBOX_LIVE";
 
+tokio::task_local! {
+    static SANDBOX_TOKEN_OVERRIDE: String;
+}
+
+/// Run `fut` with the sandbox token of one connection (V2-3 multi-connection routing).
+/// Calls to [`load_sandbox_token`] inside `fut` (same task) use this token.
+pub async fn with_sandbox_token<F>(token: String, fut: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    SANDBOX_TOKEN_OVERRIDE.scope(token, fut).await
+}
+
 /// Load the sandbox token from the process environment or a `.env` file walked
 /// up from this crate. Returns only whether it was found when logging.
 pub fn load_sandbox_token() -> Result<String, String> {
+    if let Ok(value) = SANDBOX_TOKEN_OVERRIDE.try_with(|token| token.clone()) {
+        let value = value.trim().to_string();
+        if !value.is_empty() {
+            return Ok(value);
+        }
+        return Err("token of this connection is empty".to_string());
+    }
     if let Ok(value) = std::env::var(TOKEN_KEY) {
         let value = value.trim().to_string();
         if !value.is_empty() {
