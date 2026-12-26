@@ -1,6 +1,6 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 1.6.0  
+**Версия документа:** 1.7.0  
 **Дата:** 27 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
@@ -68,6 +68,8 @@
 
 
 **Версия 1.6.0 (27 декабря 2026).** Реализован этап V2-5 «Второй брокер — адаптер Finam Trade API». Новый крейт `desk-adapter-finam` реализует `BrokerAdapter` через REST-шлюз Finam Trade API (`https://api.finam.ru`, зеркало gRPC-сервисов; без `protoc`). Авторизация двухэтапная: секретный токен подключения обменивается на JWT (`POST /v1/sessions`), JWT передаётся в заголовке `Authorization` и обновляется до истечения и при `401`; секрет хранится в `SecretStore` (`DESK_TOKEN_<CONNECTION_ID>` или `FINAM_API_TOKEN` для подключений Финама), маскируется в `Debug`/`Display` и не попадает в `connections.json`, ответы и логи. `POST /api/connections` принимает `brokerId: "finam"` и необязательные `clientId` (подсказка счёта) и `endpoint` (только `https://` или локальный mock). Инструмент Финама `ticker@mic` (например `SBER@MISX`) отображается в `CanonicalInstrumentKey` по ISIN и публичной площадке (MIC `MISX` → `MOEX`), а `BrokerInstrumentRef` хранит символ Финама, его лот, шаг цены и валюту; preview и place на счёте Финама проверяются по правилам Финама. Capabilities: котировки, стакан, свечи, счета, портфель, заявки и демо-режим (`sandbox`) поддерживаются; `live_trading` и история операций — нет. Ошибки Финама нормализуются в `ApiError` (401 → `Unauthenticated`, 404 → `NotFound`, 429 → `Unavailable` с `reason=rateLimited`, 5xx → `Unavailable`); circuit breaker на подключение открывается после трёх подряд транспортных ошибок на 15 с, отказ Финама не скрывает счета и заявки других подключений. C1 действует для Финама: `accountKey` обязателен для place/cancel в HTTP и MCP, live выключен по умолчанию на каждом подключении, несовпадение preview → `AccountMismatch`, журнал заявок по `(accountKey, orderId)`. `accountKey=all` возвращает сводный портфель и блоттер всех счетов с `brokerId`. UI: выбор брокера в `W-connections`, бейджи «T-Invest» / «Финам» в верхней панели, тикете, блоттере и сводном портфеле. Подробности — [docs/roadmap-v2-ru.md](roadmap-v2-ru.md), раздел V2-5.
+
+**Версия 1.7.0 (27 декабря 2026).** Реализован этап V2-6 «Локальное хранилище SQLite WAL и движок аналитики портфеля». Новый крейт `desk-analytics` хранит историю в общем файле `desk.sqlite` (WAL, `busy_timeout` 5 с, `foreign_keys=ON`) в таблицах `operations_ledger` (ключ `(account_key, operation_id)`), `daily_nav_snapshots`, `position_snapshots`, `cash_snapshots`, `fx_rates`, `benchmark_series`, `sync_state`; миграции нумеруются в `analytics_migrations`, база более новой версии не открывается на запись. История операций песочницы T-Invest загружается через `GetSandboxOperationsByCursor` с курсорной пагинацией и инкрементальной догрузкой (перекрытие 7 дней, дедупликация по ключу). Движок считает TWR, MWR/XIRR, реализованный P&L по FIFO и нереализованный P&L, дивиденды, купоны, комиссии и налоги, кривую капитала и максимальную просадку, волатильность, Sharpe и Sortino, аллокацию по классу, сектору, валюте, счёту, брокеру и тикеру, HHI и вес top-N, сравнение с бенчмарком. Read-only маршруты `GET /api/analytics/summary`, `/api/analytics/equity-curve`, `/api/analytics/allocation`, `/api/analytics/pnl`; `POST /api/analytics/sync` и `POST /api/analytics/fx-rates` пишут только в локальную историю. Определения и контракт — раздел «Аналитика портфеля (V2-6)» ниже и [local-feed-api-ru.md](local-feed-api-ru.md) §8.
 
 **Пустой список — успех.** `{ "items": [] }` не является ошибкой. Ошибка — отдельный конверт с `isError: true`.
 
@@ -983,7 +985,7 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 | V2-3 | Единый бэкенд, подключения, Keychain, `accountKey` | 3 | Оркестрация вынесена из example `quote_feed.rs`; `/api/connections`; `place`/`cancel` без `accountKey` дают `InvalidArgument`, а не первый счёт; два подключения не смешивают OMS; снятые заявки видны после перезапуска и в `desk-mcp` | V2-1 | реализовано |
 | V2-4 | Мультимонитор Tauri 2 | 1 | Нативные окна `desk-win-*`, один брокерский поток на все окна, синхронизация цветовых групп, окно с отключённого монитора возвращается на основной | V2-2, мягко V2-3 | реализовано |
 | V2-5 | Второй брокер: Finam Trade API (gRPC) | 3 | Счета T-Invest и Finam в одном столе и блоттере; заявка проверяется по правилам целевого брокера; отказ Finam не останавливает T-Invest | V2-1, V2-3 | реализовано |
-| V2-6 | SQLite и движок аналитики | 4 | `GetOperationsByCursor` с идемпотентной записью; NAV, P&L, TWR, XIRR, аллокация, HHI, просадка, Sharpe/Sortino, бенчмарки; расчёт в фоне | V2-1, мягко V2-3 | план |
+| V2-6 | SQLite и движок аналитики | 4 | `GetOperationsByCursor` с идемпотентной записью; NAV, P&L, TWR, XIRR, аллокация, HHI, просадка, Sharpe/Sortino, бенчмарки; расчёт в фоне | V2-1, мягко V2-3 | реализовано |
 | V2-7 | Виджеты аналитики и read-only MCP | 4 | `W-analytics-summary`, `W-allocation`, `W-equity-curve`, `W-pnl-attribution`, `W-risk`; `get_portfolio_analytics`, `get_allocation`, `get_equity_curve`, `get_operations_summary` | V2-2, V2-6 | план |
 | V2-8 | Третий брокер Alor OpenAPI и выпуск v2.0 | 1–4 | gRPC- и REST+WS-адаптеры работают одновременно; экспорт раскладок без секретов; E2E на трёх ОС | V2-4, V2-5, V2-7 | план |
 
@@ -1199,3 +1201,38 @@ KLineChart подключаем только если на канве нужны
 | NFR-SEC-5 | Live включается отдельно на каждом подключении и выключен по умолчанию. `TINVEST_SANDBOX_LIVE=1` действует только на sandbox-подключение T-Invest по умолчанию | Тест `AccountSafetyGuard` на двух подключениях |
 | NFR-SEC-6 | `place` и `cancel` без `accountKey` при нескольких подключениях отклоняются `InvalidArgument` и не уходят на первый счёт. Preview содержит `accountKey`; смена счёта или брокера сбрасывает preview | Тест HTTP и MCP; сценарий UI |
 | NFR-SEC-7 | Токены хранятся в OS Keychain или вне репозитория и не попадают в файлы раскладок, экспорт рабочих столов, логи и ответы | Поиск по файлам и логам фикстуры |
+
+## 27. Аналитика портфеля (V2-6)
+
+Крейт `desk-analytics`, маршруты в `desk-backend`. Все денежные и относительные значения в ответах — строки decimal. Недоступная метрика — `{ "value": null, "reason": "..." }`.
+
+### 27.1. Схема SQLite
+
+| Таблица | Ключ | Содержимое |
+| --- | --- | --- |
+| `operations_ledger` | `(account_key, operation_id)` | Нормализованные операции: `kind` (`deposit`, `withdrawal`, `buy`, `sell`, `dividend`, `coupon`, `redemption`, `fee`, `tax`, `securitiesIn`, `securitiesOut`, `other`), `time`, `date`, `broker_type`, `currency`, знаковая сумма `amount`, `quantity`, `price`, `fee`, `ticker`, `venue`, `instrument_type`, `figi` |
+| `daily_nav_snapshots` | `(account_key, date)` | NAV счёта за день и валюта оценки; повторный снимок за день заменяет прежний |
+| `position_snapshots` | `(account_key, date, ticker, venue)` | Позиции снимка: количество, цена, средняя цена, валюта, рыночная стоимость, сектор |
+| `cash_snapshots` | `(account_key, date, currency)` | Денежные остатки снимка |
+| `fx_rates` | `(date, base, quote)` | Курс: единиц `quote` за одну `base` |
+| `benchmark_series` | `(series_id, date)` | Значения IMOEX / MCFTR / RGBI, если загружены |
+| `sync_state` | `account_key` | Время последней операции, время синхронизации, статус истории операций |
+| `analytics_migrations` | `version` | Журнал миграций аналитики (текущая версия 1) |
+
+### 27.2. Определения
+
+- **Внешние потоки** — `deposit`, `withdrawal`, `securitiesIn`, `securitiesOut`. Знак со стороны портфеля: ввод положителен.
+- **TWR.** Подпериоды — между соседними снимками NAV. Потоки в `(d_prev, d_cur]` считаются произошедшими в конце подпериода: `r = (NAV_cur − CF) / NAV_prev − 1`; `TWR = Π(1 + r) − 1`. Если `NAV_prev = 0` и был ввод, `r = (NAV_cur − CF) / CF`. Годовой TWR считается при периоде ≥ 365 дней.
+- **MWR / XIRR.** Потоки инвестора: `−NAV_start` в дату первого снимка, `−CF` для внешних потоков, `+NAV_end` в дату последнего снимка; actual/365. Решение — Ньютон–Рафсон в непрерывно начисляемой ставке, затем деление пополам. Нет двух снимков, период меньше суток, нет смены знака, неполные данные или нет сходимости → `null` с `reason` (`insufficientHistory`, `periodTooShort`, `noSignChange`, `incompleteData`, `didNotConverge`).
+- **Реализованный P&L** — FIFO по `(accountKey, инструмент)`. Стоимость лота — уплаченные деньги; выручка продажи — полученная сумма. Продажа без лотов в истории учитывается в `unmatchedSellQuantity` и не входит в P&L. Погашение облигации считается продажей.
+- **Нереализованный P&L** — рыночная стоимость позиции последнего снимка минус стоимость оставшихся лотов FIFO (`fifo`); если количество FIFO не совпадает со снимком, используется средняя цена брокера (`brokerAverage`).
+- **Разбивка** по валютам: реализованный, нереализованный, дивиденды, купоны, комиссии, налоги, прочий доход, чистый итог. Комиссии T-Invest хранятся отдельными операциями; встроенная в сделку комиссия повторно не учитывается.
+- **Просадка** считается по индексу TWR (без влияния вводов и выводов): максимум падения от пика, даты пика и дна, дата восстановления, `recovered`, длительность в днях от пика до восстановления или до последней точки, текущая просадка.
+- **Риск.** Дневные доходности индекса TWR, выборочное стандартное отклонение, annualized × √252, безрисковая ставка 0. Sortino — по отклонению вниз относительно 0. Меньше 20 доходностей → `null`, `reason: "insufficientData"`.
+- **Аллокация** по последнему снимку каждого счёта: класс актива, сектор (нет метаданных → «Прочее»), валюта, счёт, брокер, тикер; денежные средства — отдельный класс. Веса округляются до 4 знаков, остаток округления добавляется к крупнейшей доле, сумма = 100. HHI — сумма квадратов долей инструментов без денежных средств (0..1); top-N — сумма крупнейших N долей.
+- **Область.** Один `accountKey`, список через запятую или все счета с историей. Суммы пересчитываются в `baseCurrency` (по умолчанию RUB) по последнему курсу на дату не позже нужной, включая обратный курс и кросс через RUB/USD. Нет курса → он не подставляется: `fxComplete: false`, `missingFx`, пересчитанные итоги `null` или `incompleteData`.
+- **Период.** `from`/`to` (`YYYY-MM-DD`) или `period` = `1m`, `3m`, `6m`, `ytd`, `1y`, `all` от `to` или последнего снимка. Начальная точка — последний снимок до `from`, если он есть.
+
+### 27.3. HTTP
+
+`GET /api/analytics/summary`, `GET /api/analytics/equity-curve`, `GET /api/analytics/allocation`, `GET /api/analytics/pnl` — только чтение. `POST /api/analytics/sync` читает операции и портфель брокеров и пишет локальную историю. `POST /api/analytics/fx-rates` сохраняет курсы. Торговое состояние не меняется. Расчёт выполняется в `spawn_blocking`. Подробно — [local-feed-api-ru.md](local-feed-api-ru.md) §8.

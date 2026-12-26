@@ -911,8 +911,34 @@ pub trait TradingProvider: Send + Sync {
 pub struct BrokerOperation {
     pub operation_id: String,
     pub account_key: AccountKey,
+    /// Normalized kind: deposit, withdrawal, buy, sell, dividend, coupon, redemption,
+    /// fee, tax, securitiesIn, securitiesOut, other.
     pub kind: String,
+    /// ISO-8601 UTC.
     pub time: String,
+    /// Broker operation type as received (audit).
+    #[serde(default)]
+    pub broker_type: String,
+    #[serde(default)]
+    pub currency: String,
+    /// Signed cash effect as reported by the broker (decimal string).
+    #[serde(default)]
+    pub payment: String,
+    #[serde(default)]
+    pub price: Option<String>,
+    /// Commission embedded in the operation, if the broker reports it separately.
+    #[serde(default)]
+    pub commission: Option<String>,
+    #[serde(default)]
+    pub quantity: String,
+    #[serde(default)]
+    pub ticker: String,
+    #[serde(default)]
+    pub venue: String,
+    #[serde(default)]
+    pub instrument_type: String,
+    #[serde(default)]
+    pub figi: String,
 }
 
 pub trait OperationsProvider: Send + Sync {

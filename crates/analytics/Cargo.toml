@@ -1,0 +1,17 @@
+[package]
+name = "desk-analytics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Local SQLite WAL history and deterministic portfolio analytics engine (V2-6)"
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+rust_decimal = { version = "1.43", default-features = false, features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde.workspace = true
+
+[dev-dependencies]
+desk-engine.workspace = true

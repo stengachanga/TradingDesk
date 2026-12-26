@@ -24,7 +24,7 @@ use crate::{sandbox_channel, InvestHeaders};
 /// Capabilities of the T-Invest sandbox adapter.
 ///
 /// Production trading is closed for the whole MVP, so `live_trading` is `false`.
-/// Operations history is added in V2-6.
+/// Operations history (sandbox, GetSandboxOperationsByCursor) is available since V2-6.
 pub const fn tinvest_capabilities() -> AdapterCapabilities {
     AdapterCapabilities {
         quotes: true,
@@ -35,7 +35,7 @@ pub const fn tinvest_capabilities() -> AdapterCapabilities {
         orders: true,
         sandbox: true,
         live_trading: false,
-        operations_history: false,
+        operations_history: true,
     }
 }
 
@@ -456,11 +456,8 @@ impl OperationsProvider for TInvestAdapter {
     ) -> AdapterFuture<'a, Result<Vec<BrokerOperation>, ApiError>> {
         Box::pin(async move {
             self.check_account(account, "get_operations")?;
-            Err(ApiError::new(
-                ErrorCode::AdapterUnavailable,
-                "История операций T-Invest появится в этапе V2-6.",
-            )
-            .with_detail("operation", "get_operations"))
+            // V2-6: sandbox operations history via GetSandboxOperationsByCursor.
+            crate::load_sandbox_operations(account, None).await
         })
     }
 }
@@ -526,7 +523,7 @@ mod tests {
         assert!(caps.quotes && caps.orderbook && caps.candles && caps.accounts);
         assert!(caps.portfolio && caps.orders && caps.sandbox);
         assert!(!caps.live_trading);
-        assert!(!caps.operations_history);
+        assert!(caps.operations_history);
         let adapter: Box<dyn BrokerAdapter> = Box::new(TInvestAdapter::default_sandbox());
         assert_eq!(adapter.broker_id(), BrokerId::TInvest);
         assert_eq!(adapter.mode(), AccountMode::Sandbox);
@@ -586,8 +583,10 @@ mod tests {
         assert_eq!(err.code, ErrorCode::AccountMismatch);
         adapter.set_live_opt_in(false);
 
-        let err = block_on(adapter.list_operations(&own)).unwrap_err();
-        assert_eq!(err.code, ErrorCode::AdapterUnavailable);
+        // V2-6: operations of another connection are rejected before any network call.
+        let foreign = AccountKey::parse("other:tinvest:acc-1").unwrap();
+        let err = block_on(adapter.list_operations(&foreign)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::AccountMismatch);
     }
 
     #[test]

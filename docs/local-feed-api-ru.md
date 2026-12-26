@@ -520,3 +520,18 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 | POST | `/api/windows/links` | `{ channel: "blue" \| "green" \| "amber", instrument: { ticker, venue, name }, origin }` — публикует смену инструмента канала из окна `origin`. Тот же инструмент не увеличивает `revision`. Некорректный `channel`, `origin` или `instrument` → `400 InvalidArgument` |
 
 `GET /api/stream` сохранён для совместимости; его клиенты тоже учитываются в хабе как подписчики.
+
+## 8. Аналитика портфеля (V2-6)
+
+Все `GET` только читают локальную историю SQLite. Фильтры: `accountKey` (один, список через запятую или `all`; то же в `accountKeys`), `from`, `to` (`YYYY-MM-DD`), `period` (`1m`, `3m`, `6m`, `ytd`, `1y`, `all`), `baseCurrency` (по умолчанию `RUB`), `benchmark` (например `IMOEX`), `topN` (1–100, по умолчанию 5).
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| GET | `/api/analytics/summary` | `scope`, `accountKeys`, `baseCurrency`, `period`, `navStart`, `navEnd`, `netExternalFlow`, `absolutePnl`, `twrPct`, `twrAnnualizedPct`, `mwrPct`, `drawdown`, `risk`, `pnl`, `allocation`, `benchmark`, `fxComplete`, `missingFx`, `notes`, `storage`, `asOf` |
+| GET | `/api/analytics/equity-curve` | `points` (`date`, `nav`, `externalFlow`, `periodReturn`, `twrIndex`, `drawdownPct`, `complete`), `drawdown`, `twrPct`, `benchmark` |
+| GET | `/api/analytics/allocation` | `byAssetClass`, `bySector`, `byCurrency`, `byAccount`, `byBroker`, `byTicker` (`items`, `total`, `weightSumPct`, `complete`), `hhi`, `topN`, `topNWeightPct`, `asOf` снимка |
+| GET | `/api/analytics/pnl` | `method: "fifo"`, `byCurrency`, `instruments`, `topWinners`, `topLosers`, `unmatchedSellQuantity`, `notes` |
+| POST | `/api/analytics/sync` | Тело необязательно: `{ "accountKey": "..." \| "all" }`. Для выбранных счетов записывает снимок портфеля за текущий день UTC и догружает операции (T-Invest, инкрементально). Ответ: `accounts[]` со `snapshot` и `operations` (`received`, `inserted`, `updated`, `unchanged`; для Финама `status: "unsupported"`), `errors` |
+| POST | `/api/analytics/fx-rates` | `{ "rates": [{ "date", "base", "quote", "rate", "source"? }] }` — сохранить курсы для пересчёта в базовую валюту |
+
+Ошибки: некорректная дата, `from` позже `to`, неизвестный `period`, неверный `baseCurrency`, `topN` или формат `accountKey` → `400 InvalidArgument`; `accountKey` без известного подключения и без локальной истории → `404 NotFound`. Метрика, которую нельзя посчитать, возвращается как `{ "value": null, "reason": "..." }`, отсутствующий курс — в `missingFx`, без подстановки.

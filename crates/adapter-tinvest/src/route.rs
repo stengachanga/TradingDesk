@@ -52,6 +52,15 @@ pub enum FeedRoute {
     WindowLinks,
     /// V2-4: publish a colour-channel change from one window.
     WindowLinksUpdate,
+    /// V2-6: read-only portfolio analytics. `view` is summary | equity-curve | allocation | pnl.
+    Analytics {
+        view: String,
+        query: String,
+    },
+    /// V2-6: pull operations and record portfolio snapshots into the local history.
+    AnalyticsSync,
+    /// V2-6: store FX rates used for base-currency conversion.
+    AnalyticsFxRates,
     NotFound,
 }
 
@@ -103,6 +112,24 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("DELETE" | "POST", "/api/connections/delete") => FeedRoute::ConnectionsDelete {
             connection_id: query_value(query, "connectionId").filter(|v| !v.is_empty()),
         },
+        ("GET" | "HEAD", "/api/analytics/summary") => FeedRoute::Analytics {
+            view: "summary".into(),
+            query: query.to_string(),
+        },
+        ("GET" | "HEAD", "/api/analytics/equity-curve") => FeedRoute::Analytics {
+            view: "equity-curve".into(),
+            query: query.to_string(),
+        },
+        ("GET" | "HEAD", "/api/analytics/allocation") => FeedRoute::Analytics {
+            view: "allocation".into(),
+            query: query.to_string(),
+        },
+        ("GET" | "HEAD", "/api/analytics/pnl") => FeedRoute::Analytics {
+            view: "pnl".into(),
+            query: query.to_string(),
+        },
+        ("POST", "/api/analytics/sync") => FeedRoute::AnalyticsSync,
+        ("POST", "/api/analytics/fx-rates") => FeedRoute::AnalyticsFxRates,
         _ => FeedRoute::NotFound,
     }
 }

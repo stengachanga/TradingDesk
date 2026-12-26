@@ -26,6 +26,7 @@ mod errors;
 mod history;
 mod instruments;
 mod market;
+mod operations;
 mod orders;
 mod portfolio;
 mod route;
@@ -45,6 +46,9 @@ pub use market::{
     load_orderbook, load_quote_bbo, map_bbo_quote, map_orderbook_snapshot, BboQuote,
     OrderBookLevel, OrderBookSnapshot, MAX_ORDERBOOK_DEPTH,
 };
+pub use operations::{
+    kind_for_operation_type, load_sandbox_operations, map_operation_item, INCREMENTAL_OVERLAP_SECS,
+};
 pub use orders::{
     cancel_sandbox_order, cancel_sandbox_order_on_account, list_sandbox_orders, map_order_state,
     order_direction, place_sandbox_limit, place_sandbox_limit_on_account, PlacedOrder,
@@ -54,7 +58,7 @@ pub use portfolio::{
     list_sandbox_accounts, load_sandbox_portfolio, map_account, map_balances, map_portfolio,
     map_position, CashBalance, PortfolioPositionView, PortfolioSnapshot,
 };
-pub use route::{classify_request, FeedRoute};
+pub use route::{classify_request, percent_decode, FeedRoute};
 pub use session::{sandbox_live_opt_in, with_sandbox_token};
 
 pub use stream::{run_quote_stream, snapshot, BoardHandle, LiveQuote, QuoteBoard, WATCH};
