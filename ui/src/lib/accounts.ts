@@ -22,6 +22,8 @@ export type ConnectionInfo = {
   label: string;
   isDefault: boolean;
   tokenConfigured: boolean;
+  /** memory | os-keychain | env; absent when no token. */
+  tokenSource?: string | null;
   liveEnabled: boolean;
   liveTrading: boolean;
   status: string;
@@ -153,10 +155,57 @@ export const BROKER_CHOICES: Array<{ id: BrokerChoice; label: string }> = [
 export type AlorContour = "sandbox" | "live";
 
 /** Broker of an accountKey `connectionId:brokerId:accountId`. */
-export function brokerOfAccountKey(accountKey?: string | null): string | null {
+/**
+ * Split `connectionId:brokerId:accountId`. connectionId and brokerId never contain
+ * ':', so only the first two colons separate parts and accountId may contain ':'
+ * (Finam ids such as TRQD05:123456, v2.0.1).
+ */
+export function splitAccountKey(
+  accountKey?: string | null,
+): { connectionId: string; brokerId: string; accountId: string } | null {
   if (!accountKey) return null;
-  const parts = accountKey.split(":");
-  return parts.length === 3 ? parts[1] : null;
+  const value = accountKey.trim();
+  const first = value.indexOf(":");
+  if (first <= 0) return null;
+  const second = value.indexOf(":", first + 1);
+  if (second <= first + 1 || second === value.length - 1) return null;
+  return {
+    connectionId: value.slice(0, first),
+    brokerId: value.slice(first + 1, second),
+    accountId: value.slice(second + 1),
+  };
+}
+
+export function brokerOfAccountKey(accountKey?: string | null): string | null {
+  return splitAccountKey(accountKey)?.brokerId ?? null;
+}
+
+type LiveState = {
+  accounts: Array<Pick<AccountChoice, 'accountKey' | 'connectionId' | 'liveTrading'>>;
+  connections: Array<Pick<ConnectionInfo, 'connectionId' | 'liveTrading'>>;
+  activeKey: string | null;
+};
+
+/**
+ * Live-trading state of the selected account's connection (v2.0.1). For
+ * «Все счета» it is on when any configured connection has live enabled.
+ * Falls back to the process-level flag only before accounts are loaded.
+ */
+export function activeLiveTrading(s: LiveState, fallback: boolean): boolean {
+  if (s.activeKey) {
+    const account = s.accounts.find((a) => a.accountKey === s.activeKey);
+    if (account) {
+      const conn = s.connections.find((c) => c.connectionId === account.connectionId);
+      return conn ? conn.liveTrading || account.liveTrading : account.liveTrading;
+    }
+    const connectionId = splitAccountKey(s.activeKey)?.connectionId;
+    const conn = s.connections.find((c) => c.connectionId === connectionId);
+    if (conn) return conn.liveTrading;
+    return fallback;
+  }
+  if (s.connections.length > 0) return s.connections.some((c) => c.liveTrading);
+  if (s.accounts.length > 0) return s.accounts.some((a) => a.liveTrading);
+  return fallback;
 }
 
 export type ConnectionFormInput = {
@@ -230,4 +279,18 @@ export function mergeByAccount<T extends { accountKey?: string | null; brokerId?
     ...row,
     brokerId: row.brokerId ?? brokerOfAccountKey(row.accountKey),
   }));
+}
+
+/** Human label of a token source for W-connections. */
+export function tokenSourceLabel(source: string): string {
+  switch (source) {
+    case "env":
+      return "env";
+    case "os-keychain":
+      return "keychain";
+    case "memory":
+      return "память";
+    default:
+      return source;
+  }
 }

@@ -8,12 +8,17 @@
 
 ### Requirement: Account key identifies connection, broker and account
 
-Система SHALL идентифицировать счёт ключом `AccountKey` (`connectionId`, `brokerId`, `accountId`). JSON-форма SHALL быть объектом, каноническая строка — `connectionId:brokerId:accountId`. Части ключа SHALL состоять из 1–128 символов `[A-Za-z0-9._-]`. Профили подключений и сводки счетов SHALL NOT содержать токенов.
+Система SHALL идентифицировать счёт ключом `AccountKey` (`connectionId`, `brokerId`, `accountId`). JSON-форма SHALL быть объектом, каноническая строка — `connectionId:brokerId:accountId`. `connectionId` и `brokerId` SHALL состоять из 1–128 символов `[A-Za-z0-9._-]`; `accountId` SHALL состоять из 1–128 символов `[A-Za-z0-9._:-]`, то есть MAY содержать `:` (идентификаторы счетов Финама вида `TRQD05:123456`). Профили подключений и сводки счетов SHALL NOT содержать токенов.
 
 #### Scenario: Canonical string round trip
 
 - **WHEN** ключ `conn-1` / `tinvest` / `2000123` сериализуется в строку и разбирается обратно
 - **THEN** строка равна `conn-1:tinvest:2000123`, а результат равен исходному ключу
+
+#### Scenario: Colon inside accountId
+
+- **WHEN** разбирается строка `finam-live:finam:TRQD05:123456`
+- **THEN** каноническая строка разобрана по первым двум двоеточиям, `connectionId` равен `finam-live`, `brokerId` равен `finam`, `accountId` равен `TRQD05:123456`, а обратная сериализация даёт ту же строку
 
 #### Scenario: Malformed key is rejected
 

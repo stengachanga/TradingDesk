@@ -360,7 +360,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                 <th className="px-2 py-1.5 font-normal text-right">Цена</th>
                 <th className="px-2 py-1.5 font-normal">Статус</th>
                 <th className="min-w-10 px-2 py-1.5 font-normal">ID</th>
-                <th className="px-3 py-1.5 font-normal text-right">Действие</th>
+                <th className="sticky right-0 z-10 bg-[var(--color-panel)] px-2 py-1.5 font-normal text-right">Действие</th>
               </tr>
             </thead>
             <tbody>
@@ -430,7 +430,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                       {order.orderId.slice(0, 10)}
                     </td>
                     <td
-                      className="px-3 py-1.5 text-right"
+                      className="sticky right-0 bg-[var(--color-panel)] px-2 py-1.5 text-right"
                       onClick={(event) => event.stopPropagation()}
                     >
                       {order.cancellable ? (

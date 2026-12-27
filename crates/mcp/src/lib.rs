@@ -287,6 +287,35 @@ mod v23_tests {
     }
 
     #[tokio::test]
+    async fn colon_finam_account_key_passes_mcp_validation() {
+        // v2.0.1: Finam account ids such as TRQD05:123456 contain ':'.
+        const COLON: &str = "finam-live:finam:TRQD05:123456";
+        for (name, args) in [
+            ("get_portfolio", json!({ "accountKey": COLON })),
+            ("get_orders", json!({ "accountKey": COLON })),
+            ("get_portfolio_analytics", json!({ "accountKey": COLON })),
+            ("get_allocation", json!({ "accountKey": COLON })),
+            (
+                "preview_order",
+                json!({ "ticker": "SBER", "qtyLots": 1, "price": "270", "accountKey": COLON }),
+            ),
+            (
+                "place_order",
+                json!({ "ticker": "SBER", "qtyLots": 1, "price": "270", "dryRun": true, "accountKey": COLON }),
+            ),
+        ] {
+            let body = call(name, args, false).await;
+            let message = body["message"].as_str().unwrap_or("");
+            assert!(
+                !message.contains("accountKey должен") && !message.contains("accountId: допустимы"),
+                "{name}: {body}"
+            );
+            // The key parsed; the unknown connection is reported as NotFound instead.
+            assert_eq!(body["code"], "NotFound", "{name}: {body}");
+        }
+    }
+
+    #[tokio::test]
     async fn cancel_without_account_key_is_invalid_argument() {
         let body = call(
             "cancel_order",

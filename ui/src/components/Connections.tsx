@@ -9,6 +9,7 @@ import {
   type AlorContour,
   type BrokerChoice,
   setActiveAccount,
+  tokenSourceLabel,
   useAccountState,
 } from "@/lib/accounts";
 
@@ -96,7 +97,7 @@ export function Connections() {
               </td>
               <td className="px-2 py-1">{brokerLabel(c.brokerId)}</td>
               <td className="px-2 py-1 uppercase">{c.mode}</td>
-              <td className="px-2 py-1">{c.tokenConfigured ? "задан" : "нет"}</td>
+              <td className="px-2 py-1">{c.tokenConfigured ? (c.tokenSource ? "задан · " + tokenSourceLabel(c.tokenSource) : "задан") : "нет"}</td>
               <td className="px-2 py-1">
                 <button
                   type="button"

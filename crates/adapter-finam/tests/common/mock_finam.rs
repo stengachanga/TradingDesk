@@ -16,6 +16,8 @@ pub struct MockState {
     pub placed: Vec<Value>,
     pub next_order: usize,
     pub jwt_expired_once: bool,
+    /// v2.0.1: also expose a Finam account id containing ':' (TRQD05:123456).
+    pub colon_account: bool,
 }
 
 #[derive(Clone)]
@@ -28,6 +30,24 @@ impl MockFinam {
     pub fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn route(state: &mut MockState, method: &str, path: &str, auth: &str, body: &str) -> (u16, Value) {
@@ -54,15 +74,20 @@ fn route(state: &mut MockState, method: &str, path: &str, auth: &str, body: &str
         return (401, json!({"message": "jwt expired"}));
     }
     if pure == "/v1/sessions/details" {
-        return (
-            200,
-            json!({ "account_ids": ["A12345", "A777"], "readonly": false }),
-        );
+        let ids = if state.colon_account {
+            json!(["A12345", "A777", "TRQD05:123456"])
+        } else {
+            json!(["A12345", "A777"])
+        };
+        return (200, json!({ "account_ids": ids, "readonly": false }));
     }
     if let Some(rest) = pure.strip_prefix("/v1/accounts/") {
-        let parts: Vec<&str> = rest.split('/').collect();
+        let decoded = percent_decode(rest);
+        let parts: Vec<&str> = decoded.split('/').collect();
         let account = parts[0];
-        if !["A12345", "A777"].contains(&account) {
+        let known = ["A12345", "A777"].contains(&account)
+            || (state.colon_account && account == "TRQD05:123456");
+        if !known {
             return (404, json!({"message": "account not found"}));
         }
         match (method, parts.as_slice()) {

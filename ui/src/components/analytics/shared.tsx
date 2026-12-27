@@ -1,6 +1,6 @@
 /** Shared pieces of the portfolio analytics widgets (V2-7). */
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useAccountState } from "@/lib/accounts";
+import { splitAccountKey, useAccountState } from "@/lib/accounts";
 import { extractApiError } from "@/lib/errors";
 import {
   ANALYTICS_PERIODS,
@@ -76,7 +76,7 @@ export function ScopeLabel() {
   const accounts = useAccountState();
   const active = accounts.accounts.find((a) => a.accountKey === accounts.activeKey);
   const text = accounts.activeKey
-    ? (active?.name ?? accounts.activeKey.split(":")[2] ?? accounts.activeKey)
+    ? (active?.name ?? splitAccountKey(accounts.activeKey)?.accountId ?? accounts.activeKey)
     : "Все счета";
   return (
     <span
@@ -93,8 +93,8 @@ export function AnalyticsToolbar() {
   const view = useAnalyticsView();
   const accounts = useAccountState();
   return (
-    <div className="@container flex h-8 shrink-0 items-center gap-1.5 overflow-hidden border-b border-[var(--color-line)] bg-[var(--color-panel)] px-2">
-      <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Период">
+    <div className="@container flex min-h-8 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 border-b border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-0.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-0.5" role="group" aria-label="Период">
         {ANALYTICS_PERIODS.map((p) => (
           <button
             key={p}

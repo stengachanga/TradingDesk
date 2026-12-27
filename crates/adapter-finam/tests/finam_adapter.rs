@@ -330,3 +330,41 @@ fn capabilities_are_explicit() {
     assert!(!caps.operations_history);
     let _ = BrokerId::Finam;
 }
+
+#[tokio::test]
+async fn colon_account_id_works_for_accounts_portfolio_and_orders() {
+    // v2.0.1: real Finam account ids look like TRQD05:123456.
+    let mock = start_mock().await;
+    mock.state().colon_account = true;
+    let a = adapter(&mock.base_url, "finam-secret-XYZ");
+    let accounts = a.list_accounts().await.unwrap();
+    assert_eq!(accounts.len(), 3);
+    let colon = accounts
+        .iter()
+        .find(|x| x.account_key.account_id() == "TRQD05:123456")
+        .expect("colon account listed");
+    assert_eq!(
+        colon.account_key.to_canonical_string(),
+        "finam-demo:finam:TRQD05:123456"
+    );
+    let parsed = AccountKey::parse(&colon.account_key.to_canonical_string()).unwrap();
+    assert_eq!(parsed, key("TRQD05:123456"));
+
+    let view = a.get_portfolio(&parsed).await.unwrap();
+    assert_eq!(view.valuation, "150000.50");
+    let rows = a.order_rows(&parsed).await.unwrap();
+    assert!(rows.is_empty());
+
+    let paths: Vec<String> = mock
+        .state()
+        .requests
+        .iter()
+        .map(|r| r.1.clone())
+        .filter(|p| p.starts_with("/v1/accounts/"))
+        .collect();
+    assert!(
+        paths.iter().any(|p| p == "/v1/accounts/TRQD05%3A123456"),
+        "colon must be percent-encoded in the REST path: {paths:?}"
+    );
+    assert!(!paths.iter().any(|p| p.contains("TRQD05:123456")));
+}
