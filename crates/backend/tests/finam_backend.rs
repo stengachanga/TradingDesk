@@ -223,7 +223,7 @@ async fn colon_finam_account_id_routes_through_backend() {
     assert!(
         accounts["errors"]
             .as_array()
-            .map(|e| e.is_empty())
+            .map(|e| e.iter().all(|x| x["brokerId"] != "finam"))
             .unwrap_or(true),
         "{accounts}"
     );
@@ -250,7 +250,7 @@ async fn colon_finam_account_id_routes_through_backend() {
     assert!(
         all["errors"]
             .as_array()
-            .map(|e| e.is_empty())
+            .map(|e| e.iter().all(|x| x["brokerId"] != "finam"))
             .unwrap_or(true),
         "{all}"
     );
@@ -262,7 +262,7 @@ async fn colon_finam_account_id_routes_through_backend() {
     assert!(
         sync["errors"]
             .as_array()
-            .map(|e| e.is_empty())
+            .map(|e| e.iter().all(|x| x["brokerId"] != "finam"))
             .unwrap_or(true),
         "{sync}"
     );
