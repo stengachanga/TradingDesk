@@ -211,3 +211,97 @@ async fn c1_guards_apply_to_finam_place_and_cancel() {
         .iter()
         .any(|o| o["brokerId"] == "finam"));
 }
+
+#[tokio::test]
+async fn colon_finam_account_id_routes_through_backend() {
+    // v2.0.1: Finam account ids such as TRQD05:123456 must load end-to-end.
+    let mock = start_mock().await;
+    mock.state().colon_account = true;
+    let b = DeskBackend::in_memory(false);
+    add_finam(&b, "finam-demo", &mock.base_url);
+    let accounts = b.accounts().await.unwrap();
+    assert!(
+        accounts["errors"]
+            .as_array()
+            .map(|e| e.is_empty())
+            .unwrap_or(true),
+        "{accounts}"
+    );
+    let finam: Vec<&Value> = accounts["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["brokerId"] == "finam")
+        .collect();
+    assert_eq!(finam.len(), 3);
+    assert!(finam
+        .iter()
+        .any(|a| a["accountKey"] == "finam-demo:finam:TRQD05:123456"));
+
+    let key = desk_core::AccountKey::parse("finam-demo:finam:TRQD05:123456").unwrap();
+    assert_eq!(key.account_id(), "TRQD05:123456");
+    let portfolio = b.portfolio(Some(&key), None).await.unwrap();
+    assert_eq!(portfolio["brokerId"], "finam");
+    assert_eq!(portfolio["accountKey"], "finam-demo:finam:TRQD05:123456");
+    let orders = b.orders(Some(&key), None, &no_session).await.unwrap();
+    assert_eq!(orders["accountKey"], "finam-demo:finam:TRQD05:123456");
+
+    let all = b.portfolio_all().await.unwrap();
+    assert!(
+        all["errors"]
+            .as_array()
+            .map(|e| e.is_empty())
+            .unwrap_or(true),
+        "{all}"
+    );
+
+    let sync = b
+        .analytics_sync(r#"{"accountKey":"finam-demo:finam:TRQD05:123456"}"#)
+        .await
+        .unwrap();
+    assert!(
+        sync["errors"]
+            .as_array()
+            .map(|e| e.is_empty())
+            .unwrap_or(true),
+        "{sync}"
+    );
+    let synced = sync["accounts"].as_array().cloned().unwrap_or_default();
+    assert!(
+        synced
+            .iter()
+            .any(|a| a["accountKey"] == "finam-demo:finam:TRQD05:123456"),
+        "{sync}"
+    );
+}
+
+#[test]
+fn finam_env_token_is_reported_as_env_source() {
+    // v2.0.1: a Finam connection without a stored token but with FINAM_API_TOKEN
+    // in the environment must report tokenConfigured/tokenSource like token_for.
+    let b = DeskBackend::in_memory(false);
+    b.add_connection(
+        &json!({"connectionId": "finam-env", "brokerId": "finam", "mode": "sandbox", "label": "Финам"})
+            .to_string(),
+    )
+    .unwrap();
+    let list = b.connections_json();
+    let item = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["connectionId"] == "finam-env")
+        .unwrap()
+        .clone();
+    let env_present = std::env::var("FINAM_API_TOKEN")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if env_present {
+        assert_eq!(item["tokenConfigured"], true, "{item}");
+        assert_eq!(item["tokenSource"], "env", "{item}");
+        assert_eq!(item["status"], "ok", "{item}");
+    } else {
+        assert_eq!(item["tokenConfigured"], false, "{item}");
+        assert_eq!(item["status"], "noToken", "{item}");
+    }
+}

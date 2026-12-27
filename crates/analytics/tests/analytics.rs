@@ -856,3 +856,48 @@ fn benchmark_comparison_when_series_present() {
     assert_eq!(b.benchmark_return_pct.as_deref(), Some("5"));
     assert_eq!(b.excess_return_pct.as_deref(), Some("5"));
 }
+
+#[test]
+fn colon_finam_account_id_is_stored_and_attributed_to_finam() {
+    // v2.0.1: accountKey "finam-live:finam:TRQD05:123456" keeps the broker segment.
+    const C: &str = "finam-live:finam:TRQD05:123456";
+    let s = AnalyticsStore::memory().unwrap();
+    s.record_snapshot(&nav(C, "2026-03-01", "500", "RUB"), &[], &[])
+        .unwrap();
+    s.record_snapshot(&nav(A, "2026-03-01", "1000", "RUB"), &[], &[])
+        .unwrap();
+    let only = s.nav_snapshots(Some(&[C.to_string()])).unwrap();
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].account_key, C);
+    assert!(s.known_account_keys().unwrap().contains(&C.to_string()));
+
+    let data = AnalyticsData {
+        nav: vec![
+            nav(A, "2026-03-01", "1000", "RUB"),
+            nav(C, "2026-03-01", "500", "RUB"),
+        ],
+        positions: vec![
+            pos(A, "SBER", "share", "Финансы", "10", "100", "RUB"),
+            pos(C, "GAZP", "share", "Энергетика", "5", "100", "RUB"),
+        ],
+        ..Default::default()
+    };
+    let report = compute_report(&data, &query(&[A, C]));
+    let brokers: Vec<&str> = report
+        .allocation
+        .by_broker
+        .items
+        .iter()
+        .map(|i| i.key.as_str())
+        .collect();
+    assert!(brokers.contains(&"finam"), "{brokers:?}");
+    assert!(brokers.contains(&"tinvest"), "{brokers:?}");
+    let accounts: Vec<&str> = report
+        .allocation
+        .by_account
+        .items
+        .iter()
+        .map(|i| i.key.as_str())
+        .collect();
+    assert!(accounts.contains(&C), "{accounts:?}");
+}

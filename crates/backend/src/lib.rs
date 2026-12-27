@@ -132,9 +132,54 @@ impl DeskBackend {
         }
     }
 
+    /// Connection views with broker-specific environment fallbacks reflected
+    /// (v2.0.1): a Finam connection served by FINAM_API_TOKEN or an Alor
+    /// connection served by ALOR_REFRESH_TOKEN reports tokenConfigured true
+    /// and tokenSource env, matching what token_for actually uses.
+    fn connection_views(&self) -> Vec<Value> {
+        self.manager
+            .list()
+            .into_iter()
+            .map(|view| {
+                let mut value = serde_json::to_value(&view).unwrap_or(Value::Null);
+                self.apply_env_token_fallback(&mut value);
+                value
+            })
+            .collect()
+    }
+
+    fn connection_view_json<T: serde::Serialize>(&self, view: &T) -> Value {
+        let mut value = serde_json::to_value(view).unwrap_or(Value::Null);
+        self.apply_env_token_fallback(&mut value);
+        value
+    }
+
+    fn apply_env_token_fallback(&self, value: &mut Value) {
+        let Some(obj) = value.as_object_mut() else {
+            return;
+        };
+        if obj.get("tokenConfigured").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+        let broker = obj.get("brokerId").and_then(Value::as_str).unwrap_or("");
+        let env_name = match broker {
+            "finam" => desk_adapter_finam::FINAM_TOKEN_ENV,
+            "alor" => desk_adapter_alor::ALOR_TOKEN_ENV,
+            _ => return,
+        };
+        let present = std::env::var(env_name)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        if present {
+            obj.insert("tokenConfigured".into(), json!(true));
+            obj.insert("tokenSource".into(), json!("env"));
+            obj.insert("status".into(), json!("ok"));
+        }
+    }
+
     pub fn connections_json(&self) -> Value {
         json!({
-            "items": self.manager.list(),
+            "items": self.connection_views(),
             "secretBackend": self.manager.secrets().writable_backend(),
             "journalBackend": self.journal.backend(),
         })
@@ -149,9 +194,7 @@ impl DeskBackend {
             .with_detail("operation", "add_connection")
         })?;
         let view = self.manager.add(input)?;
-        serde_json::to_value(view)
-            .map(|v| json!({ "ok": true, "connection": v }))
-            .map_err(|_| ApiError::new(ErrorCode::Internal, "Ошибка сериализации подключения."))
+        Ok(json!({ "ok": true, "connection": self.connection_view_json(&view) }))
     }
 
     pub fn set_connection_live(&self, body: &str) -> Result<Value, ApiError> {
@@ -171,7 +214,7 @@ impl DeskBackend {
         let view = self
             .manager
             .set_live(parsed.connection_id.trim(), parsed.live_enabled)?;
-        Ok(json!({ "ok": true, "connection": view }))
+        Ok(json!({ "ok": true, "connection": self.connection_view_json(&view) }))
     }
 
     pub fn remove_connection(&self, connection_id: &str) -> Result<Value, ApiError> {

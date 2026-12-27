@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import type { AppStatus } from "@/lib/status";
 import {
   activeAccount,
+  activeLiveTrading,
   brokerLabel,
   setActiveAccount,
   useAccountState,
@@ -61,6 +62,11 @@ type TopBarProps = {
 
 export function TopBar({ status, feed, tokenConfigured, children }: TopBarProps) {
   const connected = feed === "live";
+  const accounts = useAccountState();
+  // Per-connection live opt-in (V2-3) of the selected account, not the legacy process flag.
+  const liveTrading = accounts.loaded
+    ? activeLiveTrading(accounts, status.liveTrading)
+    : status.liveTrading;
   return (
     <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-panel)] px-3">
       <div className="flex shrink-0 items-center gap-3">
@@ -81,7 +87,7 @@ export function TopBar({ status, feed, tokenConfigured, children }: TopBarProps)
         <AccountSelector />
         <Badge variant="accent" className="hidden 2xl:inline-flex">Sandbox</Badge>
         <Badge variant="live">
-          {status.liveTrading ? "Sandbox live" : "Live off"}
+          {liveTrading ? "Sandbox live" : "Live off"}
         </Badge>
         {tokenConfigured === false && (
           <Badge variant="live">No token</Badge>

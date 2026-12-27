@@ -24,11 +24,21 @@ pub const DEFAULT_TINVEST_SANDBOX_CONNECTION: &str = "tinvest-sandbox-default";
 
 const MAX_ID_LEN: usize = 128;
 
+/// Broker `accountId` characters (v2.0.1): like `connectionId`, plus `:` because
+/// some brokers (Finam, e.g. `TRQD05:123456`) use it inside account ids.
+fn valid_account_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ID_LEN
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
 fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::new(ErrorCode::InvalidArgument, message)
 }
 
-/// Identifier characters allowed inside `connectionId` and `accountId`.
+/// Identifier characters allowed inside `connectionId`.
 /// `:` is excluded because it separates the parts of the canonical string.
 fn valid_id_part(value: &str) -> bool {
     !value.is_empty()
@@ -177,9 +187,9 @@ impl AccountKey {
         account_id: impl AsRef<str>,
     ) -> Result<Self, ApiError> {
         let account_id = account_id.as_ref().trim();
-        if !valid_id_part(account_id) {
+        if !valid_account_id(account_id) {
             return Err(invalid(
-                "accountId: допустимы 1–128 символов [A-Za-z0-9._-].",
+                "accountId: допустимы 1–128 символов [A-Za-z0-9._:-].",
             ));
         }
         Ok(Self {
@@ -194,14 +204,18 @@ impl AccountKey {
     /// The short form `connectionId:accountId` (C10) carries no broker and is
     /// rejected here; resolve it with [`AccountKey::parse_short`].
     pub fn parse(value: &str) -> Result<Self, ApiError> {
-        let parts: Vec<&str> = value.trim().split(':').collect();
-        match parts.as_slice() {
-            [connection, broker, account] => Self::new(
+        // `connectionId` and `brokerId` never contain `:`, so splitting on the
+        // first two colons is unambiguous and lets `accountId` contain `:`.
+        let value = value.trim();
+        let mut parts = value.splitn(3, ':');
+        let connection = parts.next().unwrap_or("");
+        match (parts.next(), parts.next()) {
+            (Some(broker), Some(account)) => Self::new(
                 ConnectionId::parse(connection)?,
                 BrokerId::parse(broker)?,
                 account,
             ),
-            [_, _] => Err(invalid(
+            (Some(_), None) => Err(invalid(
                 "accountKey без brokerId неоднозначен: используйте connectionId:brokerId:accountId.",
             )),
             _ => Err(invalid(
@@ -212,9 +226,9 @@ impl AccountKey {
 
     /// Resolve the short form `connectionId:accountId` when the broker of that connection is known.
     pub fn parse_short(value: &str, broker_id: BrokerId) -> Result<Self, ApiError> {
-        let parts: Vec<&str> = value.trim().split(':').collect();
-        match parts.as_slice() {
-            [connection, account] => {
+        // `connectionId` never contains `:`; the rest (which may) is the accountId.
+        match value.trim().split_once(':') {
+            Some((connection, account)) if !account.is_empty() => {
                 Self::new(ConnectionId::parse(connection)?, broker_id, account)
             }
             _ => Err(invalid(
@@ -1004,6 +1018,40 @@ mod tests {
     }
 
     #[test]
+    fn account_key_allows_colon_inside_account_id() {
+        // Finam account ids look like TRQD05:123456 (v2.0.1).
+        let k = key("finam-live", BrokerId::Finam, "TRQD05:123456");
+        assert_eq!(k.account_id(), "TRQD05:123456");
+        assert_eq!(k.to_canonical_string(), "finam-live:finam:TRQD05:123456");
+        let parsed = AccountKey::parse("finam-live:finam:TRQD05:123456").unwrap();
+        assert_eq!(parsed, k);
+        assert_eq!(parsed.connection_id().as_str(), "finam-live");
+        assert_eq!(parsed.broker_id(), BrokerId::Finam);
+        assert_eq!(
+            serde_json::from_str::<AccountKey>(r#""finam-live:finam:TRQD05:123456""#).unwrap(),
+            k
+        );
+        assert_eq!(
+            serde_json::from_str::<AccountKey>(
+                r#"{"connectionId":"finam-live","brokerId":"finam","accountId":"TRQD05:123456"}"#
+            )
+            .unwrap(),
+            k
+        );
+        assert_eq!(
+            AccountKey::parse_short("finam-live:TRQD05:123456", BrokerId::Finam).unwrap(),
+            k
+        );
+        // Several colons inside the accountId stay intact.
+        let multi = AccountKey::parse("finam-live:finam:A:B:C").unwrap();
+        assert_eq!(multi.account_id(), "A:B:C");
+        // ':' is still rejected in connectionId.
+        assert!(ConnectionId::parse("finam:live").is_err());
+        assert!(AccountKey::parse("finam-live:finam:TRQD05:12 3456").is_err());
+        assert!(AccountKey::parse("finam-live:finam:TRQD05/123456").is_err());
+    }
+
+    #[test]
     fn account_key_rejects_malformed_values() {
         for bad in [
             "",
@@ -1012,7 +1060,6 @@ mod tests {
             "conn-1:unknown:2000123",
             "conn 1:tinvest:2000123",
             "conn-1:tinvest:",
-            "conn-1:tinvest:20:01",
             "conn-1:tinvest:a/b",
         ] {
             let err = AccountKey::parse(bad).expect_err(bad);

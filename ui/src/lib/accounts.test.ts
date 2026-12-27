@@ -3,7 +3,10 @@ import { describe, it } from "node:test";
 import {
   BROKER_CHOICES,
   brokerLabel,
+  activeLiveTrading,
   brokerOfAccountKey,
+  splitAccountKey,
+  tokenSourceLabel,
   buildConnectionRequest,
   canonicalInstrumentKey,
   finamSymbol,
@@ -145,5 +148,60 @@ describe("V2-8 Alor connections", () => {
       mergeByAccount([[{ accountKey: "alor-dev:alor:SPBX.D12345" }]]).map((r) => r.brokerId),
       ["alor"],
     );
+  });
+});
+
+describe("v2.0.1 colon inside Finam accountId", () => {
+  it("splits accountKey on the first two colons only", () => {
+    assert.deepEqual(splitAccountKey("finam-live:finam:TRQD05:123456"), {
+      connectionId: "finam-live",
+      brokerId: "finam",
+      accountId: "TRQD05:123456",
+    });
+    assert.equal(brokerOfAccountKey("finam-live:finam:TRQD05:123456"), "finam");
+    assert.equal(brokerOfAccountKey("finam-demo:finam:A12345"), "finam");
+    assert.equal(splitAccountKey("finam-live:TRQD05"), null);
+    assert.equal(splitAccountKey("finam-live:finam:"), null);
+    assert.equal(splitAccountKey(null), null);
+  });
+});
+
+describe("v2.0.1 live badge follows the selected connection", () => {
+  const connections = [
+    { connectionId: "tinvest-sandbox-default", liveTrading: true },
+    { connectionId: "finam-live", liveTrading: false },
+  ];
+  const accounts = [
+    { accountKey: "tinvest-sandbox-default:tinvest:acc", connectionId: "tinvest-sandbox-default", liveTrading: true },
+    { accountKey: "finam-live:finam:TRQD05:123456", connectionId: "finam-live", liveTrading: false },
+  ];
+  it("shows live for the active sandbox connection even if the process flag is off", () => {
+    assert.equal(
+      activeLiveTrading({ accounts, connections, activeKey: "tinvest-sandbox-default:tinvest:acc" }, false),
+      true,
+    );
+  });
+  it("shows live off for a Finam account whose connection has live disabled", () => {
+    assert.equal(
+      activeLiveTrading({ accounts, connections, activeKey: "finam-live:finam:TRQD05:123456" }, true),
+      false,
+    );
+  });
+  it("for all accounts shows live when any connection has live enabled", () => {
+    assert.equal(activeLiveTrading({ accounts, connections, activeKey: null }, false), true);
+    assert.equal(
+      activeLiveTrading(
+        { accounts: [], connections: connections.map((c) => ({ ...c, liveTrading: false })), activeKey: null },
+        true,
+      ),
+      false,
+    );
+  });
+  it("falls back to the process flag before accounts load", () => {
+    assert.equal(activeLiveTrading({ accounts: [], connections: [], activeKey: null }, true), true);
+  });
+  it("labels token sources", () => {
+    assert.equal(tokenSourceLabel("env"), "env");
+    assert.equal(tokenSourceLabel("memory"), "память");
   });
 });
