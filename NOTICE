@@ -19,6 +19,11 @@ commit 4a4490fd2991043b41a9a07520e8d6428a1de91a of
 https://github.com/artemevsevev/t-invest-sdk (MIT), which vendors those
 contracts. The generated client sets its own x-app-name.
 
+This product uses TA-Lib (https://ta-lib.org/), the Technical Analysis
+Library, licensed under the BSD-3-Clause License. The browser build loads
+the WASM port `talib-web` (BSD-3-Clause) for SMA and RSI. We do not ship a
+hand-rolled RSI.
+
 The file russian_trusted_root_ca.pem is the public Russian Trusted Root CA
 (The Ministry of Digital Development and Communications). The adapter uses
 it only to verify the T-Invest hosts.

@@ -1,16 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSyncExternalStore } from "react";
 import {
   CandlestickSeries,
   ColorType,
+  LineSeries,
   createChart,
   type IChartApi,
   type UTCTimestamp,
 } from "lightweight-charts";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { IndicatorLegend } from "@/components/IndicatorLegend";
 import { InstrumentCard } from "@/components/InstrumentCard";
 import { OrderTicket } from "@/components/OrderTicket";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
+import { getIndicators, subscribeIndicators } from "@/lib/indicators";
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
+import { rsiOverlay, smaOverlay } from "@/lib/talib";
+import type { OverlayPoint } from "@/lib/talib-align";
 import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
 
@@ -60,8 +66,16 @@ export function ChartPane({
   );
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [smaPoints, setSmaPoints] = useState<OverlayPoint[]>([]);
+  const [rsiPoints, setRsiPoints] = useState<OverlayPoint[]>([]);
+  const [indicatorError, setIndicatorError] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const indicators = useSyncExternalStore(
+    subscribeIndicators,
+    getIndicators,
+    getIndicators,
+  );
 
   const retry = useCallback(() => setReloadNonce((n) => n + 1), []);
 
@@ -110,6 +124,41 @@ export function ChartPane({
   }, [instrument.ticker, interval, reloadNonce]);
 
   useEffect(() => {
+    if (bars.length === 0) {
+      setSmaPoints([]);
+      setRsiPoints([]);
+      setIndicatorError(null);
+      return;
+    }
+    const times = bars.map((bar) => bar.time);
+    const closes = bars.map((bar) => Number(bar.close));
+    const { smaOn, smaPeriod, rsiOn, rsiPeriod } = indicators;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [sma, rsi] = await Promise.all([
+          smaOn ? smaOverlay(times, closes, smaPeriod) : Promise.resolve([]),
+          rsiOn ? rsiOverlay(times, closes, rsiPeriod) : Promise.resolve([]),
+        ]);
+        if (cancelled) return;
+        setSmaPoints(sma);
+        setRsiPoints(rsi);
+        setIndicatorError(null);
+      } catch (err) {
+        if (cancelled) return;
+        setSmaPoints([]);
+        setRsiPoints([]);
+        setIndicatorError(
+          err instanceof Error ? err.message : "TA-Lib не инициализировался.",
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bars, indicators]);
+
+  useEffect(() => {
     const node = host.current;
     if (!node || bars.length === 0) {
       chartRef.current?.remove();
@@ -145,17 +194,56 @@ export function ChartPane({
         close: Number(bar.close),
       })),
     );
+    if (indicators.smaOn && smaPoints.length > 0) {
+      const sma = chart.addSeries(LineSeries, {
+        color: "#7eb6ff",
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        title: `SMA ${indicators.smaPeriod}`,
+      });
+      sma.setData(
+        smaPoints.map((point) => ({
+          time: point.time as UTCTimestamp,
+          value: point.value,
+        })),
+      );
+    }
+    if (indicators.rsiOn && rsiPoints.length > 0) {
+      const rsi = chart.addSeries(
+        LineSeries,
+        {
+          color: "#e0b05d",
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: `RSI ${indicators.rsiPeriod}`,
+        },
+        1,
+      );
+      rsi.setData(
+        rsiPoints.map((point) => ({
+          time: point.time as UTCTimestamp,
+          value: point.value,
+        })),
+      );
+      const panes = chart.panes();
+      if (panes.length > 1) {
+        panes[0].setStretchFactor(3);
+        panes[1].setStretchFactor(1);
+      }
+    }
     chart.timeScale().fitContent();
     chartRef.current = chart;
     return () => {
       chart.remove();
       chartRef.current = null;
     };
-  }, [bars]);
+  }, [bars, indicators.smaOn, indicators.rsiOn, indicators.smaPeriod, indicators.rsiPeriod, smaPoints, rsiPoints]);
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--color-bg)]">
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--color-line)] px-3">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-line)] px-3 py-1">
         <div className="flex items-baseline gap-2">
           <h2 className="font-mono text-sm font-semibold">
             {instrumentLabel(instrument)}
@@ -167,6 +255,8 @@ export function ChartPane({
             {formatPrice(quote?.last)}
           </span>
         </div>
+        <div className="flex items-center gap-2">
+          <IndicatorLegend />
         <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
           {INTERVALS.map((tf) => (
             <button
@@ -184,11 +274,20 @@ export function ChartPane({
             </button>
           ))}
         </div>
+        </div>
       </div>
       {showCard && (
         <InstrumentCard ticker={instrument.ticker} venue={instrument.venue} />
       )}
       {error && <ErrorBanner error={error} onRetry={retry} />}
+      {indicatorError && (
+        <p
+          data-testid="indicator-error"
+          className="border-b border-[var(--color-line)] px-3 py-1 text-[11px] text-[var(--color-ask)]"
+        >
+          Индикаторы TA-Lib: {indicatorError}
+        </p>
+      )}
       <div className="relative min-h-[200px] flex-1">
         <div ref={host} className="absolute inset-0" />
         {phase !== "ready" && (

@@ -11,6 +11,7 @@ import { ChartPane, type ChartInterval } from "@/components/ChartPane";
 import { InstrumentCard } from "@/components/InstrumentCard";
 import { InstrumentSearch } from "@/components/InstrumentSearch";
 import { HotkeySheet } from "@/components/HotkeySheet";
+import { IndicatorLegend } from "@/components/IndicatorLegend";
 import { OrderTicket } from "@/components/OrderTicket";
 import { Portfolio } from "@/components/Portfolio";
 import { Watchlist } from "@/components/Watchlist";
@@ -142,6 +143,23 @@ export function ChartWidget(props: IDockviewPanelProps<WidgetParams>) {
         showCard={false}
         showTicket={false}
       />
+    </Frame>
+  );
+}
+
+export function IndicatorsWidget() {
+  return (
+    <Frame>
+      <div className="flex h-7 shrink-0 items-center border-b border-[var(--color-line)] bg-[var(--color-panel)] px-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-muted)]">
+        Индикаторы
+      </div>
+      <div className="px-3 py-2">
+        <IndicatorLegend />
+        <p className="mt-2 text-[11px] leading-snug text-[var(--color-muted)]">
+          SMA рисуется на свечах, RSI — отдельной шкалой. Считается TA-Lib
+          (BSD), не своей формулой. Период общий для всех графиков окна.
+        </p>
+      </div>
     </Frame>
   );
 }

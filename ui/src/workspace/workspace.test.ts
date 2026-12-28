@@ -53,6 +53,7 @@ describe("widget registry", () => {
       "W-search",
       "W-card",
       "W-chart",
+      "W-indicators",
       "W-ticket",
       "W-hotkeys",
       "W-blotter",
@@ -64,7 +65,7 @@ describe("widget registry", () => {
       "W-pnl-attribution",
       "W-risk",
     ]);
-    assert.equal(WIDGET_LIST.length, 14);
+    assert.equal(WIDGET_LIST.length, 15);
     for (const meta of WIDGET_LIST) {
       assert.equal(meta.id, WIDGET_REGISTRY[meta.id].id);
       assert.match(meta.title, /[А-Яа-яЁё]/);
@@ -97,7 +98,11 @@ describe("presets", () => {
     const layout = buildPresetLayout(PRESETS[DEFAULT_PRESET_ID]);
     const widgets = Object.values(layout.panels).map((p) => p.contentComponent);
     for (const id of WIDGET_IDS.filter(
-      (w) => w !== "W-connections" && !w.startsWith("W-analytics") && !["W-allocation", "W-equity-curve", "W-pnl-attribution", "W-risk"].includes(w),
+      (w) =>
+        w !== "W-connections" &&
+        w !== "W-indicators" &&
+        !w.startsWith("W-analytics") &&
+        !["W-allocation", "W-equity-curve", "W-pnl-attribution", "W-risk"].includes(w),
     ))
       assert.ok(widgets.includes(id), id);
     assert.ok(widgets.includes("W-hotkeys"));

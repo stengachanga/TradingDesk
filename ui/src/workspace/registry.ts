@@ -8,6 +8,7 @@ export const WIDGET_IDS = [
   "W-search",
   "W-card",
   "W-chart",
+  "W-indicators",
   "W-ticket",
   "W-hotkeys",
   "W-blotter",
@@ -71,6 +72,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     allowMultiple: true,
     minWidth: 240,
     minHeight: 160,
+  },
+  "W-indicators": {
+    id: "W-indicators",
+    title: "Индикаторы",
+    description: "SMA и RSI через TA-Lib: вкл/выкл и период",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 220,
+    minHeight: 80,
   },
   "W-ticket": {
     id: "W-ticket",
