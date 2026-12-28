@@ -10,6 +10,7 @@ import { Risk } from "@/components/analytics/Risk";
 import { ChartPane, type ChartInterval } from "@/components/ChartPane";
 import { InstrumentCard } from "@/components/InstrumentCard";
 import { InstrumentSearch } from "@/components/InstrumentSearch";
+import { HotkeySheet } from "@/components/HotkeySheet";
 import { OrderTicket } from "@/components/OrderTicket";
 import { Portfolio } from "@/components/Portfolio";
 import { Watchlist } from "@/components/Watchlist";
@@ -166,6 +167,14 @@ export function TicketWidget(props: IDockviewPanelProps<WidgetParams>) {
         liveTrading={ws.liveTrading}
         onOrderPlaced={ws.bumpOrders}
       />
+    </Frame>
+  );
+}
+
+export function HotkeysWidget() {
+  return (
+    <Frame>
+      <HotkeySheet />
     </Frame>
   );
 }

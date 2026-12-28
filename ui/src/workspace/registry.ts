@@ -9,6 +9,7 @@ export const WIDGET_IDS = [
   "W-card",
   "W-chart",
   "W-ticket",
+  "W-hotkeys",
   "W-blotter",
   "W-portfolio",
   "W-connections",
@@ -78,6 +79,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     symbolAware: true,
     allowMultiple: true,
     minWidth: 260,
+    minHeight: 120,
+  },
+  "W-hotkeys": {
+    id: "W-hotkeys",
+    title: "Горячие клавиши",
+    description: "Таблица сочетаний тикета; системные клавиши не захватываются",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 280,
     minHeight: 120,
   },
   "W-blotter": {
