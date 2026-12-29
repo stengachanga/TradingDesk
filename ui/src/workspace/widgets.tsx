@@ -12,6 +12,7 @@ import { InstrumentCard } from "@/components/InstrumentCard";
 import { InstrumentSearch } from "@/components/InstrumentSearch";
 import { HotkeySheet } from "@/components/HotkeySheet";
 import { IndicatorLegend } from "@/components/IndicatorLegend";
+import { PluginSlot } from "@/components/PluginSlot";
 import { OrderTicket } from "@/components/OrderTicket";
 import { Portfolio } from "@/components/Portfolio";
 import { Watchlist } from "@/components/Watchlist";
@@ -160,6 +161,18 @@ export function IndicatorsWidget() {
           (BSD), не своей формулой. Период общий для всех графиков окна.
         </p>
       </div>
+    </Frame>
+  );
+}
+
+export function PluginWidget(props: IDockviewPanelProps<WidgetParams>) {
+  const ws = useWorkspace();
+  const params = usePanelParams(props);
+  const { instrument } = usePanelInstrument(props, params);
+  const quote = ws.quotes.get(quoteKey(instrument.ticker, instrument.venue));
+  return (
+    <Frame>
+      <PluginSlot instrument={instrument} quote={quote} />
     </Frame>
   );
 }
