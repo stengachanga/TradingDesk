@@ -95,7 +95,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 | `get_status` | read | `{}` | Статус терминала: `liveTrading`, `brokerEnv`, `engine`, `product`, `connected`, `tokenConfigured`. |
 | `get_accounts` | read | `{}` | Список счетов песочницы `{ items: Account[] }`. |
 | `find_instruments` | read | `{ query?, ticker?, isin?, venue?, kind?, limit? }` | Поиск бумаг. Пустой результат → `{ items: [] }`. Невалидный ISIN → `InvalidFilter`. |
-| `get_instrument` | read | `{ ticker, venue? }` | Полная карточка инструмента (lot, priceStep, currency, ISIN, tradingStatus, вторичный FIGI). |
+| `get_instrument` | read | `{ ticker, venue? }` | Полная карточка инструмента (lot, priceStep, currency, ISIN, tradingStatus, вторичный FIGI, `firstCandleAt`). |
 | `get_quote` | read | `{ ticker, venue? }` | Котировка BBO (`last`, `bid`, `ask`, `bidQty`, `askQty`). **Не стакан** (без массивов `bids`/`asks`). |
 | `get_orderbook` | read | `{ ticker, venue?, depth? }` | Лестница стакана (`bids`/`asks`), глубина ограничена `1..=50`. |
 | `get_candles` | read | `{ ticker, interval? }` | Исторические свечи OHLCV (`1m`, `5m`, `1h`, `D`, `1d`). |

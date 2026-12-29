@@ -19,7 +19,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v2.1.2 — MVP M1–M12, план v2 V2-1…V2-8, P2-3 хоткеи, P2-4 SMA/RSI, P2-5 слот локального плагина)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v2.1.3 — MVP M1–M12, план v2 V2-1…V2-8, P2-3…P2-6: хоткеи, SMA/RSI, слот плагина, `firstCandleAt`)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 14 tools, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
