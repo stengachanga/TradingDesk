@@ -208,6 +208,18 @@ export function activeLiveTrading(s: LiveState, fallback: boolean): boolean {
   return fallback;
 }
 
+/**
+ * Whether an order may be cancelled: live is a property of the order's own
+ * account. The process-level flag counts only while that account is unknown.
+ */
+export function orderLiveTrading(
+  accounts: LiveState["accounts"],
+  accountKey: string | null | undefined,
+  fallback: boolean,
+): boolean {
+  return accounts.find((a) => a.accountKey === accountKey)?.liveTrading ?? fallback;
+}
+
 export type ConnectionFormInput = {
   connectionId: string;
   brokerId: BrokerChoice;

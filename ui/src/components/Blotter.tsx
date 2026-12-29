@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { brokerLabel, brokerOfAccountKey, useAccountState } from "@/lib/accounts";
+import { brokerLabel, brokerOfAccountKey, orderLiveTrading, useAccountState } from "@/lib/accounts";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice } from "@/lib/quotes";
@@ -219,7 +219,8 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
   );
 
   async function cancelOrder(orderId: string) {
-    if (!liveTrading || cancellingId) return;
+    const orderKey = orders.find((o) => o.orderId === orderId)?.accountKey ?? activeKey;
+    if (!orderLiveTrading(accountState.accounts, orderKey, liveTrading) || cancellingId) return;
     setCancellingId(orderId);
     setNotice(null);
     setError(null);
@@ -230,7 +231,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
         body: JSON.stringify({
           orderId,
           accountKey:
-            orders.find((o) => o.orderId === orderId)?.accountKey ?? activeKey ?? undefined,
+            orderKey ?? undefined,
         }),
       });
       const body = (await response.json()) as CancelResponse;
@@ -366,6 +367,11 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
             <tbody>
               {filteredOrders.map((order) => {
                 const isCancelling = cancellingId === order.orderId;
+                const orderLive = orderLiveTrading(
+                  accountState.accounts,
+                  order.accountKey ?? activeKey,
+                  liveTrading,
+                );
                 const badge = statusMeta(order.status);
                 const isSelected = selectedOrderId === order.orderId;
                 return (
@@ -436,11 +442,11 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                       {order.cancellable ? (
                         <button
                           type="button"
-                          disabled={!liveTrading || isCancelling}
+                          disabled={!orderLive || isCancelling}
                           title={
-                            liveTrading
+                            orderLive
                               ? "Отменить заявку в песочнице"
-                              : "Снятие недоступно: live песочницы выключен (TINVEST_SANDBOX_LIVE=1)."
+                              : "Снятие недоступно: live выключен для счёта этой заявки."
                           }
                           onClick={() => void cancelOrder(order.orderId)}
                           className="rounded-sm border border-[var(--color-ask)]/50 px-2 py-0.5 font-sans text-[11px] text-[var(--color-ask)] hover:bg-[var(--color-ask)]/15 disabled:cursor-not-allowed disabled:border-[var(--color-line)] disabled:text-[var(--color-muted)] disabled:opacity-50"

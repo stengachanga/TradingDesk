@@ -5,6 +5,7 @@ import {
   brokerLabel,
   activeLiveTrading,
   brokerOfAccountKey,
+  orderLiveTrading,
   splitAccountKey,
   tokenSourceLabel,
   buildConnectionRequest,
@@ -199,6 +200,12 @@ describe("v2.0.1 live badge follows the selected connection", () => {
   });
   it("falls back to the process flag before accounts load", () => {
     assert.equal(activeLiveTrading({ accounts: [], connections: [], activeKey: null }, true), true);
+  });
+  it("follows the order's own account when cancelling", () => {
+    const finam = "finam-live:finam:TRQD05:123456";
+    assert.equal(orderLiveTrading(accounts, "tinvest-sandbox-default:tinvest:acc", false), true);
+    assert.equal(orderLiveTrading(accounts, finam, true), false);
+    assert.equal(orderLiveTrading([], finam, true), true);
   });
   it("labels token sources", () => {
     assert.equal(tokenSourceLabel("env"), "env");
