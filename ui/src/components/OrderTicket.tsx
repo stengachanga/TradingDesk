@@ -40,6 +40,7 @@ type OrderTicketProps = {
   liveTrading: boolean;
   onOrderPlaced?: () => void;
   priceHint?: { price: string; nonce: number } | null;
+  qtyHint?: { qtyLots: string; nonce: number } | null;
 };
 
 type PreviewKey = string;
@@ -71,6 +72,7 @@ export function OrderTicket({
   liveTrading,
   onOrderPlaced,
   priceHint,
+  qtyHint,
 }: OrderTicketProps) {
   const [side, setSide] = useState<OrderSide>("buy");
   const [qtyLots, setQtyLots] = useState("1");
@@ -114,6 +116,15 @@ export function OrderTicket({
     setCheckedKey(null);
     setPlaced(null);
   }, [priceHint?.nonce, priceHint?.price]);
+
+  useEffect(() => {
+    if (!qtyHint?.qtyLots) return;
+    setQtyLots(qtyHint.qtyLots);
+    setResult(null);
+    setApiError(null);
+    setCheckedKey(null);
+    setPlaced(null);
+  }, [qtyHint?.nonce, qtyHint?.qtyLots]);
 
   // V2-3: switching account or broker drops the preview and confirmation immediately.
   useEffect(() => {
