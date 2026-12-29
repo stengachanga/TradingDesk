@@ -19,7 +19,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 
 ## Documentation
 
-- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v2.0.0 — MVP M1–M12 complete, план v2 в §25.1a, V2-1…V2-8 реализованы)
+- **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (v2.1.0 — MVP M1–M12, план v2 V2-1…V2-8, P2-3 хоткеи тикета)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 14 tools, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
@@ -100,15 +100,17 @@ Or from the repo root with `tauri-cli`: `cargo tauri dev --manifest-path apps/de
 
 1. **Select an instrument** in the watchlist (e.g. `SBER · MOEX`). The chart loads candles (`1m`, `5m`, `1h`, `D`) and shows the live BBO strip.
 2. **Choose side («Купить» / «Продать»)** in the order ticket, enter **lots** and **limit price** (placeholder suggests `ask` for Buy and `bid` for Sell).
-3. **Click «Проверить»** (`POST /api/preview`): checks lot size, price step, and notional locally without touching the broker book.
-4. **Click «Выставить покупку» / «Выставить продажу»** (`POST /api/place`):
-   - Enabled **only** when `TINVEST_SANDBOX_LIVE=1` is set in the feed process **and** the last preview succeeded for the exact current ticker, side, lots, and price.
+3. **Click «Проверить»** (`POST /api/preview`) or press **Enter** while the ticket is focused: checks lot size, price step, and notional locally without touching the broker book.
+4. **Click «Выставить покупку» / «Выставить продажу»** (`POST /api/place`) or press **Ctrl+Enter** (⌘+Enter) while the ticket is focused:
+   - Enabled **only** when `TINVEST_SANDBOX_LIVE=1` is set in the feed process **and** the last preview succeeded for the exact current ticker, side, lots, price, and account.
    - Changing any field (ticker, side, lots, price) or finishing a placement resets the preview so you cannot accidentally submit an unchecked order.
    - A hint line under the buttons always explains why the button is disabled or what it will send.
+   - Keyboard place and cancel use the same live/preview lock as the buttons. OS shortcuts (copy/paste, Alt+Tab, F5) are not captured.
 5. **Inspect & cancel orders in the Blotter** («Заявки» tab, `GET /api/orders`):
    - Displays active/recent sandbox orders (time, instrument, side, type, filled/requested lots, price, status, order ID).
    - Refreshes automatically right after placing an order, polls every 5 seconds while the quote stream is live, and has a manual **«Обновить»** button.
    - Click **«Отменить»** on any `new` or `partiallyFilled` order (`POST /api/cancel`, requires `TINVEST_SANDBOX_LIVE=1`) to cancel it in the sandbox and refresh the table.
+   - With the ticket focused, **Ctrl+Shift+Backspace** cancels the last cancellable order on the active account (same live opt-in). The shortcut list is in the ticket and in the **Горячие клавиши** (`W-hotkeys`) widget.
 
 6. **Inspect Accounts & Portfolio** («Портфель» tab, `GET /api/accounts` + `GET /api/portfolio`):
    - Shows the sandbox account (with a selector when more than one account exists), total valuation, expected yield %, cash balances (`available` / `blocked` per currency), and open positions (instrument, kind, qty, average price, current price, expected yield in green/red).
@@ -148,7 +150,7 @@ npx openspec validate --all --strict
 | `openspec/` | Spec review: active `openspec/specs/` and archived changes. |
 | `strategies/` | Future examples; not the engine. |
 
-All MVP milestones (**M1–M12**) are complete. v2 progress: V2-1 (multi-account domain) and V2-2 (flexible workspaces: `dockview-react` docking, widget registry `W-*`, colour link channels, presets, versioned layout in `localStorage` with export/import) and V2-3 (shared `desk-backend`, connection manager with OS keychain/env secret store, `/api/connections`, mandatory `accountKey` for place/cancel in HTTP and MCP, SQLite order journal, `W-connections` and account selector) and V2-4 (multi-monitor: native Tauri 2 windows `desk-win-*`, `window-layout.json` with disconnected-monitor fallback, shared `QuoteHub` with bounded per-window queues, cross-window colour-channel sync) and V2-5 (second broker: `desk-adapter-finam` over the Finam Trade API REST gateway with secret → JWT auth, ISIN-based cross-broker instrument mapping, Finam routing by `accountKey` in HTTP and MCP, broker badges and the «Все счета» multi-broker portfolio) and V2-6 (local SQLite WAL history in `desk-analytics`: operations ledger, daily NAV and position snapshots, FX rates; TWR, MWR/XIRR, FIFO P&L, drawdown, volatility/Sharpe/Sortino, allocation/HHI; read-only `/api/analytics/*` endpoints and `POST /api/analytics/sync`) and V2-7 (five portfolio analytics widgets `W-analytics-summary`, `W-allocation`, `W-equity-curve`, `W-pnl-attribution`, `W-risk` in the «Портфель и аналитика» preset with shared period, base currency and account scope and a «Синхронизировать» button; four read-only MCP tools `get_portfolio_analytics`, `get_allocation`, `get_equity_curve`, `get_operations_summary`) are implemented. DOM UI, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
+All MVP milestones (**M1–M12**) are complete. v2 progress: V2-1 (multi-account domain) and V2-2 (flexible workspaces: `dockview-react` docking, widget registry `W-*`, colour link channels, presets, versioned layout in `localStorage` with export/import) and V2-3 (shared `desk-backend`, connection manager with OS keychain/env secret store, `/api/connections`, mandatory `accountKey` for place/cancel in HTTP and MCP, SQLite order journal, `W-connections` and account selector) and V2-4 (multi-monitor: native Tauri 2 windows `desk-win-*`, `window-layout.json` with disconnected-monitor fallback, shared `QuoteHub` with bounded per-window queues, cross-window colour-channel sync) and V2-5 (second broker: `desk-adapter-finam` over the Finam Trade API REST gateway with secret → JWT auth, ISIN-based cross-broker instrument mapping, Finam routing by `accountKey` in HTTP and MCP, broker badges and the «Все счета» multi-broker portfolio) and V2-6 (local SQLite WAL history in `desk-analytics`: operations ledger, daily NAV and position snapshots, FX rates; TWR, MWR/XIRR, FIFO P&L, drawdown, volatility/Sharpe/Sortino, allocation/HHI; read-only `/api/analytics/*` endpoints and `POST /api/analytics/sync`) and V2-7 (five portfolio analytics widgets `W-analytics-summary`, `W-allocation`, `W-equity-curve`, `W-pnl-attribution`, `W-risk` in the «Портфель и аналитика» preset with shared period, base currency and account scope and a «Синхронизировать» button; four read-only MCP tools `get_portfolio_analytics`, `get_allocation`, `get_equity_curve`, `get_operations_summary`) are implemented. Phase 2 remainder starts at P2-3: ticket hotkeys (`W-hotkeys` — Enter preview, Ctrl+Enter place, Ctrl+Shift+Backspace cancel last; OS keys not captured). DOM UI, robots, and TRANSAQ/QUIK are planned for later phases. CI checks the workspace on Ubuntu, Windows, and macOS and rejects AGPL dependencies.
 
 ## License
 

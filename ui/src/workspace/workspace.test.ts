@@ -54,6 +54,7 @@ describe("widget registry", () => {
       "W-card",
       "W-chart",
       "W-ticket",
+      "W-hotkeys",
       "W-blotter",
       "W-portfolio",
       "W-connections",
@@ -63,7 +64,7 @@ describe("widget registry", () => {
       "W-pnl-attribution",
       "W-risk",
     ]);
-    assert.equal(WIDGET_LIST.length, 13);
+    assert.equal(WIDGET_LIST.length, 14);
     for (const meta of WIDGET_LIST) {
       assert.equal(meta.id, WIDGET_REGISTRY[meta.id].id);
       assert.match(meta.title, /[А-Яа-яЁё]/);
@@ -71,6 +72,7 @@ describe("widget registry", () => {
       assert.equal(meta.allowMultiple, true);
     }
     assert.equal(WIDGET_REGISTRY["W-chart"].symbolAware, true);
+    assert.equal(WIDGET_REGISTRY["W-hotkeys"].symbolAware, false);
     assert.equal(WIDGET_REGISTRY["W-blotter"].symbolAware, false);
     assert.equal(isWidgetId("W-chart"), true);
     assert.equal(isWidgetId("W-unknown"), false);
@@ -91,17 +93,18 @@ describe("presets", () => {
     }
   });
 
-  it("default preset contains every MVP widget and tabs blotter with portfolio", () => {
+  it("default preset contains every MVP widget and tabs blotter with portfolio and hotkeys", () => {
     const layout = buildPresetLayout(PRESETS[DEFAULT_PRESET_ID]);
     const widgets = Object.values(layout.panels).map((p) => p.contentComponent);
     for (const id of WIDGET_IDS.filter(
       (w) => w !== "W-connections" && !w.startsWith("W-analytics") && !["W-allocation", "W-equity-curve", "W-pnl-attribution", "W-risk"].includes(w),
     ))
       assert.ok(widgets.includes(id), id);
+    assert.ok(widgets.includes("W-hotkeys"));
     const root = layout.grid.root as { type: string; data: unknown };
     assert.equal(root.type, "branch");
     const json = JSON.stringify(layout);
-    assert.ok(json.includes('"views":["blotter","portfolio"]'));
+    assert.ok(json.includes('"views":["blotter","portfolio","hotkeys"]'));
   });
 
   it("scalping preset has two charts with different intervals and links", () => {

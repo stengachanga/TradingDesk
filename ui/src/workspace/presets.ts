@@ -81,7 +81,7 @@ export const PRESETS: Record<PresetId, Preset> = {
         widget: "W-ticket",
         link: BLUE,
         position: { referencePanel: "chart", direction: "below" },
-        initialHeight: 216,
+        initialHeight: 252,
       },
       {
         id: "blotter",
@@ -93,6 +93,12 @@ export const PRESETS: Record<PresetId, Preset> = {
       {
         id: "portfolio",
         widget: "W-portfolio",
+        link: "none",
+        position: { referencePanel: "blotter", direction: "within" },
+      },
+      {
+        id: "hotkeys",
+        widget: "W-hotkeys",
         link: "none",
         position: { referencePanel: "blotter", direction: "within" },
       },

@@ -1,6 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
+import {
+  TICKET_HOTKEYS,
+  formatHotkeyKeys,
+  matchTicketHotkey,
+  pickLastCancellableOrder,
+} from "@/lib/hotkeys";
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
 import { activeAccount, brokerLabel, useAccountState } from "@/lib/accounts";
@@ -72,6 +78,8 @@ export function OrderTicket({
   const [checkedKey, setCheckedKey] = useState<PreviewKey | null>(null);
   const [pending, setPending] = useState(false);
   const [placed, setPlaced] = useState<string | null>(null);
+  const [lastOrderId, setLastOrderId] = useState<string | null>(null);
+  const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const accountState = useAccountState();
   const account = activeAccount(accountState);
   const accountKey = account?.accountKey ?? null;
@@ -93,6 +101,7 @@ export function OrderTicket({
     setApiError(null);
     setCheckedKey(null);
     setPlaced(null);
+    setCancelNotice(null);
   }, [ticker]);
 
   // V2-3: switching account or broker drops the preview and confirmation immediately.
@@ -102,6 +111,8 @@ export function OrderTicket({
     setCheckedKey(null);
     setPlaced(null);
     setPreviewBinding(null);
+    setLastOrderId(null);
+    setCancelNotice(null);
   }, [accountKey]);
 
   const bindingMatches =
@@ -123,6 +134,7 @@ export function OrderTicket({
   async function check() {
     setPending(true);
     setPlaced(null);
+    setCancelNotice(null);
     setApiError(null);
     const key = currentKey;
     try {
@@ -199,6 +211,7 @@ export function OrderTicket({
       if (response.ok && body.orderId) {
         setResult(null);
         setCheckedKey(null);
+        setLastOrderId(body.orderId);
         setPlaced(
           `Песочница приняла заявку на ${sideLabel} ${body.orderId}, статус ${body.status ?? "new"}. Исполнение только внутри песочницы.`,
         );
@@ -227,10 +240,89 @@ export function OrderTicket({
     }
   }
 
+  async function cancelLast() {
+    if (!accountLive || pending) return;
+    setPending(true);
+    setCancelNotice(null);
+    setApiError(null);
+    try {
+      const ordersUrl = accountKey
+        ? "/api/orders?accountKey=" + encodeURIComponent(accountKey)
+        : "/api/orders";
+      const listResponse = await fetch(ordersUrl);
+      const listBody = (await listResponse.json()) as {
+        items?: Array<{
+          orderId: string;
+          cancellable: boolean;
+          createdAt?: string | null;
+          accountKey?: string | null;
+        }>;
+      };
+      if (!listResponse.ok || isApiErrorBody(listBody)) {
+        setApiError(
+          extractApiError(listBody, "Unavailable", "Не удалось прочитать заявки для снятия."),
+        );
+        return;
+      }
+      const target = pickLastCancellableOrder(listBody.items ?? [], lastOrderId);
+      if (!target) {
+        setCancelNotice("Нет снимаемой заявки на этом счёте.");
+        return;
+      }
+      const response = await fetch("/api/cancel", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          orderId: target.orderId,
+          accountKey:
+            listBody.items?.find((item) => item.orderId === target.orderId)?.accountKey ??
+            accountKey ??
+            undefined,
+        }),
+      });
+      const body = (await response.json()) as {
+        ok?: boolean;
+        code?: string;
+        message?: string;
+      };
+      if (response.ok && body.ok) {
+        if (lastOrderId === target.orderId) setLastOrderId(null);
+        setCancelNotice(`Заявка ${target.orderId} отменена в песочнице.`);
+        onOrderPlaced?.();
+      } else {
+        setApiError(
+          extractApiError(body, "Unavailable", `Заявка ${target.orderId} не снята.`),
+        );
+      }
+    } catch {
+      setApiError({
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает на снятие последней заявки.",
+        retryable: true,
+      });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function onTicketKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+    const action = matchTicketHotkey(event);
+    if (!action) return;
+    if (action === "preview") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (action === "place") void place();
+    if (action === "cancelLast") void cancelLast();
+  }
+
   return (
     <form
       className="flex shrink-0 flex-col gap-2 border-t border-[var(--color-line)] px-3 py-2 text-[12px]"
       data-account-key={accountKey ?? ""}
+      data-testid="order-ticket"
+      tabIndex={0}
+      onKeyDown={onTicketKeyDown}
       onSubmit={(event) => {
         event.preventDefault();
         void check();
@@ -315,6 +407,7 @@ export function OrderTicket({
         <button
           type="submit"
           disabled={pending}
+          title="Проверить заявку (Enter)"
           className="h-8 rounded-sm bg-[var(--color-panel-2)] px-3 font-medium text-[var(--color-text)] disabled:opacity-50"
         >
           Проверить
@@ -322,7 +415,7 @@ export function OrderTicket({
         <button
           type="button"
           disabled={!canPlace}
-          title={placeHint}
+          title={`${placeHint} Ctrl/⌘+Enter`}
           aria-describedby="place-hint"
           onClick={() => void place()}
           className={cn(
@@ -345,6 +438,27 @@ export function OrderTicket({
       >
         {placeHint}
       </p>
+      <ul
+        data-testid="ticket-hotkeys"
+        className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[var(--color-muted)]"
+      >
+        {TICKET_HOTKEYS.map((row) => (
+          <li key={row.action} className="flex items-center gap-1">
+            <kbd className="rounded-sm border border-[var(--color-line)] bg-[var(--color-panel-2)] px-1 font-mono text-[10px] text-[var(--color-text)]">
+              {formatHotkeyKeys(row.keys)}
+            </kbd>
+            <span>{row.label}</span>
+          </li>
+        ))}
+      </ul>
+      {cancelNotice && (
+        <p
+          data-testid="ticket-cancel-notice"
+          className="font-mono text-[11px] leading-snug text-[var(--color-bid)]"
+        >
+          {cancelNotice}
+        </p>
+      )}
       {apiError && (
         <ErrorBanner
           error={apiError}
