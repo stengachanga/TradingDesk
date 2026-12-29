@@ -8,7 +8,7 @@
 
 ### Requirement: SMA and RSI come from TA-Lib
 
-График SHALL строить SMA и RSI вызовами TA-Lib (порт `talib-web`, BSD-3-Clause), а не собственной формулой RSI. Значения SHALL выравниваться на времена свечей с lookback TA-Lib: SMA = `period - 1`, RSI = `period`.
+График SHALL строить SMA и RSI вызовами TA-Lib (официальный npm-пакет `ta-lib`, BSD-3-Clause), а не собственной формулой RSI. Значения SHALL выравниваться на времена свечей с lookback TA-Lib: SMA = `period - 1`, RSI = `period`.
 
 #### Scenario: SMA on a daily series
 
