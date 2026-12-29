@@ -187,6 +187,17 @@ describe("v2.0.1 live badge follows the selected connection", () => {
       false,
     );
   });
+  it("shows live only on the confirmed demo account of a Finam connection", () => {
+    const state = {
+      connections: [{ connectionId: "fin", liveTrading: true, demoAccountId: "DEMO" }],
+      accounts: [
+        { accountKey: "fin:finam:DEMO", connectionId: "fin", liveTrading: true },
+        { accountKey: "fin:finam:REAL", connectionId: "fin", liveTrading: false },
+      ],
+    };
+    assert.equal(activeLiveTrading({ ...state, activeKey: "fin:finam:DEMO" }, false), true);
+    assert.equal(activeLiveTrading({ ...state, activeKey: "fin:finam:REAL" }, true), false);
+  });
   it("for all accounts shows live when any connection has live enabled", () => {
     assert.equal(activeLiveTrading({ accounts, connections, activeKey: null }, false), true);
     assert.equal(

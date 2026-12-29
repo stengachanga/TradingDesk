@@ -135,8 +135,20 @@ async fn c1_guards_apply_to_finam_place_and_cancel() {
     assert_eq!(err.code, ErrorCode::LiveDisabled);
     assert!(mock.state().placed.is_empty());
 
-    b.set_connection_live(&json!({"connectionId": "finam-demo", "liveEnabled": true}).to_string())
-        .unwrap();
+    let enable = json!({"connectionId": "finam-demo", "liveEnabled": true});
+    let err = b.set_connection_live(&enable.to_string()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    let enable = json!({"connectionId": "finam-demo", "liveEnabled": true, "demoAccountId": "A12345"});
+    b.set_connection_live(&enable.to_string()).unwrap();
+
+    // The token also covers A777: live must not reach it.
+    let other = json!({"ticker": "SBER", "qtyLots": 1, "price": "273.97", "accountKey": "finam-demo:finam:A777"});
+    assert_eq!(b.place(&other).await.unwrap_err().code, ErrorCode::LiveDisabled);
+    let cancel = json!({"orderId": "F1", "accountKey": "finam-demo:finam:A777"});
+    let err = b.cancel(&cancel, &|_| {}, &|_| None).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::LiveDisabled);
+    assert!(mock.state().placed.is_empty());
+
     let err = b
         .place(&json!({
             "ticker": "SBER", "qtyLots": 1, "price": "273.97",

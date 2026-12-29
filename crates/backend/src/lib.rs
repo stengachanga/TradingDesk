@@ -203,6 +203,8 @@ impl DeskBackend {
         struct Body {
             connection_id: String,
             live_enabled: bool,
+            #[serde(default)]
+            demo_account_id: Option<String>,
         }
         let parsed: Body = serde_json::from_str(body).map_err(|_| {
             ApiError::new(
@@ -211,9 +213,11 @@ impl DeskBackend {
             )
             .with_detail("operation", "set_connection_live")
         })?;
-        let view = self
-            .manager
-            .set_live(parsed.connection_id.trim(), parsed.live_enabled)?;
+        let view = self.manager.set_live(
+            parsed.connection_id.trim(),
+            parsed.live_enabled,
+            parsed.demo_account_id.as_deref(),
+        )?;
         Ok(json!({ "ok": true, "connection": self.connection_view_json(&view) }))
     }
 

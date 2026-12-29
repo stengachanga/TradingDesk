@@ -33,6 +33,15 @@
 - **WHEN** `POST /api/place` отправлен без `accountKey`
 - **THEN** ответ — `InvalidArgument`, заявка Финаму не отправляется
 
+### Requirement: Finam live is limited to a confirmed demo account
+
+API Финама не различает демо-счёт и реальный. Включение live на подключении Финама SHALL требовать `demoAccountId` и SHALL разрешать `place` и `cancel` только на этом счёте. Без `demoAccountId` ответ SHALL быть `InvalidArgument`, live остаётся выключенным. Сохранённый live без подтверждённого счёта SHALL загружаться выключенным.
+
+#### Scenario: Token also covers another account
+
+- **WHEN** live включён с `demoAccountId: "A12345"`, а `place` отправлен на счёт `A777` того же подключения
+- **THEN** ответ — `LiveDisabled`, заявка Финаму не отправляется
+
 ### Requirement: Finam failure is isolated
 
 Ошибка подключения Финама SHALL попадать в `errors` списка счетов, сводного портфеля и сводного блоттера и SHALL NOT скрывать данные других подключений. Circuit breaker подключения SHALL открываться после серии транспортных ошибок.

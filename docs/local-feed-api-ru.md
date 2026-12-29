@@ -497,7 +497,7 @@ curl -s "http://127.0.0.1:3921/api/instrument?ticker=SBER&venue=MOEX"
 | --- | --- | --- |
 | GET | `/api/connections` | Список подключений: `connectionId`, `brokerId`, `mode`, `label`, `isDefault`, `tokenConfigured`, `tokenSource`, `liveEnabled`, `liveTrading`, `status`. Токены не возвращаются |
 | POST | `/api/connections` | Создать sandbox-подключение: `{ connectionId, brokerId?, mode?, label?, token?, clientId?, endpoint? }`. `brokerId`: `tinvest` (по умолчанию) или `finam` (V2-5); `clientId` и `endpoint` — необязательные подсказки для Финама. Токен уходит в `SecretStore` и не возвращается. `mode: live` → `PermissionDenied` |
-| POST | `/api/connections/live` | `{ connectionId, liveEnabled }` — opt-in live только этого подключения |
+| POST | `/api/connections/live` | `{ connectionId, liveEnabled, demoAccountId? }` — opt-in live только этого подключения. Для Финама при включении обязателен `demoAccountId`: live действует только на этот счёт, остальные счета токена отвечают `LiveDisabled` |
 | POST / DELETE | `/api/connections/delete` | Удалить подключение (`connectionId` в query или теле). Подключение по умолчанию удалить нельзя |
 
 - `GET /api/accounts` возвращает счета всех подключений; каждый элемент содержит `accountKey`, `connectionId`, `brokerId`, `mode`, `liveTrading`. Ошибка одного подключения попадает в `errors` и не скрывает остальные.

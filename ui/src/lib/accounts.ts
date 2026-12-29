@@ -26,6 +26,8 @@ export type ConnectionInfo = {
   tokenSource?: string | null;
   liveEnabled: boolean;
   liveTrading: boolean;
+  /** Finam only: the confirmed demo account live is limited to. */
+  demoAccountId?: string | null;
   status: string;
 };
 
@@ -182,7 +184,7 @@ export function brokerOfAccountKey(accountKey?: string | null): string | null {
 
 type LiveState = {
   accounts: Array<Pick<AccountChoice, 'accountKey' | 'connectionId' | 'liveTrading'>>;
-  connections: Array<Pick<ConnectionInfo, 'connectionId' | 'liveTrading'>>;
+  connections: Array<Pick<ConnectionInfo, 'connectionId' | 'liveTrading' | 'demoAccountId'>>;
   activeKey: string | null;
 };
 
@@ -196,6 +198,8 @@ export function activeLiveTrading(s: LiveState, fallback: boolean): boolean {
     const account = s.accounts.find((a) => a.accountKey === s.activeKey);
     if (account) {
       const conn = s.connections.find((c) => c.connectionId === account.connectionId);
+      // Finam live covers one account, so the connection flag says nothing about this one.
+      if (conn?.demoAccountId) return account.liveTrading;
       return conn ? conn.liveTrading || account.liveTrading : account.liveTrading;
     }
     const connectionId = splitAccountKey(s.activeKey)?.connectionId;

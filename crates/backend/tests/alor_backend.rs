@@ -259,7 +259,8 @@ async fn all_accounts_merge_covers_three_brokers() {
     assert!(pb.contains("alor") && pb.contains("finam"), "{all}");
 
     for id in ["alor-dev", "finam-demo"] {
-        b.set_connection_live(&json!({"connectionId": id, "liveEnabled": true}).to_string())
+        let enable = json!({"connectionId": id, "liveEnabled": true, "demoAccountId": "A12345"});
+        b.set_connection_live(&enable.to_string())
             .unwrap();
     }
     b.place(&json!({"ticker": "SBER", "qtyLots": 1, "price": "273.97", "accountKey": "alor-dev:alor:MOEX.D12345"}))
