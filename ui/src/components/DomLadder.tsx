@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { activeAccount, useAccountState } from "@/lib/accounts";
 import type { ApiErrorEnvelope } from "@/lib/errors";
@@ -7,6 +7,7 @@ import {
   DEFAULT_ORDERBOOK_DEPTH,
   MAX_ORDERBOOK_DEPTH,
   fetchOrderBook,
+  fitFrameToDepth,
   orderbookKey,
   parseOrderBookSnapshot,
   spreadLabel,
@@ -27,6 +28,8 @@ type Props = {
 };
 
 const DEPTH_OPTIONS = [5, 10, 20, 50] as const;
+/** Snapshot refresh pause when the stream is shallower than the selected depth. */
+const DEEP_REFRESH_MS = 2000;
 
 export function DomLadder({ ticker, venue }: Props) {
   const ws = useWorkspace();
@@ -43,36 +46,56 @@ export function DomLadder({ ticker, venue }: Props) {
   const [cancelError, setCancelError] = useState<ApiErrorEnvelope | null>(null);
   const key = orderbookKey(ticker, venue);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const result = await fetchOrderBook(ticker, venue, depth);
-    if ("error" in result) {
-      setBook(null);
-      setError(result.error);
-    } else {
-      setBook(result.book);
-      setError(null);
-    }
-    setLoading(false);
-  }, [depth, ticker, venue]);
-
   useEffect(() => {
-    void load();
-  }, [load]);
+    let disposed = false;
+    let fetching = false;
+    let timer: number | null = null;
 
-  useEffect(() => {
-    const handler = (event: Event) => {
+    const load = async () => {
+      fetching = true;
+      const result = await fetchOrderBook(ticker, venue, depth);
+      fetching = false;
+      if (disposed) return;
+      if ("error" in result) {
+        setBook(null);
+        setError(result.error);
+      } else {
+        setBook(result.book);
+        setError(null);
+      }
+      setLoading(false);
+    };
+
+    const onFrame = (event: Event) => {
       const message = event as MessageEvent<string>;
       const parsed = parseOrderBookSnapshot(JSON.parse(message.data));
       if (!parsed) return;
       if (orderbookKey(parsed.ticker, parsed.venue) !== key) return;
-      setBook(parsed);
-      setError(null);
-      setLoading(false);
+      const fitted = fitFrameToDepth(parsed, depth);
+      if (fitted) {
+        setBook(fitted);
+        setError(null);
+        setLoading(false);
+      } else if (!fetching && timer === null) {
+        timer = window.setTimeout(() => {
+          timer = null;
+          void load();
+        }, DEEP_REFRESH_MS);
+      }
     };
-    window.addEventListener("desk-orderbook", handler);
-    return () => window.removeEventListener("desk-orderbook", handler);
-  }, [key]);
+
+    // Levels of the previous instrument must not stay clickable under a new ticker.
+    setBook(null);
+    setError(null);
+    setLoading(true);
+    void load();
+    window.addEventListener("desk-orderbook", onFrame);
+    return () => {
+      disposed = true;
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener("desk-orderbook", onFrame);
+    };
+  }, [depth, key, ticker, venue]);
 
   const rows = useMemo(() => {
     if (!book) return [];
@@ -128,32 +151,39 @@ export function DomLadder({ ticker, venue }: Props) {
         return;
       }
       let cancelled = 0;
+      let failure: { orderId: string; body: unknown } | null = null;
       for (const target of targets) {
-        const response = await fetch("/api/cancel", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            orderId: target.orderId,
-            accountKey:
-              listBody.items?.find((item) => item.orderId === target.orderId)?.accountKey ??
-              accountKey,
-          }),
-        });
-        const body = (await response.json()) as { ok?: boolean };
-        if (!response.ok || isApiErrorBody(body) || body.ok !== true) {
-          setCancelError(
-            extractApiError(
-              body,
-              "Unavailable",
-              `Снято ${cancelled} из ${targets.length}. Заявка ${target.orderId} не снята.`,
-            ),
-          );
-          if (cancelled > 0) ws.bumpOrders();
-          return;
+        let body: unknown = null;
+        try {
+          const response = await fetch("/api/cancel", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              orderId: target.orderId,
+              accountKey:
+                listBody.items?.find((item) => item.orderId === target.orderId)?.accountKey ??
+                accountKey,
+            }),
+          });
+          body = await response.json();
+          if (response.ok && (body as { ok?: boolean } | null)?.ok === true) {
+            cancelled += 1;
+            continue;
+          }
+        } catch {
+          body = null;
         }
-        cancelled += 1;
+        failure ??= { orderId: target.orderId, body };
       }
-      setCancelNotice(`Снято заявок: ${cancelled}.`);
+      if (failure) {
+        const cause = extractApiError(failure.body, "Unavailable", "Feed не подтвердил снятие.");
+        setCancelError({
+          ...cause,
+          message: `Снято ${cancelled} из ${targets.length}. Заявка ${failure.orderId}: ${cause.message}`,
+        });
+      } else {
+        setCancelNotice(`Снято заявок: ${cancelled}.`);
+      }
       ws.bumpOrders();
     } catch {
       setCancelError({
@@ -172,18 +202,6 @@ export function DomLadder({ ticker, venue }: Props) {
     event.preventDefault();
     event.stopPropagation();
     void cancelAll();
-  }
-
-  if (error) {
-    return (
-      <div className="flex h-full flex-col gap-2 p-3">
-        <ErrorBanner error={error} />
-        <p className="text-[11px] text-[var(--color-muted)]">
-          Лестница строится только из <code>get_orderbook</code>. BBO котировок
-          для DOM не используется.
-        </p>
-      </div>
-    );
   }
 
   return (
@@ -232,6 +250,15 @@ export function DomLadder({ ticker, venue }: Props) {
         <span className="truncate">Ask qty</span>
       </div>
       <div className="min-h-0 flex-1 overflow-auto font-mono text-[11px]">
+        {error && (
+          <div className="flex flex-col gap-2 p-3 font-sans">
+            <ErrorBanner error={error} />
+            <p className="text-[var(--color-muted)]">
+              Лестница строится только из <code>get_orderbook</code>. BBO котировок
+              для DOM не используется.
+            </p>
+          </div>
+        )}
         {loading && !book && (
           <p className="p-3 text-[var(--color-muted)]">Загрузка стакана…</p>
         )}

@@ -160,23 +160,13 @@ pub fn map_orderbook_snapshot(
     } else {
         raw.class_code.as_str()
     };
-    let bids = raw
-        .bids
-        .iter()
-        .filter_map(map_level)
-        .take(max_levels)
-        .collect();
-    let asks = raw
-        .asks
-        .iter()
-        .filter_map(map_level)
-        .take(max_levels)
-        .collect();
+    let bids = map_side(&raw.bids, max_levels, BookSide::Bid);
+    let asks = map_side(&raw.asks, max_levels, BookSide::Ask);
     let as_of = raw
         .last_price_ts
         .as_ref()
         .and_then(|ts| format_ts(ts.seconds));
-    let mut snapshot = OrderBookSnapshot {
+    OrderBookSnapshot {
         ticker,
         venue: venue_from_class_code(class_code),
         depth,
@@ -186,16 +176,32 @@ pub fn map_orderbook_snapshot(
         limit_down: quotation_text(raw.limit_down.as_ref()),
         qty_unit: QtyUnit::Lot,
         as_of,
-    };
-    sort_book_levels(&mut snapshot);
-    snapshot
+    }
 }
 
-fn sort_book_levels(snapshot: &mut OrderBookSnapshot) {
-    snapshot
-        .bids
-        .sort_by(|left, right| right.price.cmp(&left.price));
-    snapshot.asks.sort_by(|left, right| left.price.cmp(&right.price));
+#[derive(Clone, Copy)]
+enum BookSide {
+    Bid,
+    Ask,
+}
+
+/// Best price first. Orders by numeric `(units, nano)`: as text, "99.99" sorts above "100.01".
+/// Sorting precedes the cap so the cap always keeps the levels nearest the spread.
+fn map_side(levels: &[ProtoBookLevel], max_levels: usize, side: BookSide) -> Vec<OrderBookLevel> {
+    let mut sorted: Vec<&ProtoBookLevel> = levels.iter().collect();
+    sorted.sort_by(|left, right| {
+        let left = left.price.as_ref().map(|p| (p.units, p.nano));
+        let right = right.price.as_ref().map(|p| (p.units, p.nano));
+        match side {
+            BookSide::Bid => right.cmp(&left),
+            BookSide::Ask => left.cmp(&right),
+        }
+    });
+    sorted
+        .into_iter()
+        .filter_map(map_level)
+        .take(max_levels)
+        .collect()
 }
 
 /// Map a streaming `OrderBook` frame into a snapshot (never used for BBO quotes).
@@ -207,20 +213,10 @@ pub fn map_stream_orderbook(raw: &StreamOrderBook) -> OrderBookSnapshot {
     };
     let depth = raw.depth.clamp(1, MAX_ORDERBOOK_DEPTH);
     let max_levels = usize::try_from(depth).unwrap_or(10);
-    let bids: Vec<OrderBookLevel> = raw
-        .bids
-        .iter()
-        .filter_map(map_level)
-        .take(max_levels)
-        .collect();
-    let asks: Vec<OrderBookLevel> = raw
-        .asks
-        .iter()
-        .filter_map(map_level)
-        .take(max_levels)
-        .collect();
+    let bids = map_side(&raw.bids, max_levels, BookSide::Bid);
+    let asks = map_side(&raw.asks, max_levels, BookSide::Ask);
     let as_of = raw.time.as_ref().and_then(|ts| format_ts(ts.seconds));
-    let mut snapshot = OrderBookSnapshot {
+    OrderBookSnapshot {
         ticker: raw.ticker.clone(),
         venue: venue_from_class_code(class_code),
         depth,
@@ -230,9 +226,7 @@ pub fn map_stream_orderbook(raw: &StreamOrderBook) -> OrderBookSnapshot {
         limit_down: quotation_text(raw.limit_down.as_ref()),
         qty_unit: QtyUnit::Lot,
         as_of,
-    };
-    sort_book_levels(&mut snapshot);
-    snapshot
+    }
 }
 
 /// One anonymous print for the time & sales tape (§9 / P3-3).
@@ -407,5 +401,42 @@ mod tests {
         assert_eq!(ob.bids[0].qty, "120");
         assert_eq!(ob.limit_up.as_deref(), Some("300"));
         assert_eq!(ob.limit_down.as_deref(), Some("250"));
+    }
+
+    fn level(units: i64, nano: i32) -> ProtoBookLevel {
+        ProtoBookLevel {
+            price: Some(Quotation { units, nano }),
+            quantity: 1,
+        }
+    }
+
+    fn prices(levels: &[OrderBookLevel]) -> Vec<&str> {
+        levels.iter().map(|level| level.price.as_str()).collect()
+    }
+
+    #[test]
+    fn snapshot_sorts_numerically_across_digit_boundary_before_the_cap() {
+        let raw = GetOrderBookResponse {
+            bids: vec![level(99, 980_000_000), level(100, 10_000_000), level(99, 990_000_000)],
+            asks: vec![level(101, 0), level(99, 995_000_000), level(100, 20_000_000)],
+            ..Default::default()
+        };
+        let book = map_orderbook_snapshot(&raw, "TEST", "TQBR", 2);
+        assert_eq!(prices(&book.bids), ["100.01", "99.99"]);
+        assert_eq!(prices(&book.asks), ["99.995", "100.02"]);
+    }
+
+    #[test]
+    fn stream_frame_sorts_numerically_across_digit_boundary() {
+        let raw = StreamOrderBook {
+            ticker: "TEST".into(),
+            depth: 10,
+            bids: vec![level(9, 990_000_000), level(10, 10_000_000)],
+            asks: vec![level(10, 30_000_000), level(9, 995_000_000)],
+            ..Default::default()
+        };
+        let book = map_stream_orderbook(&raw);
+        assert_eq!(prices(&book.bids), ["10.01", "9.99"]);
+        assert_eq!(prices(&book.asks), ["9.995", "10.03"]);
     }
 }
