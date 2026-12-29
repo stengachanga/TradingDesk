@@ -73,6 +73,21 @@ cargo run -p desk-adapter-tinvest --example quote_feed
 
 Listens on `http://127.0.0.1:3921` (loopback only). Serves live BBO (`/api/stream`, depth 1 — not a DOM), instrument search (`/api/instruments/search`), full instrument cards (`/api/instrument`), candles (`/api/candles`), sandbox accounts & portfolio (`/api/accounts`, `/api/portfolio`), sandbox orders (`/api/orders`), local order preview (`/api/preview`), and sandbox limit place/cancel (`/api/place`, `/api/cancel` behind `TINVEST_SANDBOX_LIVE=1`), all using the unified `ApiError` envelope.
 
+### Live check against real broker APIs
+
+Places one resting 1-lot SBER buy at the lower session limit, finds it in the blotter, cancels it, and turns live off. Run it during trading hours, with `quote_feed` stopped:
+
+```bash
+node scripts/live-check.mjs
+```
+
+Tokens come from the environment or the gitignored `.env`; an account without a token is skipped:
+
+- `TINVEST_SANDBOX_TOKEN`: T-Invest sandbox token.
+- `FINAM_API_TOKEN` and `FINAM_DEMO_ACCOUNT_ID`: token and **demo** account id from [api.finam.ru/tokens](https://api.finam.ru/tokens/). Without the account id the Finam check is read-only.
+
+Finam serves demo and real accounts from the same API, and the terminal labels both `SANDBOX`. Issue a token that covers the demo account only: enabling live on a connection with a real account can place real orders.
+
 ### 2. Start the Web UI preview (browser)
 
 In a second terminal:
