@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use desk_adapter_tinvest::{
-    classify_adapter_error, classify_request, load_candles, load_instrument_card,
+    classify_adapter_error, classify_request, load_candles, load_instrument_card, load_orderbook,
     load_sandbox_token, new_session_blotter, parse_instrument_kind, run_quote_stream,
     sandbox_live_opt_in, search_instruments, snapshot, BoardHandle, FeedRoute,
-    InstrumentSearchFilter, SessionBlotterHandle,
+    InstrumentSearchFilter, MarketStreamEvent, SessionBlotterHandle,
 };
 use desk_backend::DeskBackend;
 use desk_core::{ApiError, ErrorCode};
@@ -18,12 +18,14 @@ use tokio::sync::{broadcast, RwLock};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let board: BoardHandle = Arc::new(RwLock::new(Default::default()));
     let (notify, _) = broadcast::channel(32);
+    let (market_tx, _) = broadcast::channel::<MarketStreamEvent>(128);
     let stream_board = board.clone();
     let stream_notify = notify.clone();
+    let stream_market = market_tx.clone();
     let blotter = new_session_blotter();
     let backend = Arc::new(DeskBackend::from_env());
     tokio::spawn(async move {
-        run_quote_stream(stream_board, stream_notify).await;
+        run_quote_stream(stream_board, stream_notify, Some(stream_market)).await;
     });
 
     // V2-4 shared quote hub: the single upstream stream feeds the hub once, and
@@ -50,6 +52,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    {
+        let hub_backend = backend.clone();
+        let mut market_rx = market_tx.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match market_rx.recv().await {
+                    Ok(MarketStreamEvent::Orderbook(snapshot)) => {
+                        hub_backend
+                            .windows
+                            .quotes
+                            .publish("orderbook", serde_json::to_value(snapshot).unwrap_or_default());
+                    }
+                    Ok(MarketStreamEvent::Trade(print)) => {
+                        hub_backend
+                            .windows
+                            .quotes
+                            .publish("trade", serde_json::to_value(print).unwrap_or_default());
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
 
     let listener = TcpListener::bind("127.0.0.1:3921").await?;
     eprintln!("quote feed on http://127.0.0.1:3921");
@@ -220,6 +246,11 @@ async fn handle(
         FeedRoute::Instrument { ticker, venue } => {
             write_instrument(&mut socket, &ticker, venue.as_deref()).await
         }
+        FeedRoute::OrderBook {
+            ticker,
+            venue,
+            depth,
+        } => write_orderbook(&mut socket, &ticker, venue.as_deref(), depth).await,
         FeedRoute::InstrumentSearch {
             query,
             ticker,
@@ -378,6 +409,36 @@ async fn write_candles(
             eprintln!("candles failed ({ticker}, {interval}): {err}");
             let api_err = classify_adapter_error(&err, "get_candles").with_detail("ticker", ticker);
             write_api_error(socket, &api_err).await
+        }
+    }
+}
+
+async fn write_orderbook(
+    socket: &mut tokio::net::TcpStream,
+    ticker: &str,
+    venue: Option<&str>,
+    depth: i32,
+) -> Result<(), std::io::Error> {
+    if ticker.trim().is_empty() {
+        let err = ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер для стакана.")
+            .with_detail("operation", "get_orderbook");
+        return write_api_error(socket, &err).await;
+    }
+    match load_orderbook(ticker, venue, depth).await {
+        Ok(book) => {
+            write_status(
+                socket,
+                200,
+                "application/json",
+                serde_json::to_string(&book)
+                    .unwrap_or_else(|_| "{}".into())
+                    .as_bytes(),
+            )
+            .await
+        }
+        Err(err) => {
+            eprintln!("orderbook failed ({ticker}): {:?}", err.code);
+            write_api_error(socket, &err).await
         }
     }
 }

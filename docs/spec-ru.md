@@ -46,7 +46,7 @@
 | --- | --- | --- |
 | Оболочка | Tauri 2 и web preview, sample-вочлист, TopBar, StatusBar | `apps/desktop`, `ui` |
 | Адаптер песочницы | Свой gRPC-клиент T-Invest sandbox: поиск инструментов (`FindInstrument`), полная карточка (`GetInstrumentBy`), последняя цена, свечи, один поток BBO глубины 1, счета, портфель/позиции, снимок заявок, выставление и снятие лимита в песочнице, единый конверт ошибок `ApiError` | `crates/adapter-tinvest` |
-| Локальный feed | `quote_feed` на `127.0.0.1:3921`: `GET /api/status`, `/api/quotes`, `/api/stream`, `/api/instruments/search`, `/api/instrument`, `/api/candles`, `/api/accounts`, `/api/portfolio`, `/api/orders`, `POST /api/preview`, `/api/place`, `/api/cancel` с единым конвертом ошибок §5.4 (подробно: [docs/local-feed-api-ru.md](local-feed-api-ru.md)) | `crates/adapter-tinvest/examples/quote_feed.rs` |
+| Локальный feed | `quote_feed` на `127.0.0.1:3921`: `GET /api/status`, `/api/quotes`, `/api/stream`, `/api/hub/stream` (SSE `quotes`, `orderbook`, `trade`), `/api/instruments/search`, `/api/instrument`, `/api/orderbook`, `/api/candles`, `/api/accounts`, `/api/portfolio`, `/api/orders`, `POST /api/preview`, `/api/place`, `/api/cancel` с единым конвертом ошибок §5.4 (подробно: [docs/local-feed-api-ru.md](local-feed-api-ru.md)) | `crates/adapter-tinvest/examples/quote_feed.rs` |
 | Экран | Статус подключения в TopBar, поиск инструментов (`InstrumentSearch`) с добавлением в вочлист, полная карточка бумаги (`InstrumentCard`), живые bid/ask/last, свечи, тикет Buy/Sell, вкладки «Заявки» (блоттер с фильтрами статусов, деталями и отменой) и «Портфель», единый `ErrorBanner` | `ui/src` |
 | Sandbox-live | Выключен по умолчанию. Включается только `TINVEST_SANDBOX_LIVE=1` в окружении или локальном `.env`. Боевой хост закрыт | `session.rs`, `orders.rs` |
 | MCP v1 | Stdio JSON-RPC 2.0 сервер `desk-mcp` (14 tools §16.1, dry-run по умолчанию, двойной замок для sandbox-live, `isError: true` + `ApiError`, гайд: [docs/mcp-ru.md](mcp-ru.md)) | `crates/mcp` |
@@ -796,7 +796,8 @@ Desktop: сайдбар 300px + график. Mobile/web preview: вочлист
 | `status` | §4 AppStatus | bootstrap (`app_status` по запросу) | Старт, смена live/connection. |
 | `quote` | Quote | MVP | Обновление BBO. |
 | `candle` | Candle | MVP | Новый/обновлённый бар (`isComplete`). |
-| `orderbook` | OrderBook | фаза 3 | Снимок или дифф. |
+| `orderbook` | OrderBook | фаза 3 (UI) | Снимок или дифф; не строить из BBO. |
+| `trade` | TimeAndSales row | фаза 3 (UI) | `price`, `qty`, `side`, `at`. |
 | `order` | Order | MVP | Смена статуса заявки. |
 | `position` | Position | MVP | Смена позиции. |
 | `balance` | Balance | MVP | Смена денег. |

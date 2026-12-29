@@ -152,6 +152,20 @@ export default function App() {
     source.addEventListener("quotes", (event) =>
       apply((event as MessageEvent<string>).data),
     );
+    source.addEventListener("orderbook", (event) => {
+      window.dispatchEvent(
+        new MessageEvent("desk-orderbook", {
+          data: (event as MessageEvent<string>).data,
+        }),
+      );
+    });
+    source.addEventListener("trade", (event) => {
+      window.dispatchEvent(
+        new MessageEvent("desk-trade", {
+          data: (event as MessageEvent<string>).data,
+        }),
+      );
+    });
     const apply = (raw: string) => {
       const board = JSON.parse(raw) as QuoteBoard;
       setQuotes(indexQuotes(board.items));

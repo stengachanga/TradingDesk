@@ -56,6 +56,8 @@ describe("widget registry", () => {
       "W-indicators",
       "W-plugin",
       "W-ticket",
+      "W-dom",
+      "W-tape",
       "W-hotkeys",
       "W-blotter",
       "W-portfolio",
@@ -66,7 +68,7 @@ describe("widget registry", () => {
       "W-pnl-attribution",
       "W-risk",
     ]);
-    assert.equal(WIDGET_LIST.length, 16);
+    assert.equal(WIDGET_LIST.length, 18);
     for (const meta of WIDGET_LIST) {
       assert.equal(meta.id, WIDGET_REGISTRY[meta.id].id);
       assert.match(meta.title, /[А-Яа-яЁё]/);
@@ -103,6 +105,8 @@ describe("presets", () => {
         w !== "W-connections" &&
         w !== "W-indicators" &&
         w !== "W-plugin" &&
+        w !== "W-dom" &&
+        w !== "W-tape" &&
         !w.startsWith("W-analytics") &&
         !["W-allocation", "W-equity-curve", "W-pnl-attribution", "W-risk"].includes(w),
     ))

@@ -134,6 +134,20 @@ export const PRESETS: Record<PresetId, Preset> = {
         position: { referencePanel: "chart-main", direction: "right" },
       },
       {
+        id: "dom",
+        widget: "W-dom",
+        link: BLUE,
+        position: { referencePanel: "chart-fast", direction: "within" },
+        initialWidth: 260,
+      },
+      {
+        id: "tape",
+        widget: "W-tape",
+        link: BLUE,
+        position: { referencePanel: "dom", direction: "below" },
+        initialHeight: 200,
+      },
+      {
         id: "ticket",
         widget: "W-ticket",
         link: BLUE,

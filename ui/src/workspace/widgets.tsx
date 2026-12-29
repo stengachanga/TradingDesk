@@ -13,7 +13,9 @@ import { InstrumentSearch } from "@/components/InstrumentSearch";
 import { HotkeySheet } from "@/components/HotkeySheet";
 import { IndicatorLegend } from "@/components/IndicatorLegend";
 import { PluginSlot } from "@/components/PluginSlot";
+import { DomLadder } from "@/components/DomLadder";
 import { OrderTicket } from "@/components/OrderTicket";
+import { TimeAndSales } from "@/components/TimeAndSales";
 import { Portfolio } from "@/components/Portfolio";
 import { Watchlist } from "@/components/Watchlist";
 import { quoteKey } from "@/lib/quotes";
@@ -197,7 +199,32 @@ export function TicketWidget(props: IDockviewPanelProps<WidgetParams>) {
         quote={quote}
         liveTrading={ws.liveTrading}
         onOrderPlaced={ws.bumpOrders}
+        priceHint={
+          ws.ticketPriceHint?.ticker === instrument.ticker
+            ? ws.ticketPriceHint
+            : null
+        }
       />
+    </Frame>
+  );
+}
+
+export function DomWidget(props: IDockviewPanelProps<WidgetParams>) {
+  const params = usePanelParams(props);
+  const { instrument } = usePanelInstrument(props, params);
+  return (
+    <Frame>
+      <DomLadder ticker={instrument.ticker} venue={instrument.venue} />
+    </Frame>
+  );
+}
+
+export function TapeWidget(props: IDockviewPanelProps<WidgetParams>) {
+  const params = usePanelParams(props);
+  const { instrument } = usePanelInstrument(props, params);
+  return (
+    <Frame>
+      <TimeAndSales ticker={instrument.ticker} venue={instrument.venue} />
     </Frame>
   );
 }

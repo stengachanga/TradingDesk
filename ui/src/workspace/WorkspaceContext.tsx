@@ -6,6 +6,12 @@ import type { InstrumentRef, LinkChannel, LinkState } from "./linking";
 
 export type FeedState = "loading" | "live" | "offline";
 
+export type TicketPriceHint = {
+  ticker: string;
+  price: string;
+  nonce: number;
+};
+
 export type WorkspaceContextValue = {
   rows: WatchlistRow[];
   quotes: Map<string, LiveQuote>;
@@ -16,6 +22,9 @@ export type WorkspaceContextValue = {
   bumpOrders: () => void;
   links: LinkState;
   defaultInstrument: InstrumentRef;
+  ticketPriceHint: TicketPriceHint | null;
+  /** DOM click: set limit price in the linked ticket (does not place). */
+  pushTicketPrice: (ticker: string, price: string) => void;
   /** Add to watchlist if new, then publish to the panel's link channel. */
   addAndSelect: (panelId: string, link: LinkChannel, row: WatchlistRow) => void;
   select: (panelId: string, link: LinkChannel, row: WatchlistRow) => void;
