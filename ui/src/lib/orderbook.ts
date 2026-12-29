@@ -41,6 +41,24 @@ export function parseOrderBookSnapshot(raw: unknown): OrderBookSnapshot | null {
   };
 }
 
+/**
+ * Fit a stream frame to the depth the user selected. A frame shallower than
+ * that depth returns null: applying it would silently drop the deeper levels,
+ * so the caller refetches the full snapshot instead.
+ */
+export function fitFrameToDepth(
+  frame: OrderBookSnapshot,
+  depth: number,
+): OrderBookSnapshot | null {
+  if (frame.depth < depth) return null;
+  return {
+    ...frame,
+    depth,
+    bids: frame.bids.slice(0, depth),
+    asks: frame.asks.slice(0, depth),
+  };
+}
+
 export async function fetchOrderBook(
   ticker: string,
   venue: string,
@@ -51,8 +69,20 @@ export async function fetchOrderBook(
     venue,
     depth: String(depth),
   });
-  const response = await fetch(`/api/orderbook?${params}`);
-  const body: unknown = await response.json().catch(() => null);
+  let body: unknown;
+  try {
+    const response = await fetch(`/api/orderbook?${params}`);
+    body = await response.json().catch(() => null);
+  } catch {
+    return {
+      error: {
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает на /api/orderbook.",
+        retryable: true,
+      },
+    };
+  }
   if (isApiErrorBody(body)) {
     return { error: extractApiError(body) };
   }
