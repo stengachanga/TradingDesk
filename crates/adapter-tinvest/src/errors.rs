@@ -74,7 +74,11 @@ pub fn classify_adapter_error(err: &str, op: &str) -> ApiError {
         )
         .with_detail("operation", op);
     }
-    if lower.contains("tinvest_sandbox_token") || lower.contains("unauthenticated") {
+    // tonic renders `Code::Unauthenticated` as "... valid authentication credentials".
+    if lower.contains("tinvest_sandbox_token")
+        || lower.contains("unauthenticated")
+        || lower.contains("authentication credentials")
+    {
         return ApiError::new(
             ErrorCode::Unauthenticated,
             "Токен песочницы не задан или отклонён. Укажите TINVEST_SANDBOX_TOKEN в локальном .env.",
@@ -139,6 +143,11 @@ mod tests {
         let tok = classify_adapter_error("TINVEST_SANDBOX_TOKEN is empty.", "accounts");
         assert_eq!(tok.code, ErrorCode::Unauthenticated);
         assert!(!tok.retryable);
+
+        let rejected = format!("broker {}: 40003", Code::Unauthenticated);
+        let rejected = classify_adapter_error(&rejected, "accounts");
+        assert_eq!(rejected.code, ErrorCode::Unauthenticated);
+        assert!(!rejected.retryable);
 
         let live = classify_adapter_error("LiveDisabled", "cancel");
         assert_eq!(live.code, ErrorCode::LiveDisabled);
