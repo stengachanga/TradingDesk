@@ -44,6 +44,10 @@ pub struct StoredConnection {
     /// Optional Alor authorization server override (V2-8). Not a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_endpoint: Option<String>,
+    /// The only Finam account live may trade on, confirmed by the user as demo.
+    /// Set while live is on. Finam's API does not tell demo from real accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demo_account_id: Option<String>,
 }
 
 impl StoredConnection {
@@ -90,6 +94,9 @@ pub struct ConnectionView {
     pub client_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_endpoint: Option<String>,
+    /// Finam only: the confirmed demo account live is limited to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub demo_account_id: Option<String>,
 }
 
 /// Input for POST /api/connections. The token is moved into the secret store.
@@ -164,7 +171,41 @@ fn default_connection() -> StoredConnection {
         endpoint: None,
         client_id: None,
         auth_endpoint: None,
+        demo_account_id: None,
     }
+}
+
+/// Apply the live opt-in to the guard. A Finam opt-in covers one confirmed demo
+/// account, never the whole connection.
+fn apply_live(
+    guard: &mut AccountSafetyGuard,
+    item: &StoredConnection,
+    enabled: bool,
+    demo_account_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if item.broker_id != BrokerId::Finam {
+        return guard.set_connection_live_opt_in(&item.connection_id, enabled);
+    }
+    let demo = match demo_account_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => Some(AccountKey::new(item.connection_id.clone(), item.broker_id, id)?),
+        None if enabled => {
+            return Err(invalid(
+                "Укажите номер демо-счёта Финама: live включается только для него. API Финама не отличает демо-счёт от реального.",
+            )
+            .with_detail("field", "demoAccountId"));
+        }
+        None => None,
+    };
+    if let Some(previous) = item.demo_account_id.as_deref() {
+        let previous = AccountKey::new(item.connection_id.clone(), item.broker_id, previous)?;
+        guard.register_account(&previous, item.mode)?;
+        guard.set_account_live_opt_in(&previous, false)?;
+    }
+    if let (true, Some(key)) = (enabled, demo) {
+        guard.register_account(&key, item.mode)?;
+        guard.set_account_live_opt_in(&key, true)?;
+    }
+    Ok(())
 }
 
 impl ConnectionManager {
@@ -201,10 +242,13 @@ impl ConnectionManager {
             item.is_default = true;
         }
         let mut guard = AccountSafetyGuard::new();
-        for item in connections.values() {
+        for item in connections.values_mut() {
             let _ = guard.register_connection(&item.profile());
-            if item.live_enabled {
-                let _ = guard.set_connection_live_opt_in(&item.connection_id, true);
+            let demo = item.demo_account_id.clone();
+            // A Finam opt-in saved before the demo confirmation existed is dropped here.
+            if item.live_enabled && apply_live(&mut guard, item, true, demo.as_deref()).is_err() {
+                item.live_enabled = false;
+                item.demo_account_id = None;
             }
         }
         guard.apply_legacy_tinvest_sandbox_live(legacy_live);
@@ -271,6 +315,7 @@ impl ConnectionManager {
             endpoint: item.endpoint.clone(),
             client_id: item.client_id.clone(),
             auth_endpoint: item.auth_endpoint.clone(),
+            demo_account_id: item.demo_account_id.clone(),
         }
     }
 
@@ -428,6 +473,7 @@ impl ConnectionManager {
             endpoint,
             client_id,
             auth_endpoint,
+            demo_account_id: None,
         };
         inner.guard.register_connection(&stored.profile())?;
         if let Some(token) = token {
@@ -455,24 +501,36 @@ impl ConnectionManager {
         inner
             .known_accounts
             .retain(|key, _| key.connection_id() != &id);
+        inner.guard.unregister_connection(&id);
         let _ = self.secrets.delete(id.as_str());
         self.persist(&inner);
         Ok(())
     }
 
-    /// Per-connection live opt-in. Never affects other connections.
-    pub fn set_live(&self, connection_id: &str, enabled: bool) -> Result<ConnectionView, ApiError> {
+    /// Per-connection live opt-in. Never affects other connections. Finam also
+    /// needs `demo_account_id` to enable; other brokers ignore it.
+    pub fn set_live(
+        &self,
+        connection_id: &str,
+        enabled: bool,
+        demo_account_id: Option<&str>,
+    ) -> Result<ConnectionView, ApiError> {
         let id = ConnectionId::parse(connection_id)?;
         let mut inner = self.lock();
-        if !inner.connections.contains_key(&id) {
+        let Inner {
+            connections, guard, ..
+        } = &mut *inner;
+        let Some(item) = connections.get_mut(&id) else {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
                 "Подключение не найдено.",
             ));
-        }
-        inner.guard.set_connection_live_opt_in(&id, enabled)?;
-        let item = inner.connections.get_mut(&id).expect("checked");
+        };
+        apply_live(guard, item, enabled, demo_account_id)?;
         item.live_enabled = enabled;
+        item.demo_account_id = demo_account_id
+            .map(|demo| demo.trim().to_string())
+            .filter(|_| enabled && item.broker_id == BrokerId::Finam);
         let item = item.clone();
         self.persist(&inner);
         Ok(self.view(&item, &inner))
@@ -710,14 +768,14 @@ mod tests {
     fn live_opt_in_is_isolated_between_connections() {
         let m = manager();
         add(&m, "second", "tok-second");
-        m.set_live("second", true).unwrap();
+        m.set_live("second", true, None).unwrap();
         let second = AccountKey::parse("second:tinvest:acc1").unwrap();
         let default = AccountKey::parse("tinvest-sandbox-default:tinvest:acc1").unwrap();
         assert!(m.require_trade(Some(&second)).is_ok());
         let err = m.require_trade(Some(&default)).unwrap_err();
         assert_eq!(err.code, ErrorCode::LiveDisabled);
-        m.set_live("second", false).unwrap();
-        m.set_live(DEFAULT_CONNECTION_ID, true).unwrap();
+        m.set_live("second", false, None).unwrap();
+        m.set_live(DEFAULT_CONNECTION_ID, true, None).unwrap();
         assert!(m.require_trade(Some(&default)).is_ok());
         let err = m.require_trade(Some(&second)).unwrap_err();
         assert_eq!(err.code, ErrorCode::LiveDisabled);
@@ -765,7 +823,7 @@ mod tests {
         {
             let m = ConnectionManager::new(Some(path.clone()), secrets.clone(), false);
             add(&m, "persist-me", "t.persisted-secret-xyz");
-            m.set_live("persist-me", true).unwrap();
+            m.set_live("persist-me", true, None).unwrap();
         }
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("persisted-secret"));
@@ -790,5 +848,83 @@ mod tests {
             m.require_trade(Some(&second)).unwrap_err().code,
             ErrorCode::LiveDisabled
         );
+    }
+
+    #[test]
+    fn recreated_connection_starts_locked_and_takes_its_new_mode() {
+        let m = manager();
+        let alor = |mode: &str| NewConnection {
+            connection_id: "reused".into(),
+            broker_id: Some("alor".into()),
+            mode: Some(mode.into()),
+            label: None,
+            token: Some("tok".into()),
+            endpoint: None,
+            client_id: None,
+            auth_endpoint: None,
+        };
+        let key = AccountKey::parse("reused:alor:MOEX.D1").unwrap();
+        for mode in ["live", "live", "sandbox"] {
+            let view = m.add(alor(mode)).unwrap();
+            assert!(!view.live_enabled);
+            assert!(!m.live_allowed(&key), "opt-in must not survive removal");
+            assert_eq!(m.binding(&key).unwrap().mode, view.mode);
+            m.set_live("reused", true, None).unwrap();
+            assert!(m.live_allowed(&key));
+            m.remove("reused").unwrap();
+        }
+    }
+
+    #[test]
+    fn finam_live_covers_only_the_confirmed_demo_account() {
+        let dir = std::env::temp_dir().join(format!("desk-finam-live-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("connections.json");
+        let secrets = Arc::new(LayeredSecretStore::memory_and_env(EnvSecretStore::new()));
+        let open = || ConnectionManager::new(Some(path.clone()), secrets.clone(), false);
+        let demo = AccountKey::parse("fin:finam:DEMO1").unwrap();
+        let real = AccountKey::parse("fin:finam:REAL1").unwrap();
+        let m = open();
+        m.add(NewConnection {
+            connection_id: "fin".into(),
+            broker_id: Some("finam".into()),
+            mode: None,
+            label: None,
+            token: Some("tok".into()),
+            endpoint: None,
+            client_id: None,
+            auth_endpoint: None,
+        })
+        .unwrap();
+
+        for missing in [None, Some("  ")] {
+            let err = m.set_live("fin", true, missing).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidArgument);
+            assert!(!m.get("fin").unwrap().live_enabled);
+        }
+        let view = m.set_live("fin", true, Some(" DEMO1 ")).unwrap();
+        assert_eq!(view.demo_account_id.as_deref(), Some("DEMO1"));
+        assert!(m.live_allowed(&demo));
+        assert_eq!(m.require_trade(Some(&real)).unwrap_err().code, ErrorCode::LiveDisabled);
+
+        let reopened = open();
+        assert!(reopened.live_allowed(&demo));
+        assert!(!reopened.live_allowed(&real));
+
+        m.set_live("fin", true, Some("DEMO2")).unwrap();
+        assert!(!m.live_allowed(&demo), "confirming another account replaces the first");
+        m.set_live("fin", false, None).unwrap();
+        assert!(!m.live_allowed(&AccountKey::parse("fin:finam:DEMO2").unwrap()));
+        assert_eq!(m.get("fin").unwrap().demo_account_id, None);
+
+        // File written before the confirmation existed.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let old = text.replace("\"liveEnabled\": false", "\"liveEnabled\": true");
+        assert_ne!(old, text);
+        std::fs::write(&path, old).unwrap();
+        let upgraded = open();
+        assert!(!upgraded.get("fin").unwrap().live_enabled);
+        assert!(!upgraded.live_allowed(&demo));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

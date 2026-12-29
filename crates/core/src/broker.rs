@@ -580,6 +580,13 @@ impl AccountSafetyGuard {
         Ok(())
     }
 
+    /// Forget a connection with its accounts, so a new one with the same id
+    /// starts locked and in its own mode.
+    pub fn unregister_connection(&mut self, id: &ConnectionId) {
+        self.connections.remove(id);
+        self.accounts.retain(|key, _| key.connection_id() != id);
+    }
+
     /// Register an account of a registered connection. Live opt-in starts `false`.
     pub fn register_account(
         &mut self,

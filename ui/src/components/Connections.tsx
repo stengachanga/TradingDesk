@@ -26,6 +26,8 @@ export function Connections() {
   const [alorContour, setAlorContour] = useState<AlorContour>("sandbox");
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
   const [pending, setPending] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [demoAccountId, setDemoAccountId] = useState("");
 
   useEffect(() => {
     void refreshAccounts();
@@ -108,15 +110,26 @@ export function Connections() {
                       ? "rounded-sm border border-[var(--color-bid)]/60 px-1.5 text-[var(--color-bid)]"
                       : "rounded-sm border border-[var(--color-line)] px-1.5 text-[var(--color-muted)]"
                   }
-                  onClick={() =>
+                  onClick={() => {
+                    if (c.brokerId === "finam" && !c.liveEnabled) {
+                      setDemoAccountId("");
+                      setError(null);
+                      setConfirming(c.connectionId);
+                      return;
+                    }
                     void post("/api/connections/live", {
                       connectionId: c.connectionId,
                       liveEnabled: !c.liveEnabled,
-                    })
-                  }
+                    });
+                  }}
                 >
                   {c.liveTrading ? "live вкл" : "live выкл"}
                 </button>
+                {c.liveTrading && c.demoAccountId && (
+                  <span className="ml-1 font-mono text-[10px] text-[var(--color-muted)]">
+                    {c.demoAccountId}
+                  </span>
+                )}
               </td>
               <td className="px-2 py-1 text-right">
                 {!c.isDefault && (
@@ -136,6 +149,63 @@ export function Connections() {
           ))}
         </tbody>
       </table>
+      {confirming && (
+        <form
+          data-testid="finam-demo-confirm"
+          className="flex flex-wrap items-center gap-1.5 border-t border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const id = demoAccountId.trim();
+            const known = state.accounts.some(
+              (a) => a.connectionId === confirming && a.accountId === id,
+            );
+            if (!known) {
+              setError({
+                isError: true,
+                code: "InvalidArgument",
+                message: `Счёта ${id} нет среди счетов подключения ${confirming}.`,
+                retryable: false,
+              });
+              return;
+            }
+            void post("/api/connections/live", {
+              connectionId: confirming,
+              liveEnabled: true,
+              demoAccountId: id,
+            }).then((ok) => {
+              if (ok) setConfirming(null);
+            });
+          }}
+        >
+          <p className="w-full leading-snug">
+            Финам не сообщает, демо это счёт или реальный. Введите номер демо-счёта со страницы
+            токенов Финама: live включится только для него. На реальном счёте заявка станет
+            настоящей сделкой.
+          </p>
+          <input
+            autoFocus
+            aria-label="Номер демо-счёта Финама"
+            placeholder="Номер демо-счёта"
+            value={demoAccountId}
+            onChange={(e) => setDemoAccountId(e.target.value)}
+            className="h-7 w-40 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+          />
+          <button
+            type="submit"
+            disabled={pending || !demoAccountId.trim()}
+            className="h-7 rounded-sm bg-[var(--color-panel-2)] px-2 disabled:opacity-50"
+          >
+            Это демо-счёт, включить live
+          </button>
+          <button
+            type="button"
+            className="h-7 px-2 text-[var(--color-muted)]"
+            onClick={() => setConfirming(null)}
+          >
+            Отмена
+          </button>
+        </form>
+      )}
       <div className="border-t border-[var(--color-line)] px-3 py-1.5">
         <div className="mb-1 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
           Счета
