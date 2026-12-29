@@ -19,6 +19,7 @@ export type InstrumentDetails = {
   apiTradeAvailable: boolean;
   forQualInvestor: boolean;
   exchange?: string | null;
+  firstCandleAt?: string | null;
 };
 
 type InstrumentCardProps = {

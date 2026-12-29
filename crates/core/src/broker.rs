@@ -1092,6 +1092,7 @@ mod tests {
             api_trade_available: true,
             for_qual_investor: false,
             exchange: None,
+            first_candle_at: None,
         }
     }
 

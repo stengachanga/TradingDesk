@@ -17,6 +17,11 @@ import { getIndicators, subscribeIndicators } from "@/lib/indicators";
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
 import { rsiOverlay, smaOverlay } from "@/lib/talib";
 import type { OverlayPoint } from "@/lib/talib-align";
+import {
+  clampTimeFrom,
+  firstCandleUnix,
+  formatFirstCandleDay,
+} from "@/lib/chart-scale";
 import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
 import { cn } from "@/lib/utils";
 
@@ -69,6 +74,7 @@ export function ChartPane({
   const [smaPoints, setSmaPoints] = useState<OverlayPoint[]>([]);
   const [rsiPoints, setRsiPoints] = useState<OverlayPoint[]>([]);
   const [indicatorError, setIndicatorError] = useState<string | null>(null);
+  const [firstCandleAt, setFirstCandleAt] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const indicators = useSyncExternalStore(
@@ -122,6 +128,28 @@ export function ChartPane({
       });
     return () => controller.abort();
   }, [instrument.ticker, interval, reloadNonce]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      ticker: instrument.ticker,
+      venue: instrument.venue,
+    });
+    fetch(`/api/instrument?${params}`, { signal: controller.signal })
+      .then(async (response) => {
+        const body = (await response.json()) as { firstCandleAt?: string | null };
+        if (!response.ok || isApiErrorBody(body)) {
+          setFirstCandleAt(null);
+          return;
+        }
+        setFirstCandleAt(body.firstCandleAt ?? null);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setFirstCandleAt(null);
+      });
+    return () => controller.abort();
+  }, [instrument.ticker, instrument.venue]);
 
   useEffect(() => {
     if (bars.length === 0) {
@@ -234,12 +262,30 @@ export function ChartPane({
       }
     }
     chart.timeScale().fitContent();
+    const firstUnix = firstCandleUnix(firstCandleAt);
+    if (firstUnix != null) {
+      let applying = false;
+      chart.timeScale().subscribeVisibleTimeRangeChange((range) => {
+        if (!range || applying) return;
+        const from =
+          typeof range.from === "number" ? range.from : null;
+        if (from == null) return;
+        const clamped = clampTimeFrom(from, firstUnix);
+        if (clamped === from) return;
+        applying = true;
+        chart.timeScale().setVisibleRange({
+          from: clamped as UTCTimestamp,
+          to: range.to,
+        });
+        applying = false;
+      });
+    }
     chartRef.current = chart;
     return () => {
       chart.remove();
       chartRef.current = null;
     };
-  }, [bars, indicators.smaOn, indicators.rsiOn, indicators.smaPeriod, indicators.rsiPeriod, smaPoints, rsiPoints]);
+  }, [bars, indicators.smaOn, indicators.rsiOn, indicators.smaPeriod, indicators.rsiPeriod, smaPoints, rsiPoints, firstCandleAt]);
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--color-bg)]">
@@ -254,6 +300,15 @@ export function ChartPane({
           <span className="font-mono text-[11px] text-[var(--color-text)]">
             {formatPrice(quote?.last)}
           </span>
+          {formatFirstCandleDay(firstCandleAt) && (
+            <span
+              className="font-mono text-[10px] text-[var(--color-muted)]"
+              data-testid="first-candle-at"
+              title="Первая доступная дневная свеча — левее этой даты график не уходит"
+            >
+              с {formatFirstCandleDay(firstCandleAt)}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <IndicatorLegend />

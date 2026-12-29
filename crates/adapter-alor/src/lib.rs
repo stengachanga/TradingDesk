@@ -406,6 +406,7 @@ pub fn map_alor_security(security: &Value, default_exchange: &str) -> Option<Ins
         api_trade_available: true,
         for_qual_investor: false,
         exchange: Some(exchange),
+        first_candle_at: None,
     })
 }
 

@@ -454,6 +454,7 @@ pub fn map_finam_asset(asset: &Value) -> Option<Instrument> {
         api_trade_available: !archived,
         for_qual_investor: false,
         exchange: Some(mic.trim().to_ascii_uppercase()),
+        first_candle_at: None,
     })
 }
 

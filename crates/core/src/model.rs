@@ -211,6 +211,9 @@ pub struct Instrument {
     pub for_qual_investor: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exchange: Option<String>,
+    /// First available daily candle (RFC3339). Limits chart scroll «to the start».
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_candle_at: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

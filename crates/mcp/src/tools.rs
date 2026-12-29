@@ -102,7 +102,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "get_instrument",
-            "description": "Get full instrument card (lot, priceStep, currency, ISIN, tradingStatus, secondary FIGI) by ticker and optional venue.",
+            "description": "Get full instrument card (lot, priceStep, currency, ISIN, tradingStatus, secondary FIGI, firstCandleAt) by ticker and optional venue.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

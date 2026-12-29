@@ -1,6 +1,6 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 2.1.2  
+**Версия документа:** 2.1.3  
 **Дата:** 29 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
@@ -1026,7 +1026,7 @@ Web preview без Tauri подставляет `engine: "web preview"`, тот 
 | P2-3 | Хоткеи тикета | Сделано: фокус в тикете — preview (Enter), подтверждение place (Ctrl+Enter), снятие последней заявки (Ctrl+Shift+Backspace). Список клавиш виден в тикете и в `W-hotkeys` | `W-hotkeys`, `W-ticket` |
 | P2-4 | Индикаторы TA-Lib | Сделано: SMA и RSI через TA-Lib (`talib-web`). Свой RSI не пишем. Вкл/выкл и период в легенде | `W-indicators` |
 | P2-5 | Каркас плагина | Сделано: локальный модуль регистрирует панель через `registerPlugin`. Сеть и брокер недоступны, только engine. Пустой слот, пока не загружен | `W-plugin` |
-| P2-6 | Шкала истории | `firstCandleAt` ограничивает «в начало» графика | `W-chart` |
+| P2-6 | Шкала истории | Сделано: `firstCandleAt` на карточке инструмента; график не прокручивается левее первой дневной свечи | `W-chart` |
 
 | ID | Виджет | Поведение |
 | --- | --- | --- |
