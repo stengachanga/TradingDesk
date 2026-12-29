@@ -81,6 +81,8 @@ import {
   PortfolioWidget,
   SearchWidget,
   TicketWidget,
+  DomWidget,
+  TapeWidget,
   WatchWidget,
   panelLink,
   type WidgetParams,
@@ -94,6 +96,8 @@ const components = {
   "W-indicators": IndicatorsWidget,
   "W-plugin": PluginWidget,
   "W-ticket": TicketWidget,
+  "W-dom": DomWidget,
+  "W-tape": TapeWidget,
   "W-hotkeys": HotkeysWidget,
   "W-blotter": BlotterWidget,
   "W-portfolio": PortfolioWidget,
@@ -172,6 +176,14 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
     const acceptSeq = useRef(createSeqTracker()).current;
     const lastLocalPublish = useRef(0);
     const apiRef = useRef<DockviewApi | null>(null);
+    const [ticketPriceHint, setTicketPriceHint] = useState<{
+      ticker: string;
+      price: string;
+      nonce: number;
+    } | null>(null);
+    const pushTicketPrice = useCallback((ticker: string, price: string) => {
+      setTicketPriceHint({ ticker, price, nonce: Date.now() });
+    }, []);
     const [links, setLinks] = useState<LinkState>(
       () => loadWorkspace(browserStorage(), defaultInstrument, storageKey).document.links,
     );
@@ -487,6 +499,8 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
         bumpOrders: props.bumpOrders,
         links,
         defaultInstrument,
+        ticketPriceHint,
+        pushTicketPrice,
         addAndSelect,
         select,
       }),
@@ -500,6 +514,8 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
         props.bumpOrders,
         links,
         defaultInstrument,
+        ticketPriceHint,
+        pushTicketPrice,
         addAndSelect,
         select,
       ],

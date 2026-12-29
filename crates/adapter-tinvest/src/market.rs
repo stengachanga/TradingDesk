@@ -7,7 +7,10 @@ use serde::Serialize;
 use tonic::Request;
 
 use crate::api::market_data_service_client::MarketDataServiceClient;
-use crate::api::{GetOrderBookRequest, GetOrderBookResponse, Order as ProtoBookLevel, Quotation};
+use crate::api::{
+    GetOrderBookRequest, GetOrderBookResponse, Order as ProtoBookLevel, OrderBook as StreamOrderBook,
+    Quotation, Trade as StreamTrade, TradeDirection,
+};
 use crate::errors::{classify_adapter_error, map_tonic_status};
 use crate::instruments::class_code_for_venue;
 use crate::{sandbox_channel, InvestHeaders};
@@ -173,7 +176,7 @@ pub fn map_orderbook_snapshot(
         .last_price_ts
         .as_ref()
         .and_then(|ts| format_ts(ts.seconds));
-    OrderBookSnapshot {
+    let mut snapshot = OrderBookSnapshot {
         ticker,
         venue: venue_from_class_code(class_code),
         depth,
@@ -183,7 +186,88 @@ pub fn map_orderbook_snapshot(
         limit_down: quotation_text(raw.limit_down.as_ref()),
         qty_unit: QtyUnit::Lot,
         as_of,
-    }
+    };
+    sort_book_levels(&mut snapshot);
+    snapshot
+}
+
+fn sort_book_levels(snapshot: &mut OrderBookSnapshot) {
+    snapshot
+        .bids
+        .sort_by(|left, right| right.price.cmp(&left.price));
+    snapshot.asks.sort_by(|left, right| left.price.cmp(&right.price));
+}
+
+/// Map a streaming `OrderBook` frame into a snapshot (never used for BBO quotes).
+pub fn map_stream_orderbook(raw: &StreamOrderBook) -> OrderBookSnapshot {
+    let class_code = if raw.class_code.is_empty() {
+        "TQBR"
+    } else {
+        raw.class_code.as_str()
+    };
+    let depth = raw.depth.clamp(1, MAX_ORDERBOOK_DEPTH);
+    let max_levels = usize::try_from(depth).unwrap_or(10);
+    let bids: Vec<OrderBookLevel> = raw
+        .bids
+        .iter()
+        .filter_map(map_level)
+        .take(max_levels)
+        .collect();
+    let asks: Vec<OrderBookLevel> = raw
+        .asks
+        .iter()
+        .filter_map(map_level)
+        .take(max_levels)
+        .collect();
+    let as_of = raw.time.as_ref().and_then(|ts| format_ts(ts.seconds));
+    let mut snapshot = OrderBookSnapshot {
+        ticker: raw.ticker.clone(),
+        venue: venue_from_class_code(class_code),
+        depth,
+        bids,
+        asks,
+        limit_up: quotation_text(raw.limit_up.as_ref()),
+        limit_down: quotation_text(raw.limit_down.as_ref()),
+        qty_unit: QtyUnit::Lot,
+        as_of,
+    };
+    sort_book_levels(&mut snapshot);
+    snapshot
+}
+
+/// One anonymous print for the time & sales tape (§9 / P3-3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TapePrint {
+    pub ticker: String,
+    pub venue: String,
+    pub price: String,
+    pub qty: String,
+    /// `buy` or `sell` (aggressor side when known).
+    pub side: String,
+    pub at: Option<String>,
+}
+
+pub fn map_stream_trade(raw: &StreamTrade) -> Option<TapePrint> {
+    let price = quotation_text(raw.price.as_ref())?;
+    let class_code = if raw.class_code.is_empty() {
+        "TQBR"
+    } else {
+        raw.class_code.as_str()
+    };
+    let side = match raw.direction {
+        direction if direction == TradeDirection::Buy as i32 => "buy",
+        direction if direction == TradeDirection::Sell as i32 => "sell",
+        _ => return None,
+    };
+    Some(TapePrint {
+        ticker: raw.ticker.clone(),
+        venue: venue_from_class_code(class_code),
+        price,
+        qty: raw.quantity.to_string(),
+        side: side.into(),
+        at: raw.time.as_ref().and_then(|ts| format_ts(ts.seconds)),
+    })
 }
 
 #[allow(deprecated)]

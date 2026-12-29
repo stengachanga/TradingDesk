@@ -25,6 +25,11 @@ pub enum FeedRoute {
         ticker: String,
         venue: Option<String>,
     },
+    OrderBook {
+        ticker: String,
+        venue: Option<String>,
+        depth: i32,
+    },
     InstrumentSearch {
         query: Option<String>,
         ticker: Option<String>,
@@ -93,6 +98,17 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
             ticker: query_value(query, "ticker").unwrap_or_default(),
             venue: query_value(query, "venue").filter(|v| !v.is_empty()),
         },
+        ("GET" | "HEAD", "/api/orderbook") => {
+            let depth = query_value(query, "depth")
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(10)
+                .clamp(1, 50);
+            FeedRoute::OrderBook {
+                ticker: query_value(query, "ticker").unwrap_or_default(),
+                venue: query_value(query, "venue").filter(|v| !v.is_empty()),
+                depth,
+            }
+        }
         ("GET" | "HEAD", "/api/instruments/search") => FeedRoute::InstrumentSearch {
             query: query_value(query, "q")
                 .or_else(|| query_value(query, "query"))
@@ -317,5 +333,26 @@ mod tests {
                 interval: "D".into(),
             }
         );
+    }
+
+    #[test]
+    fn orderbook_route_is_read_only_get_with_default_depth() {
+        assert_eq!(
+            classify_request("GET", "/api/orderbook?ticker=SBER&venue=MOEX"),
+            FeedRoute::OrderBook {
+                ticker: "SBER".into(),
+                venue: Some("MOEX".into()),
+                depth: 10,
+            }
+        );
+        assert_eq!(
+            classify_request("GET", "/api/orderbook?ticker=SBER&depth=25"),
+            FeedRoute::OrderBook {
+                ticker: "SBER".into(),
+                venue: None,
+                depth: 25,
+            }
+        );
+        assert_eq!(classify_request("POST", "/api/orderbook"), FeedRoute::NotFound);
     }
 }

@@ -18,10 +18,20 @@ use crate::api::market_data_stream_service_client::MarketDataStreamServiceClient
 use crate::api::{
     FindInstrumentRequest, LastPriceInstrument, MarketDataServerSideStreamRequest,
     OrderBookInstrument, OrderBookType, SubscribeLastPriceRequest, SubscribeOrderBookRequest,
-    SubscriptionAction,
+    SubscribeTradesRequest, TradeInstrument, TradeSourceType, SubscriptionAction,
 };
 use crate::bbo::best_bbo;
+use crate::market::{map_stream_orderbook, map_stream_trade, OrderBookSnapshot, TapePrint};
 use crate::{sandbox_channel, InvestHeaders};
+
+/// Depth for the exchange book on the shared stream (BBO still uses top of book only).
+pub const STREAM_ORDERBOOK_DEPTH: i32 = 10;
+
+#[derive(Clone, Debug)]
+pub enum MarketStreamEvent {
+    Orderbook(OrderBookSnapshot),
+    Trade(TapePrint),
+}
 
 /// Tickers on the MOEX main share board that the preview watches.
 pub const WATCH: &[(&str, &str)] = &[
@@ -67,9 +77,13 @@ pub fn snapshot(
 }
 
 /// Resolve `TQBR` listings and keep one stream open until it ends.
-pub async fn run_quote_stream(board: BoardHandle, notify: broadcast::Sender<()>) {
+pub async fn run_quote_stream(
+    board: BoardHandle,
+    notify: broadcast::Sender<()>,
+    market: Option<broadcast::Sender<MarketStreamEvent>>,
+) {
     loop {
-        if let Err(err) = connect_once(&board, &notify).await {
+        if let Err(err) = connect_once(&board, &notify, market.as_ref()).await {
             eprintln!("quote stream: {err}");
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -77,7 +91,11 @@ pub async fn run_quote_stream(board: BoardHandle, notify: broadcast::Sender<()>)
 }
 
 #[allow(deprecated)]
-async fn connect_once(board: &BoardHandle, notify: &broadcast::Sender<()>) -> Result<(), String> {
+async fn connect_once(
+    board: &BoardHandle,
+    notify: &broadcast::Sender<()>,
+    market_tx: Option<&broadcast::Sender<MarketStreamEvent>>,
+) -> Result<(), String> {
     let token = crate::load_sandbox_token()?;
     let channel = sandbox_channel()
         .await
@@ -88,6 +106,7 @@ async fn connect_once(board: &BoardHandle, notify: &broadcast::Sender<()>) -> Re
 
     let mut books = Vec::new();
     let mut prices = Vec::new();
+    let mut trades = Vec::new();
     for (ticker, fallback_name) in WATCH {
         let mut name = (*fallback_name).to_string();
         if ticker.len() > 1 {
@@ -124,11 +143,15 @@ async fn connect_once(board: &BoardHandle, notify: &broadcast::Sender<()>) -> Re
         }
         books.push(OrderBookInstrument {
             figi: String::new(),
-            depth: 1,
+            depth: STREAM_ORDERBOOK_DEPTH,
             instrument_id: key.clone(),
             order_book_type: OrderBookType::OrderbookTypeExchange as i32,
         });
         prices.push(LastPriceInstrument {
+            figi: String::new(),
+            instrument_id: key.clone(),
+        });
+        trades.push(TradeInstrument {
             figi: String::new(),
             instrument_id: key,
         });
@@ -145,6 +168,12 @@ async fn connect_once(board: &BoardHandle, notify: &broadcast::Sender<()>) -> Re
         subscribe_last_price_request: Some(SubscribeLastPriceRequest {
             subscription_action: SubscriptionAction::Subscribe as i32,
             instruments: prices,
+        }),
+        subscribe_trades_request: Some(SubscribeTradesRequest {
+            subscription_action: SubscriptionAction::Subscribe as i32,
+            instruments: trades,
+            trade_source: TradeSourceType::TradeSourceExchange as i32,
+            with_open_interest: false,
         }),
         ..MarketDataServerSideStreamRequest::default()
     };
@@ -198,6 +227,15 @@ async fn connect_once(board: &BoardHandle, notify: &broadcast::Sender<()>) -> Re
                     }
                     changed = true;
                 }
+                if let Some(tx) = market_tx {
+                    let snapshot = map_stream_orderbook(&book);
+                    let _ = tx.send(MarketStreamEvent::Orderbook(snapshot));
+                }
+            }
+            Payload::Trade(trade) => {
+                if let (Some(tx), Some(print)) = (market_tx, map_stream_trade(&trade)) {
+                    let _ = tx.send(MarketStreamEvent::Trade(print));
+                }
             }
             Payload::SubscribeLastPriceResponse(status) => {
                 for row in status.last_price_subscriptions {
@@ -215,6 +253,16 @@ async fn connect_once(board: &BoardHandle, notify: &broadcast::Sender<()>) -> Re
                         eprintln!(
                             "book subscribe {} depth {} status {}",
                             row.ticker, row.depth, row.subscription_status
+                        );
+                    }
+                }
+            }
+            Payload::SubscribeTradesResponse(status) => {
+                for row in status.trade_subscriptions {
+                    if row.subscription_status != 1 {
+                        eprintln!(
+                            "trades subscribe {} status {}",
+                            row.ticker, row.subscription_status
                         );
                     }
                 }
