@@ -55,14 +55,14 @@ function failure(step, reply) {
  * Run the order cycle on one account. `api(method, path, body)` resolves to
  * `{ status, body }`. Cleanup always runs: cancel what appeared, then live off.
  */
-export async function checkOrderCycle(api, { accountKey, connectionId, price, log, pause = sleep }) {
+export async function checkOrderCycle(api, { accountKey, connectionId, demoAccountId, price, log, pause = sleep }) {
   const list = async () => {
     const reply = await api("GET", `/api/orders?accountKey=${encodeURIComponent(accountKey)}`);
     if (reply.status !== 200 || !Array.isArray(reply.body?.items)) throw failure("список заявок", reply);
     return reply.body.items;
   };
   const setLive = async (liveEnabled) => {
-    const reply = await api("POST", "/api/connections/live", { connectionId, liveEnabled });
+    const reply = await api("POST", "/api/connections/live", { connectionId, liveEnabled, demoAccountId });
     if (reply.status !== 200) throw failure(`live ${liveEnabled ? "вкл" : "выкл"}`, reply);
     return reply.body?.connection?.liveTrading;
   };
@@ -219,7 +219,7 @@ async function main() {
         }
         const account = accounts.find((a) => a.accountId === wanted);
         if (!account) throw new Error("FINAM_DEMO_ACCOUNT_ID нет среди счетов токена, заявки не отправлялись");
-        return checkOrderCycle(http, { accountKey: account.accountKey, connectionId: FINAM_CONNECTION, price: needPrice(), log });
+        return checkOrderCycle(http, { accountKey: account.accountKey, connectionId: FINAM_CONNECTION, demoAccountId: wanted, price: needPrice(), log });
       });
     }
   } finally {
