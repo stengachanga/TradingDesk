@@ -12,6 +12,12 @@ export type TicketPriceHint = {
   nonce: number;
 };
 
+export type TicketQtyHint = {
+  ticker: string;
+  qtyLots: string;
+  nonce: number;
+};
+
 export type WorkspaceContextValue = {
   rows: WatchlistRow[];
   quotes: Map<string, LiveQuote>;
@@ -23,8 +29,11 @@ export type WorkspaceContextValue = {
   links: LinkState;
   defaultInstrument: InstrumentRef;
   ticketPriceHint: TicketPriceHint | null;
+  ticketQtyHint: TicketQtyHint | null;
   /** DOM click: set limit price in the linked ticket (does not place). */
   pushTicketPrice: (ticker: string, price: string) => void;
+  /** DOM click on qty: set lots in the linked ticket (does not place). */
+  pushTicketQty: (ticker: string, qtyLots: string) => void;
   /** Add to watchlist if new, then publish to the panel's link channel. */
   addAndSelect: (panelId: string, link: LinkChannel, row: WatchlistRow) => void;
   select: (panelId: string, link: LinkChannel, row: WatchlistRow) => void;

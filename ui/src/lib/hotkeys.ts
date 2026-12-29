@@ -4,7 +4,7 @@
  *
  * Bindings fire only while focus is inside the ticket. They never claim OS /
  * browser chords (copy/paste, tab switching, reload, quit). Scalper DOM
- * hotkeys (size from a level, cancel-all) are out of scope.
+ * hotkeys live in `scalper.ts` and fire only while the ladder is focused.
  */
 
 export type TicketHotkeyAction = "preview" | "place" | "cancelLast";

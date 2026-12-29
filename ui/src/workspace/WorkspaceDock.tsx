@@ -184,6 +184,14 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
     const pushTicketPrice = useCallback((ticker: string, price: string) => {
       setTicketPriceHint({ ticker, price, nonce: Date.now() });
     }, []);
+    const [ticketQtyHint, setTicketQtyHint] = useState<{
+      ticker: string;
+      qtyLots: string;
+      nonce: number;
+    } | null>(null);
+    const pushTicketQty = useCallback((ticker: string, qtyLots: string) => {
+      setTicketQtyHint({ ticker, qtyLots, nonce: Date.now() });
+    }, []);
     const [links, setLinks] = useState<LinkState>(
       () => loadWorkspace(browserStorage(), defaultInstrument, storageKey).document.links,
     );
@@ -500,7 +508,9 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
         links,
         defaultInstrument,
         ticketPriceHint,
+        ticketQtyHint,
         pushTicketPrice,
+        pushTicketQty,
         addAndSelect,
         select,
       }),
@@ -515,7 +525,9 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
         links,
         defaultInstrument,
         ticketPriceHint,
+        ticketQtyHint,
         pushTicketPrice,
+        pushTicketQty,
         addAndSelect,
         select,
       ],

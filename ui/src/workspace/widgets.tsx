@@ -204,6 +204,11 @@ export function TicketWidget(props: IDockviewPanelProps<WidgetParams>) {
             ? ws.ticketPriceHint
             : null
         }
+        qtyHint={
+          ws.ticketQtyHint?.ticker === instrument.ticker
+            ? ws.ticketQtyHint
+            : null
+        }
       />
     </Frame>
   );
