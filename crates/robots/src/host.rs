@@ -67,6 +67,7 @@ struct Slot {
     max_qty_lots: u32,
     max_loss: Option<String>,
     order_ids: Vec<String>,
+    loss_check: &'static str,
     child: Option<Child>,
     stdin: Option<Arc<AsyncMutex<ChildStdin>>>,
     stop: Option<oneshot::Sender<()>>,
@@ -98,6 +99,7 @@ impl RobotHost {
                 max_qty_lots: 1,
                 max_loss: None,
                 order_ids: Vec::new(),
+                loss_check: "idle",
                 child: None,
                 stdin: None,
                 stop: None,
@@ -293,13 +295,26 @@ impl RobotHost {
         }
     }
 
-    pub fn take_orders(&self, robot_id: &str) -> Vec<String> {
-        let mut inner = self.lock();
-        inner
+    pub fn pending_orders(&self, robot_id: &str) -> Vec<String> {
+        self.lock()
             .slots
-            .get_mut(robot_id)
-            .map(|slot| std::mem::take(&mut slot.order_ids))
+            .get(robot_id)
+            .map(|slot| slot.order_ids.clone())
             .unwrap_or_default()
+    }
+
+    pub fn forget_order(&self, robot_id: &str, order_id: &str) {
+        let mut inner = self.lock();
+        if let Some(slot) = inner.slots.get_mut(robot_id) {
+            slot.order_ids.retain(|known| known != order_id);
+        }
+    }
+
+    pub fn set_loss_check(&self, robot_id: &str, state: &'static str) {
+        let mut inner = self.lock();
+        if let Some(slot) = inner.slots.get_mut(robot_id) {
+            slot.loss_check = state;
+        }
     }
 
     pub fn disable(&self, robot_id: &str) {
@@ -472,6 +487,7 @@ fn slot_json(slot: &Slot) -> Value {
         })).collect::<Vec<_>>(),
         "maxQtyLots": slot.max_qty_lots,
         "maxLoss": slot.max_loss,
+        "lossCheck": slot.loss_check,
     })
 }
 

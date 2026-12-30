@@ -25,6 +25,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let blotter = new_session_blotter();
     let backend = Arc::new(DeskBackend::from_env());
     backend.bind_robot_engine();
+    let loss_backend = backend.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            tick.tick().await;
+            let _ = loss_backend.robots_snapshot().await;
+        }
+    });
     tokio::spawn(async move {
         run_quote_stream(stream_board, stream_notify, Some(stream_market)).await;
     });

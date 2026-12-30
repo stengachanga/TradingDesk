@@ -139,32 +139,20 @@ impl DeskBackend {
         let key = desk_core::AccountKey::parse(&account_key)?;
         let portfolio = match self.portfolio(Some(&key), None).await {
             Ok(value) => value,
-            Err(_) => return Ok(()),
+            Err(_) => {
+                self.robots.set_loss_check(robot_id, "unavailable");
+                return Ok(());
+            }
         };
-        let Some(expected) = portfolio.get("expectedYield").and_then(Value::as_str) else {
+        let Some(expected) = account_expected_yield(&portfolio) else {
+            self.robots.set_loss_check(robot_id, "unavailable");
             return Ok(());
         };
-        if loss_reached(expected, max_loss) {
+        self.robots.set_loss_check(robot_id, "ok");
+        if loss_reached(&expected, max_loss) {
             self.halt_robot(robot_id, "maxLoss").await?;
         }
         Ok(())
-    }
-
-    /// Test and kill path: compare a known expected yield with maxLoss.
-    pub async fn enforce_max_loss_for_test(
-        &self,
-        robot_id: &str,
-        expected_yield: &str,
-    ) -> Result<bool, ApiError> {
-        let limits = self.robots.limits(robot_id)?;
-        let Some(max_loss) = limits.max_loss.as_deref() else {
-            return Ok(false);
-        };
-        if loss_reached(expected_yield, max_loss) {
-            self.halt_robot(robot_id, "maxLoss").await?;
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     async fn halt_robot(&self, robot_id: &str, reason: &str) -> Result<Value, ApiError> {
@@ -178,7 +166,7 @@ impl DeskBackend {
             .unwrap_or(false);
         let mut cancelled = Vec::new();
         let mut skipped = Vec::new();
-        for order_id in self.robots.take_orders(robot_id) {
+        for order_id in self.robots.pending_orders(robot_id) {
             if !live {
                 skipped.push(order_id);
                 continue;
@@ -191,7 +179,10 @@ impl DeskBackend {
             let noop = |_: &str| {};
             let lookup = |_: &str| None;
             match self.cancel(&body, &noop, &lookup).await {
-                Ok(_) => cancelled.push(order_id),
+                Ok(_) => {
+                    self.robots.forget_order(robot_id, &order_id);
+                    cancelled.push(order_id);
+                }
                 Err(_) => skipped.push(order_id),
             }
         }
@@ -316,7 +307,9 @@ impl DeskBackend {
                 }
                 let noop = |_: &str| {};
                 let lookup = |_: &str| None;
-                self.cancel(&body, &noop, &lookup).await
+                let cancelled = self.cancel(&body, &noop, &lookup).await?;
+                self.robots.forget_order(&session.robot_id, &order_id);
+                Ok(cancelled)
             }
             _ => Err(ApiError::new(
                 ErrorCode::InvalidArgument,
@@ -376,6 +369,23 @@ impl DeskBackend {
         }
         Ok(())
     }
+}
+
+fn account_expected_yield(portfolio: &Value) -> Option<String> {
+    let positions = portfolio.get("positions")?.as_array()?;
+    let mut sum = rust_decimal::Decimal::ZERO;
+    let mut seen = false;
+    for position in positions {
+        let Some(raw) = position.get("expectedYield").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(value) = raw.parse::<rust_decimal::Decimal>() else {
+            continue;
+        };
+        sum += value;
+        seen = true;
+    }
+    seen.then(|| sum.normalize().to_string())
 }
 
 fn loss_reached(expected_yield: &str, max_loss: &str) -> bool {

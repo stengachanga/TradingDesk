@@ -21,6 +21,8 @@ pub struct MockState {
     /// GetAsset answers with the unpopulated step Finam returned for SBER@MISX:
     /// empty board, decimals 0, min_step "0", no price_step.
     pub missing_price_step: bool,
+    /// Position unrealized PnL is a loss, for the robot maxLoss check.
+    pub losing: bool,
 }
 
 #[derive(Clone)]
@@ -106,7 +108,7 @@ fn route(state: &mut MockState, method: &str, path: &str, auth: &str, body: &str
                         "positions": [
                             { "symbol": "SBER@MISX", "quantity": { "value": "20" },
                               "average_price": { "value": "270.10" }, "current_price": { "value": "273.97" },
-                              "current_price_currency": "RUB", "unrealized_pnl": { "value": "77.4" }, "daily_pnl": { "value": "1.2" } },
+                              "current_price_currency": "RUB", "unrealized_pnl": { "value": if state.losing { "-150.00" } else { "77.4" } }, "daily_pnl": { "value": "1.2" } },
                             { "symbol": "GAZP@MISX", "quantity": { "value": "0" } }
                         ],
                         "cash": [ { "currency_code": "RUB", "units": "100000", "nanos": 250000000 } ]
