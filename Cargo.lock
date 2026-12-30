@@ -784,6 +784,7 @@ dependencies = [
 name = "desk-robots"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "desk-core",
  "serde",
  "serde_json",

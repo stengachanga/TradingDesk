@@ -32,6 +32,9 @@ fn main() {
     if write_msg(&mut stdout, &call(1, "get_status", json!({}))).is_err() {
         return;
     }
+    if std::env::var("DESK_ROBOT_MODE").ok().as_deref() == Some("crash-after-ready") {
+        std::process::exit(3);
+    }
 
     for line in lines {
         let Ok(line) = line else { break };

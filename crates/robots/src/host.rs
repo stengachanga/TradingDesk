@@ -137,16 +137,43 @@ impl RobotHost {
     }
 
     pub fn log_event(&self, robot_id: &str, kind: &str, message: &str) {
+        self.log_detail(robot_id, kind, message, json!({}));
+    }
+
+    /// Structured journal row. Only allow-listed fields are stored; request bodies are never copied.
+    pub fn log_detail(&self, robot_id: &str, kind: &str, message: &str, detail: Value) {
         let message = redact_log(message);
+        let mut row = json!({
+            "at": utc_now(),
+            "robotId": robot_id,
+            "kind": kind,
+            "message": message,
+        });
+        if let Some(map) = row.as_object_mut() {
+            if let Some(method) = safe_method(detail.get("method")) {
+                map.insert("method".into(), json!(method));
+            }
+            if let Some(code) = safe_code(detail.get("code")) {
+                map.insert("code".into(), json!(code));
+            }
+            if let Some(ticker) = safe_ticker(detail.get("ticker")) {
+                map.insert("ticker".into(), json!(ticker));
+            }
+            if let Some(qty) = safe_qty(detail.get("qtyLots")) {
+                map.insert("qtyLots".into(), json!(qty));
+            }
+            if let Some(dry) = detail.get("dryRun").and_then(Value::as_bool) {
+                map.insert("dryRun".into(), json!(dry));
+            }
+            if let Some(reason) = safe_reason(detail.get("reason")) {
+                map.insert("reason".into(), json!(reason));
+            }
+        }
         let mut inner = self.lock();
         if kind == "start" {
             inner.started = true;
         }
-        inner.events.push(json!({
-            "robotId": robot_id,
-            "kind": kind,
-            "message": message,
-        }));
+        inner.events.push(row);
         if inner.events.len() > MAX_LOG {
             let drop = inner.events.len() - MAX_LOG;
             inner.events.drain(0..drop);
@@ -416,6 +443,11 @@ impl RobotHost {
     }
 
     pub async fn stop(&self, robot_id: &str) -> Result<Value, ApiError> {
+        Ok(self.stop_changed(robot_id).await?.0)
+    }
+
+    /// Stops the sidecar. The flag is true only when the robot was running.
+    pub async fn stop_changed(&self, robot_id: &str) -> Result<(Value, bool), ApiError> {
         self.reap();
         let (mut child, stdin, stop) = {
             let mut inner = self.lock();
@@ -424,7 +456,7 @@ impl RobotHost {
                 .get_mut(robot_id)
                 .ok_or_else(|| unknown_robot(robot_id))?;
             if slot.status == Status::Stopped && slot.child.is_none() {
-                return Ok(slot_json(slot));
+                return Ok((slot_json(slot), false));
             }
             slot.status = Status::Stopped;
             (slot.child.take(), slot.stdin.take(), slot.stop.take())
@@ -443,35 +475,62 @@ impl RobotHost {
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
-        Ok(self.one_json(robot_id))
+        Ok((self.one_json(robot_id), true))
     }
 
     fn mark_stopped(&self, robot_id: &str) {
-        let mut inner = self.lock();
-        if let Some(slot) = inner.slots.get_mut(robot_id) {
+        let crashed = {
+            let mut inner = self.lock();
+            let Some(slot) = inner.slots.get_mut(robot_id) else {
+                return;
+            };
+            let crashed = slot.status == Status::Running;
             slot.status = Status::Stopped;
             slot.stdin = None;
             if let Some(mut child) = slot.child.take() {
                 let _ = child.start_kill();
             }
             slot.stop = None;
+            crashed
+        };
+        if crashed {
+            self.log_detail(
+                robot_id,
+                "stop",
+                "Процесс робота завершился.",
+                json!({ "reason": "crash" }),
+            );
         }
     }
 
     fn reap(&self) {
-        let mut inner = self.lock();
-        for slot in inner.slots.values_mut() {
-            let exited = slot
-                .child
-                .as_mut()
-                .and_then(|child| child.try_wait().ok().flatten())
-                .is_some();
-            if exited {
-                slot.status = Status::Stopped;
-                slot.child = None;
-                slot.stdin = None;
-                slot.stop = None;
+        let mut crashed = Vec::new();
+        {
+            let mut inner = self.lock();
+            for slot in inner.slots.values_mut() {
+                let exited = slot
+                    .child
+                    .as_mut()
+                    .and_then(|child| child.try_wait().ok().flatten())
+                    .is_some();
+                if exited {
+                    if slot.status == Status::Running {
+                        crashed.push(slot.id.clone());
+                    }
+                    slot.status = Status::Stopped;
+                    slot.child = None;
+                    slot.stdin = None;
+                    slot.stop = None;
+                }
             }
+        }
+        for robot_id in crashed {
+            self.log_detail(
+                &robot_id,
+                "stop",
+                "Процесс робота завершился.",
+                json!({ "reason": "crash" }),
+            );
         }
     }
 
@@ -630,6 +689,57 @@ fn redact_log(message: &str) -> String {
         return "событие скрыто: в тексте было похожее на секрет".to_string();
     }
     message.to_string()
+}
+
+fn utc_now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn safe_method(value: Option<&Value>) -> Option<String> {
+    let method = value?.as_str()?.trim();
+    matches!(
+        method,
+        "preview" | "place" | "cancel" | "get_status" | "start" | "stop"
+    )
+    .then(|| method.to_string())
+}
+
+fn safe_code(value: Option<&Value>) -> Option<String> {
+    let code = value?.as_str()?.trim();
+    if code.is_empty() || code.len() > 40 {
+        return None;
+    }
+    code.chars()
+        .all(|ch| ch.is_ascii_alphanumeric())
+        .then(|| code.to_string())
+}
+
+fn safe_ticker(value: Option<&Value>) -> Option<String> {
+    let ticker = value?.as_str()?.trim().to_ascii_uppercase();
+    if ticker.is_empty() || ticker.len() > 32 {
+        return None;
+    }
+    ticker
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        .then_some(ticker)
+}
+
+fn safe_qty(value: Option<&Value>) -> Option<u32> {
+    match value? {
+        Value::Number(number) => number.as_u64().and_then(|qty| u32::try_from(qty).ok()),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn safe_reason(value: Option<&Value>) -> Option<String> {
+    let reason = value?.as_str()?.trim();
+    matches!(
+        reason,
+        "manual" | "kill" | "maxLoss" | "crash" | "alreadyRunning"
+    )
+    .then(|| reason.to_string())
 }
 
 fn unknown_robot(robot_id: &str) -> ApiError {
