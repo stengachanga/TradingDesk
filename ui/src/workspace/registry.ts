@@ -22,6 +22,7 @@ export const WIDGET_IDS = [
   "W-equity-curve",
   "W-pnl-attribution",
   "W-risk",
+  "W-robots",
 ] as const;
 
 export type WidgetId = (typeof WIDGET_IDS)[number];
@@ -200,6 +201,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     symbolAware: false,
     allowMultiple: true,
     minWidth: 260,
+    minHeight: 120,
+  },
+  "W-robots": {
+    id: "W-robots",
+    title: "Роботы",
+    description: "Имя, статус running/stopped и счёт процесса робота",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 280,
     minHeight: 120,
   },
 };
