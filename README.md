@@ -76,7 +76,7 @@ Listens on `http://127.0.0.1:3921` (loopback only). Serves live BBO (`/api/strea
 
 ### Live check against real broker APIs
 
-Places one resting 1-lot SBER buy at the lower session limit, finds it in the blotter, cancels it, and turns live off. Run it during trading hours, with `quote_feed` stopped:
+Places one resting 1-lot SBER buy at the lower session limit, or 2% below the best bid when only Finam is configured; retries once at the minimum price Finam names. Then it finds the order in the blotter, cancels it, and turns live off. Run it during trading hours, with `quote_feed` stopped:
 
 ```bash
 node scripts/live-check.mjs
@@ -87,7 +87,7 @@ Tokens come from the environment or the gitignored `.env`; an account without a 
 - `TINVEST_SANDBOX_TOKEN`: T-Invest sandbox token.
 - `FINAM_API_TOKEN` and `FINAM_DEMO_ACCOUNT_ID`: token and **demo** account id from [api.finam.ru/tokens](https://api.finam.ru/tokens/). Without the account id the Finam check is read-only.
 
-Finam serves demo and real accounts from the same API, and the terminal labels both `SANDBOX`. Issue a token that covers the demo account only: enabling live on a connection with a real account can place real orders.
+Finam serves demo and real accounts from the same API. Enabling live for Finam asks for the demo account number, and live then covers only that account.
 
 ### 2. Start the Web UI preview (browser)
 

@@ -5,7 +5,10 @@
  *
  * Starts quote_feed with a temporary data directory and, per account:
  * gate closed -> enable live -> preview -> place 1 lot -> find it -> cancel -> live off.
- * The buy limit sits at the session's lower price limit, so it should not fill.
+ * The buy limit sits at the session's lower price limit, or 2% below Finam's best
+ * bid when only Finam is configured, so it should not fill. If Finam rejects the
+ * price and names a minimum, the script retries once at that minimum when it
+ * stays at least 1% below the bid.
  *
  * Finam demo and real accounts share one API, and its documentation gives no
  * demo marker. Orders are therefore sent only to FINAM_DEMO_ACCOUNT_ID, which
@@ -22,8 +25,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FINAM_CONNECTION = "finam-live-check";
 const TICKER = "SBER";
 const VENUE = "MOEX";
-/** The order must stay at least this far below the best bid. */
+/** An automatic price must stay at least this far below the best bid. */
 const MIN_DISTANCE = 0.02;
+/** A price the broker itself named as its minimum may be this close to the bid. */
+const BROKER_MIN_DISTANCE = 0.01;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mask = (id) => `…${String(id).slice(-4)}`;
@@ -45,9 +50,80 @@ export function restingBuyPrice(book) {
   return book.limitDown;
 }
 
+/**
+ * A buy `share` below the best bid, rounded down to whole kopecks; null without a bid.
+ * An automatic price is refused when kopecks would leave it closer than `MIN_DISTANCE`.
+ */
+export function priceBelowBid(book, share) {
+  const bid = Number(book?.bids?.[0]?.price);
+  if (!(bid > 0)) return null;
+  const price = (Math.floor(bid * (1 - share) * 100 + 1e-6) / 100).toFixed(2);
+  return Number(price) <= bid * (1 - MIN_DISTANCE) ? price : null;
+}
+
+/** Finam sends decimals as `{ value: "274.53" }`; a plain string is accepted too. */
+function finamDecimal(value) {
+  const raw = value && typeof value === "object" ? value.value : value;
+  return raw == null || raw === "" ? null : String(raw);
+}
+
+/** Text of a rejection: the envelope message, the broker's own text, and preview issues. */
+export function rejectionText(body) {
+  return [body?.message, body?.details?.brokerMessage, issuesText(body)].filter(Boolean).join(" ");
+}
+
+/** Lowest buy price named in a broker rejection such as «цена должна быть не меньше 269.12». */
+export function brokerMinimumPrice(message) {
+  return /не меньше\s+(\d+(?:[.,]\d+)?)/.exec(message ?? "")?.[1].replace(",", ".") ?? null;
+}
+
+/** Map Finam order-book rows to bids and asks. */
+export function finamBookFromRows(rows) {
+  const side = (field) =>
+    rows
+      .map((row) => ({ price: finamDecimal(row?.price), size: Number(finamDecimal(row?.[field])) }))
+      .filter((row) => row.size > 0 && Number(row.price) > 0)
+      .map((row) => ({ price: row.price }));
+  return {
+    bids: side("buy_size").sort((a, b) => Number(b.price) - Number(a.price)),
+    asks: side("sell_size").sort((a, b) => Number(a.price) - Number(b.price)),
+  };
+}
+
+/** Finam's own book, read straight from its API; used when there is no T-Invest token. */
+async function finamBook(secret, base) {
+  const finam = base.replace(/\/+$/, "");
+  const json = (response) => response.json().catch(() => null);
+  const session = await fetch(`${finam}/v1/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ secret, source_app_id: "deskterminal.TradingDesk" }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const jwt = (await json(session))?.token;
+  if (!session.ok || !jwt) throw new Error(`Финам не открыл сессию (HTTP ${session.status})`);
+  const reply = await fetch(`${finam}/v1/instruments/SBER@MISX/orderbook`, {
+    headers: { authorization: `Bearer ${jwt}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const rows = (await json(reply))?.orderbook?.rows;
+  if (!reply.ok || !Array.isArray(rows)) throw new Error(`Финам не отдал стакан (HTTP ${reply.status})`);
+  return finamBookFromRows(rows);
+}
+
+function issuesText(body) {
+  return (body?.issues ?? []).map((i) => i.message ?? i.code).join("; ");
+}
+
+/** A broker minimum may be retried only when the bid is known and the price stays at least 1% below it. */
+function minimumFitsBid(minimum, book) {
+  const bid = Number(book?.bids?.[0]?.price);
+  return bid > 0 && Number(minimum) <= bid * (1 - BROKER_MIN_DISTANCE);
+}
+
 function failure(step, reply) {
   const body = reply.body ?? {};
-  const issues = (body.issues ?? []).map((i) => i.message ?? i.code).join("; ");
+  const issues = issuesText(body);
   return new Error(`${step}: ${body.code ?? `HTTP ${reply.status}`} ${body.message ?? issues}`.trim());
 }
 
@@ -55,7 +131,7 @@ function failure(step, reply) {
  * Run the order cycle on one account. `api(method, path, body)` resolves to
  * `{ status, body }`. Cleanup always runs: cancel what appeared, then live off.
  */
-export async function checkOrderCycle(api, { accountKey, connectionId, demoAccountId, price, log, pause = sleep }) {
+export async function checkOrderCycle(api, { accountKey, connectionId, demoAccountId, price, book, log, pause = sleep }) {
   const list = async () => {
     const reply = await api("GET", `/api/orders?accountKey=${encodeURIComponent(accountKey)}`);
     if (reply.status !== 200 || !Array.isArray(reply.body?.items)) throw failure("список заявок", reply);
@@ -68,34 +144,63 @@ export async function checkOrderCycle(api, { accountKey, connectionId, demoAccou
   };
   const order = { ticker: TICKER, venue: VENUE, side: "buy", qtyLots: 1, price, accountKey };
   const known = new Set((await list()).map((o) => o.orderId));
-  const ours = (o) => !known.has(o.orderId) && o.ticker === TICKER && o.side === "buy" && Number(o.price) === Number(price);
+  const prices = new Set([Number(price)]);
+  const ours = (o) => !known.has(o.orderId) && o.ticker === TICKER && o.side === "buy" && prices.has(Number(o.price));
   const placedIds = new Set();
   const problems = [];
 
   try {
-    if ((await setLive(false)) === false) {
+    const accountLive = await setLive(false);
+    if (accountLive === false) {
       const refused = await api("POST", "/api/place", order);
       if (refused.body?.orderId) placedIds.add(refused.body.orderId);
       if (refused.body?.code !== "LiveDisabled") throw failure("заявка при выключенном live не отклонена", refused);
       log("ok", "live выключен: заявка отклонена (LiveDisabled)");
     } else {
-      log("skip", "замок live не проверен: в .env стоит TINVEST_SANDBOX_LIVE=1");
+      log("skip", "замок live не проверен: live подключения уже включён");
     }
 
     await setLive(true);
-    const preview = await api("POST", "/api/preview", order);
+    let preview = await api("POST", "/api/preview", order);
+    const minimum = preview.body?.ok === true ? null : brokerMinimumPrice(rejectionText(preview.body));
+    if (minimum && !minimumFitsBid(minimum, book)) {
+      throw new Error(`минимум брокера ${minimum} слишком близок к рынку или стакан неизвестен, заявка не отправлена`);
+    }
+    if (minimum) {
+      // The session's lower limit can sit below the broker's own band; retry once at its edge.
+      log("ok", `брокер отклонил цену ${order.price}: минимум ${minimum}, повтор`);
+      order.price = Number(minimum).toFixed(2);
+      prices.add(Number(order.price));
+      preview = await api("POST", "/api/preview", order);
+    }
     if (preview.status !== 200 || preview.body?.ok !== true) throw failure("preview", preview);
-    log("ok", `preview: 1 лот (${preview.body.lot} шт.) ${TICKER} по ${price}, сумма ${preview.body.notional}`);
+    log("ok", `preview: 1 лот (${preview.body.lot} шт.) ${TICKER} по ${order.price}, сумма ${preview.body.notional}`);
 
-    const placed = await api("POST", "/api/place", {
-      ...order,
-      previewAccountKey: preview.body.accountKey,
-      previewBrokerId: preview.body.brokerId,
-      previewMode: preview.body.mode,
-    });
+    const send = async () => {
+      const reply = await api("POST", "/api/place", {
+        ...order,
+        previewAccountKey: preview.body.accountKey,
+        previewBrokerId: preview.body.brokerId,
+        previewMode: preview.body.mode,
+      });
+      if (reply.body?.orderId) placedIds.add(reply.body.orderId);
+      return reply;
+    };
+    let placed = await send();
+    const floor = placed.body?.orderId ? null : brokerMinimumPrice(rejectionText(placed.body));
+    if (floor && placedIds.size === 0) {
+      if (!minimumFitsBid(floor, book)) {
+        throw new Error(`минимум брокера ${floor} слишком близок к рынку или стакан неизвестен, повтор не отправлен`);
+      }
+      log("ok", `брокер отклонил цену ${order.price}: минимум ${floor}, повтор`);
+      order.price = Number(floor).toFixed(2);
+      prices.add(Number(order.price));
+      preview = await api("POST", "/api/preview", order);
+      if (preview.status !== 200 || preview.body?.ok !== true) throw failure("preview", preview);
+      placed = await send();
+    }
     if (!placed.body?.orderId) throw failure("place", placed);
     const id = placed.body.orderId;
-    placedIds.add(id);
     log("ok", `place: заявка принята, статус ${placed.body.status}`);
 
     let row;
@@ -185,7 +290,7 @@ async function main() {
     const book = hasTinvest
       ? (await http("GET", `/api/orderbook?ticker=${TICKER}&venue=${VENUE}&depth=10`)).body
       : null;
-    const price = env.LIVE_CHECK_PRICE || restingBuyPrice(book);
+    let price = env.LIVE_CHECK_PRICE || restingBuyPrice(book);
     const accountsOf = async (brokerId) => {
       const reply = await http("GET", "/api/accounts");
       const items = (reply.body?.items ?? []).filter((a) => a.brokerId === brokerId);
@@ -193,7 +298,7 @@ async function main() {
       return items;
     };
     const needPrice = () => {
-      if (!price) throw new Error("нет безопасной цены: стакан пуст (торги закрыты?). Повторите в торговые часы или задайте LIVE_CHECK_PRICE");
+      if (!price) throw new Error("нет безопасной цены: стакан пуст или цена у рынка (торги закрыты?). Повторите в торговые часы или задайте LIVE_CHECK_PRICE");
       return price;
     };
 
@@ -203,7 +308,7 @@ async function main() {
         log("ok", `подключение: счёт ${mask(account.accountId)}`);
         if (!book?.bids?.length) throw failure("стакан", { status: 200, body: book?.code ? book : { message: "пуст, торги закрыты?" } });
         log("ok", `стакан ${TICKER}: bid ${book.bids[0].price}, ask ${book.asks?.[0]?.price ?? "—"}`);
-        return checkOrderCycle(http, { accountKey: account.accountKey, connectionId: account.connectionId, price: needPrice(), log });
+        return checkOrderCycle(http, { accountKey: account.accountKey, connectionId: account.connectionId, price: needPrice(), book, log });
       });
     }
     if (hasFinam) {
@@ -219,7 +324,15 @@ async function main() {
         }
         const account = accounts.find((a) => a.accountId === wanted);
         if (!account) throw new Error("FINAM_DEMO_ACCOUNT_ID нет среди счетов токена, заявки не отправлялись");
-        return checkOrderCycle(http, { accountKey: account.accountKey, connectionId: FINAM_CONNECTION, demoAccountId: wanted, price: needPrice(), log });
+        // Finam's own bid decides whether a named minimum is far enough from the market.
+        const finam = await finamBook(env.FINAM_API_TOKEN, env.FINAM_API_BASE_URL || "https://api.finam.ru");
+        if (finam.bids.length) log("ok", `стакан Финама ${TICKER}: bid ${finam.bids[0].price}, ask ${finam.asks[0]?.price ?? "—"}`);
+        if (!hasTinvest && !env.LIVE_CHECK_PRICE) {
+          // Without T-Invest the session limits are unknown; a buy 2% under Finam's bid rests too.
+          if (!finam.bids.length) throw new Error("стакан Финама пуст (торги закрыты?): заявка не отправлена");
+          price = priceBelowBid(finam, MIN_DISTANCE);
+        }
+        return checkOrderCycle(http, { accountKey: account.accountKey, connectionId: FINAM_CONNECTION, demoAccountId: wanted, price: needPrice(), book: finam, log });
       });
     }
   } finally {
