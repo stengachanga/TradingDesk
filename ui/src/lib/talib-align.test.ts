@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  alignTalibOverlay,
-  sliceTalibOutput,
-  talibLookback,
-  talibValidLength,
-} from "./talib-align.ts";
+import { rsiOverlay, smaOverlay } from "./talib.ts";
+import type { OverlayPoint } from "./talib-align.ts";
 import {
   DEFAULT_INDICATORS,
   clampPeriod,
@@ -14,26 +10,54 @@ import {
   setIndicators,
 } from "./indicators.ts";
 
-describe("TA-Lib lookback", () => {
-  it("uses period-1 for SMA and period for RSI", () => {
-    assert.equal(talibLookback("sma", 20), 19);
-    assert.equal(talibLookback("rsi", 14), 14);
-    assert.equal(talibValidLength("sma", 100, 20), 81);
-    assert.equal(talibValidLength("rsi", 100, 14), 86);
-  });
+describe("TA-Lib overlays", () => {
+  const times = [10, 20, 30, 40, 50, 60, 70];
+  const closes = [10, 11, 10.5, 12, 11.25, 13, 12.5];
+  const rounded = (points: OverlayPoint[]) =>
+    points.map(({ time, value }) => ({ time, value: Number(value.toFixed(6)) }));
 
-  it("drops leftover heap values after the real TA-Lib output", () => {
-    const padded = [3, 4, 5, 6, 14.8, 0, 0];
-    assert.deepEqual(sliceTalibOutput("sma", padded, 7, 5), [3, 4, 5]);
-  });
-
-  it("aligns packed output onto candle times after the lookback", () => {
-    const times = [10, 20, 30, 40, 50];
-    const points = alignTalibOverlay(times, [3, 4], 3);
-    assert.deepEqual(points, [
-      { time: 40, value: 3 },
-      { time: 50, value: 4 },
+  it("puts SMA on the candles from bar period-1", async () => {
+    assert.deepEqual(rounded(await smaOverlay(times, closes, 3)), [
+      { time: 30, value: 10.5 },
+      { time: 40, value: 11.166667 },
+      { time: 50, value: 11.25 },
+      { time: 60, value: 12.083333 },
+      { time: 70, value: 12.25 },
     ]);
+  });
+
+  it("puts Wilder's RSI on the candles from bar period", async () => {
+    assert.deepEqual(rounded(await rsiOverlay(times, closes, 3)), [
+      { time: 40, value: 83.333333 },
+      { time: 50, value: 60.606061 },
+      { time: 60, value: 79.844961 },
+      { time: 70, value: 66.025641 },
+    ]);
+  });
+
+  it("reads RSI as neutral while the price has not moved", async () => {
+    const points = await rsiOverlay(times, [5, 5, 5, 5, 5, 5, 5], 5);
+    assert.deepEqual(points, [
+      { time: 60, value: 50 },
+      { time: 70, value: 50 },
+    ]);
+  });
+
+  it("skips a candle whose close is not a number", async () => {
+    const gapTimes = [...times.slice(0, 4), 45, ...times.slice(4)];
+    const gapCloses = [...closes.slice(0, 4), NaN, ...closes.slice(4)];
+    for (const overlay of [smaOverlay, rsiOverlay]) {
+      assert.deepEqual(
+        await overlay(gapTimes, gapCloses, 3),
+        await overlay(times, closes, 3),
+      );
+    }
+  });
+
+  it("returns no points when the history is too short", async () => {
+    assert.deepEqual(await smaOverlay([], [], 3), []);
+    assert.deepEqual(await smaOverlay(times, closes, 8), []);
+    assert.deepEqual(await rsiOverlay(times, closes, 7), []);
   });
 });
 
