@@ -225,16 +225,20 @@ impl DeskBackend {
             .unwrap_or("")
             .trim()
             .to_ascii_uppercase();
-        let venue = body
-            .get("venue")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_uppercase();
+        let venue =
+            desk_robots::normalize_venue(body.get("venue").and_then(Value::as_str).unwrap_or(""));
+        if venue.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Для заявки робота обязателен venue.",
+            )
+            .with_detail("field", "venue")
+            .with_detail("robotId", &session.robot_id));
+        }
         let allowed = limits
             .allowed_tickers
             .iter()
-            .any(|item| item.ticker == ticker && !venue.is_empty() && item.venue == venue);
+            .any(|item| item.ticker == ticker && item.venue == venue);
         if !allowed {
             return Err(ApiError::new(
                 ErrorCode::Rejected,
@@ -244,14 +248,21 @@ impl DeskBackend {
             .with_detail("venue", &venue)
             .with_detail("robotId", &session.robot_id));
         }
-        let qty = body.get("qtyLots").and_then(Value::as_u64).unwrap_or(0);
-        if qty == 0 || qty > u64::from(limits.max_qty_lots) {
+        let qty = crate::parse_qty(body.get("qtyLots"))?;
+        if qty == 0 {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "qtyLots должен быть больше нуля.",
+            )
+            .with_detail("field", "qtyLots"));
+        }
+        if qty > limits.max_qty_lots {
             return Err(ApiError::new(
                 ErrorCode::Rejected,
                 "Размер заявки робота больше maxQtyLots.",
             )
-            .with_detail("qtyLots", &qty.to_string())
-            .with_detail("maxQtyLots", &limits.max_qty_lots.to_string())
+            .with_detail("qtyLots", qty.to_string())
+            .with_detail("maxQtyLots", limits.max_qty_lots.to_string())
             .with_detail("robotId", &session.robot_id));
         }
         Ok(())

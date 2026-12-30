@@ -293,28 +293,35 @@ impl RobotHost {
     }
 
     pub fn set_config(&self, robot_id: &str, body: &Value) -> Result<Value, ApiError> {
-        let mut inner = self.lock();
-        let slot = inner
-            .slots
-            .get_mut(robot_id)
-            .ok_or_else(|| unknown_robot(robot_id))?;
-        if let Some(value) = body.get("allowedTickers") {
-            slot.allowed_tickers = parse_allowed(value)?;
-        }
-        if let Some(value) = body.get("maxQtyLots") {
-            slot.max_qty_lots = parse_max_qty(value)?;
-        }
-        if let Some(value) = body.get("maxLoss") {
-            slot.max_loss = parse_max_loss(value)?;
-        }
-        if let Some(value) = body.get("robotEnabled") {
-            slot.robot_enabled = value.as_bool().ok_or_else(|| {
+        let allowed = body.get("allowedTickers").map(parse_allowed).transpose()?;
+        let max_qty = body.get("maxQtyLots").map(parse_max_qty).transpose()?;
+        let max_loss = body.get("maxLoss").map(parse_max_loss).transpose()?;
+        let enabled = match body.get("robotEnabled") {
+            Some(value) => Some(value.as_bool().ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::InvalidArgument,
                     "robotEnabled должен быть boolean.",
                 )
                 .with_detail("field", "robotEnabled")
-            })?;
+            })?),
+            None => None,
+        };
+        let mut inner = self.lock();
+        let slot = inner
+            .slots
+            .get_mut(robot_id)
+            .ok_or_else(|| unknown_robot(robot_id))?;
+        if let Some(allowed) = allowed {
+            slot.allowed_tickers = allowed;
+        }
+        if let Some(max_qty) = max_qty {
+            slot.max_qty_lots = max_qty;
+        }
+        if let Some(max_loss) = max_loss {
+            slot.max_loss = max_loss;
+        }
+        if let Some(enabled) = enabled {
+            slot.robot_enabled = enabled;
         }
         Ok(slot_json(slot))
     }
@@ -442,12 +449,7 @@ fn parse_allowed(value: &Value) -> Result<Vec<AllowedTicker>, ApiError> {
             .unwrap_or("")
             .trim()
             .to_ascii_uppercase();
-        let venue = item
-            .get("venue")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_uppercase();
+        let venue = normalize_venue(item.get("venue").and_then(Value::as_str).unwrap_or(""));
         if ticker.is_empty() || venue.is_empty() {
             return Err(ApiError::new(
                 ErrorCode::InvalidArgument,
@@ -476,19 +478,51 @@ fn parse_max_qty(value: &Value) -> Result<u32, ApiError> {
         )
         .with_detail("field", "maxQtyLots"));
     };
-    u32::try_from(raw).map_err(|_| {
+    let qty = u32::try_from(raw).map_err(|_| {
         ApiError::new(ErrorCode::InvalidArgument, "maxQtyLots слишком большой.")
             .with_detail("field", "maxQtyLots")
-    })
+    })?;
+    if qty == 0 {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "maxQtyLots должен быть больше нуля.",
+        )
+        .with_detail("field", "maxQtyLots"));
+    }
+    Ok(qty)
+}
+
+/// `TQBR` and Finam `MISX` are the public venue `MOEX`.
+pub fn normalize_venue(venue: &str) -> String {
+    let venue = venue.trim().to_ascii_uppercase();
+    if venue == "TQBR" || venue == "MISX" {
+        "MOEX".to_string()
+    } else {
+        venue
+    }
 }
 
 fn parse_max_loss(value: &Value) -> Result<Option<String>, ApiError> {
     if value.is_null() {
         return Ok(None);
     }
-    let text = value.as_str().unwrap_or("").trim();
+    let Some(text) = value.as_str() else {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "maxLoss должен быть десятичной строкой или null.",
+        )
+        .with_detail("field", "maxLoss"));
+    };
+    let text = text.trim();
     if text.is_empty() {
         return Ok(None);
+    }
+    if text.starts_with('-') {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "maxLoss не может быть отрицательным.",
+        )
+        .with_detail("field", "maxLoss"));
     }
     desk_core::DecimalString::parse(text).map_err(|_| {
         ApiError::new(

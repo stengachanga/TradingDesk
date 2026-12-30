@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
-
-type AllowedTicker = { ticker: string; venue: string };
+import {
+  formatRobotTickers,
+  parseRobotMaxQty,
+  parseRobotTickers,
+  type AllowedTicker,
+} from "@/lib/robot-config";
 
 type RobotRow = {
   id: string;
@@ -12,21 +16,6 @@ type RobotRow = {
   maxLoss?: string | null;
   robotEnabled?: boolean;
 };
-
-function formatTickers(items: AllowedTicker[] | undefined): string {
-  return (items ?? []).map((item) => `${item.ticker} ${item.venue}`).join("\n");
-}
-
-function parseTickers(text: string): AllowedTicker[] {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [ticker, venue] = line.split(/\s+/);
-      return { ticker: (ticker ?? "").toUpperCase(), venue: (venue ?? "").toUpperCase() };
-    });
-}
 
 /** W-robot-config: whitelist, size cap, stored maxLoss, robotEnabled. Live stays a separate toggle. */
 export function RobotConfig() {
@@ -51,7 +40,7 @@ export function RobotConfig() {
       const first = body.items?.[0] ?? null;
       setRobot(first);
       if (first) {
-        setTickers(formatTickers(first.allowedTickers));
+        setTickers(formatRobotTickers(first.allowedTickers));
         setMaxQtyLots(String(first.maxQtyLots ?? 1));
         setMaxLoss(first.maxLoss ?? "");
         setRobotEnabled(Boolean(first.robotEnabled));
@@ -73,6 +62,16 @@ export function RobotConfig() {
 
   async function save() {
     if (!robot) return;
+    const qty = parseRobotMaxQty(maxQtyLots);
+    if (qty === null) {
+      setError({
+        isError: true,
+        code: "InvalidArgument",
+        message: "maxQtyLots должен быть целым числом больше нуля.",
+        retryable: false,
+      });
+      return;
+    }
     setPending(true);
     setSaved(false);
     setError(null);
@@ -82,8 +81,8 @@ export function RobotConfig() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           robotId: robot.id,
-          allowedTickers: parseTickers(tickers),
-          maxQtyLots: Number(maxQtyLots),
+          allowedTickers: parseRobotTickers(tickers),
+          maxQtyLots: qty,
           maxLoss: maxLoss.trim() === "" ? null : maxLoss.trim(),
           robotEnabled,
         }),
