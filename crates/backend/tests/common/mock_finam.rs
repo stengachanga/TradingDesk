@@ -18,6 +18,9 @@ pub struct MockState {
     pub jwt_expired_once: bool,
     /// v2.0.1: also expose a Finam account id containing ':' (TRQD05:123456).
     pub colon_account: bool,
+    /// GetAsset answers with the unpopulated step Finam returned for SBER@MISX:
+    /// empty board, decimals 0, min_step "0", no price_step.
+    pub missing_price_step: bool,
 }
 
 #[derive(Clone)]
@@ -165,6 +168,14 @@ fn route(state: &mut MockState, method: &str, path: &str, auth: &str, body: &str
             );
         }
         if symbol == "SBER@MISX" {
+            if state.missing_price_step {
+                return (
+                    200,
+                    json!({ "board": "", "id": "3", "ticker": "SBER", "mic": "MISX", "isin": "RU0009029540",
+                            "type": "EQUITIES", "name": "Сбербанк", "decimals": 0, "min_step": "0",
+                            "lot_size": { "value": "1.0" }, "quote_currency": "RUB", "price_cost": 0 }),
+                );
+            }
             return (
                 200,
                 json!({ "board": "TQBR", "id": "3", "ticker": "SBER", "mic": "MISX", "isin": "RU0009029540",

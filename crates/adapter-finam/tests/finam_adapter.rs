@@ -3,8 +3,8 @@ mod mock_finam {
 }
 
 use desk_adapter_finam::{
-    finam_instrument_ref, finam_symbol, map_finam_asset, map_http_status, venue_from_mic,
-    CircuitBreaker, FinamAdapter, FinamSecret,
+    finam_instrument_ref, finam_price_step, finam_symbol, map_finam_asset, map_http_status,
+    venue_from_mic, CircuitBreaker, FinamAdapter, FinamSecret,
 };
 use desk_core::{
     AccountKey, AccountMode, AccountProvider, BrokerId, CandleInterval, ConnectionId,
@@ -367,4 +367,41 @@ async fn colon_account_id_works_for_accounts_portfolio_and_orders() {
         "colon must be percent-encoded in the REST path: {paths:?}"
     );
     assert!(!paths.iter().any(|p| p.contains("TRQD05:123456")));
+}
+
+#[test]
+fn price_step_reads_populated_and_unpopulated_finam_assets() {
+    let populated = json!({ "board": "TQBR", "decimals": 2, "min_step": "1" });
+    assert_eq!(finam_price_step(&populated).as_deref(), Some("0.01"));
+    let half = json!({ "board": "TQBR", "decimals": 1, "min_step": "5" });
+    assert_eq!(finam_price_step(&half).as_deref(), Some("0.5"));
+    let unpopulated = json!({ "board": "", "decimals": 0, "min_step": "0", "price_cost": 0 });
+    assert_eq!(finam_price_step(&unpopulated), None);
+    let variable = json!({
+        "decimals": 2,
+        "min_step": "0",
+        "price_step": { "step": { "value": "0.01" }, "threshold_price": { "value": "1" }, "step_from_threshold": { "value": "0.05" } }
+    });
+    assert_eq!(finam_price_step(&variable).as_deref(), Some("0.01"));
+}
+
+#[tokio::test]
+async fn missing_price_step_is_retried_once_and_left_unknown() {
+    let mock = start_mock().await;
+    mock.state().missing_price_step = true;
+    let a = adapter(&mock.base_url, "finam-secret-XYZ");
+    let facts = a
+        .resolve_instrument("SBER", Some("MOEX"), Some("A12345"))
+        .await
+        .unwrap();
+    assert!(facts.instrument.price_step.is_none());
+    let asset_calls = mock
+        .state()
+        .requests
+        .iter()
+        .filter(|(_, path, _, _)| {
+            path.starts_with("/v1/assets/SBER@MISX") && !path.contains("/params")
+        })
+        .count();
+    assert_eq!(asset_calls, 2, "one retry when the step is missing");
 }
