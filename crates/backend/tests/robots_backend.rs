@@ -420,6 +420,48 @@ async fn max_loss_trips_from_position_expected_yield() {
 }
 
 #[tokio::test]
+async fn robot_log_is_empty_until_start_and_hides_secrets() {
+    let backend = ready_backend();
+    assert_eq!(backend.robot_log_json()["items"], json!([]));
+    backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap();
+    let session = desk_robots::RobotSession {
+        robot_id: "sidecar".into(),
+        account_key: ACCOUNT.into(),
+        robot_enabled: false,
+    };
+    let _ = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "GAZP",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "150.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await;
+    backend
+        .stop_robot(&json!({ "robotId": "sidecar" }).to_string())
+        .await
+        .unwrap();
+    backend
+        .robots
+        .log_event("sidecar", "reject", "token leaked");
+    let log = backend.robot_log_json();
+    let text = log.to_string();
+    assert!(text.contains("\"kind\":\"start\""));
+    assert!(text.contains("\"kind\":\"reject\""));
+    assert!(text.contains("\"kind\":\"stop\""));
+    assert!(!text.to_ascii_lowercase().contains("token"));
+    assert!(!text.contains("finam-secret"));
+}
+
+#[tokio::test]
 async fn start_without_account_key_is_rejected() {
     let backend = ready_backend();
     let err = backend.start_robot("{}").await.unwrap_err();

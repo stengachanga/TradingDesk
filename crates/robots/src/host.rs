@@ -78,7 +78,11 @@ struct Inner {
     bin: Option<PathBuf>,
     engine: Option<Arc<dyn EngineBridge>>,
     child_env: Vec<(String, String)>,
+    events: Vec<Value>,
+    started: bool,
 }
+
+const MAX_LOG: usize = 200;
 
 pub struct RobotHost {
     inner: Mutex<Inner>,
@@ -111,6 +115,8 @@ impl RobotHost {
                 bin: None,
                 engine: None,
                 child_env: Vec::new(),
+                events: Vec::new(),
+                started: false,
             }),
         }
     }
@@ -128,6 +134,32 @@ impl RobotHost {
         let mut inner = self.lock();
         inner.child_env.retain(|(existing, _)| existing != key);
         inner.child_env.push((key.to_string(), value.to_string()));
+    }
+
+    pub fn log_event(&self, robot_id: &str, kind: &str, message: &str) {
+        let message = redact_log(message);
+        let mut inner = self.lock();
+        if kind == "start" {
+            inner.started = true;
+        }
+        inner.events.push(json!({
+            "robotId": robot_id,
+            "kind": kind,
+            "message": message,
+        }));
+        if inner.events.len() > MAX_LOG {
+            let drop = inner.events.len() - MAX_LOG;
+            inner.events.drain(0..drop);
+        }
+    }
+
+    pub fn log_json(&self) -> Value {
+        let inner = self.lock();
+        if !inner.started {
+            return json!({ "items": [] });
+        }
+        let items: Vec<Value> = inner.events.iter().rev().cloned().collect();
+        json!({ "items": items })
     }
 
     pub fn list_json(&self) -> Value {
@@ -590,6 +622,14 @@ fn parse_max_loss(value: &Value) -> Result<Option<String>, ApiError> {
         .with_detail("field", "maxLoss")
     })?;
     Ok(Some(text.to_string()))
+}
+
+fn redact_log(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("token") || lower.contains("secret") {
+        return "событие скрыто: в тексте было похожее на секрет".to_string();
+    }
+    message.to_string()
 }
 
 fn unknown_robot(robot_id: &str) -> ApiError {

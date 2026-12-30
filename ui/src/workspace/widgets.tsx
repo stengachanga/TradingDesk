@@ -20,6 +20,7 @@ import { Portfolio } from "@/components/Portfolio";
 import { RobotList } from "@/components/RobotList";
 import { RobotConfig } from "@/components/RobotConfig";
 import { KillSwitch } from "@/components/KillSwitch";
+import { RobotLog } from "@/components/RobotLog";
 import { Watchlist } from "@/components/Watchlist";
 import { quoteKey } from "@/lib/quotes";
 import type { WatchlistRow } from "@/lib/watchlist";
@@ -335,6 +336,14 @@ export function KillWidget() {
   return (
     <Frame>
       <KillSwitch />
+    </Frame>
+  );
+}
+
+export function RobotLogWidget() {
+  return (
+    <Frame scroll>
+      <RobotLog />
     </Frame>
   );
 }

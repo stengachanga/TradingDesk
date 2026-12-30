@@ -108,9 +108,25 @@ impl DeskBackend {
             .with_detail("field", "accountKey")
         })?;
         self.manager.route_read(Some(&key))?;
-        self.robots
+        match self
+            .robots
             .start(robot_id, &key.to_canonical_string())
             .await
+        {
+            Ok(view) => {
+                self.robots.log_event(robot_id, "start", "Робот запущен.");
+                Ok(view)
+            }
+            Err(err) => {
+                self.robots
+                    .log_event(robot_id, "reject", "Запуск робота отклонён.");
+                Err(err)
+            }
+        }
+    }
+
+    pub fn robot_log_json(&self) -> Value {
+        self.robots.log_json()
     }
 
     pub async fn robots_snapshot(&self) -> Value {
@@ -158,6 +174,7 @@ impl DeskBackend {
     async fn halt_robot(&self, robot_id: &str, reason: &str) -> Result<Value, ApiError> {
         self.robots.stop(robot_id).await?;
         self.robots.disable(robot_id);
+        self.robots.log_event(robot_id, "stop", "Робот остановлен.");
         let account_key = self.robots.account_key(robot_id);
         let live = account_key
             .as_deref()
@@ -223,8 +240,12 @@ impl DeskBackend {
             .get("robotId")
             .and_then(Value::as_str)
             .unwrap_or(desk_robots::BUILTIN_ROBOT_ID)
-            .trim();
-        self.robots.stop(robot_id).await
+            .trim()
+            .to_string();
+        let stopped = self.robots.stop(&robot_id).await?;
+        self.robots
+            .log_event(&robot_id, "stop", "Робот остановлен.");
+        Ok(stopped)
     }
 
     pub async fn robot_engine_call(
@@ -234,6 +255,31 @@ impl DeskBackend {
         params: Value,
     ) -> Result<Value, ApiError> {
         self.enforce_max_loss(&session.robot_id).await?;
+        let result = self.robot_engine_call_inner(session, method, params).await;
+        match (&result, method) {
+            (Ok(_), "preview") => {
+                self.robots
+                    .log_event(&session.robot_id, "preview", "Проверка заявки робота.");
+            }
+            (Ok(_), "place") => {
+                self.robots
+                    .log_event(&session.robot_id, "place", "Заявка робота обработана.");
+            }
+            (Err(_), "preview" | "place" | "cancel") => {
+                self.robots
+                    .log_event(&session.robot_id, "reject", "Вызов робота отклонён.");
+            }
+            _ => {}
+        }
+        result
+    }
+
+    async fn robot_engine_call_inner(
+        &self,
+        session: &RobotSession,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ApiError> {
         match method {
             "get_status" => {
                 let key = desk_core::AccountKey::parse(&session.account_key)?;
