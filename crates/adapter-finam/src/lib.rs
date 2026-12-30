@@ -990,9 +990,20 @@ impl FinamClient {
         if let Some(account) = account_id {
             path.push_str(&format!("?account_id={}", percent_encode(account)));
         }
-        let asset = self
+        let mut asset = self
             .call(http::Method::GET, &path, None, "get_instrument")
             .await?;
+        // Finam sometimes answers GetAsset with min_step "0", decimals 0 and no
+        // price_step (seen for SBER@MISX outside the main session). One retry
+        // picks up the step when the omission is transient.
+        if finam_price_step(&asset).is_none() {
+            if let Ok(again) = self
+                .call(http::Method::GET, &path, None, "get_instrument")
+                .await
+            {
+                asset = again;
+            }
+        }
         if let Some(lot) = asset
             .get("lot_size")
             .and_then(dec)

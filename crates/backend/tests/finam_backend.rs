@@ -138,12 +138,16 @@ async fn c1_guards_apply_to_finam_place_and_cancel() {
     let enable = json!({"connectionId": "finam-demo", "liveEnabled": true});
     let err = b.set_connection_live(&enable.to_string()).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument);
-    let enable = json!({"connectionId": "finam-demo", "liveEnabled": true, "demoAccountId": "A12345"});
+    let enable =
+        json!({"connectionId": "finam-demo", "liveEnabled": true, "demoAccountId": "A12345"});
     b.set_connection_live(&enable.to_string()).unwrap();
 
     // The token also covers A777: live must not reach it.
     let other = json!({"ticker": "SBER", "qtyLots": 1, "price": "273.97", "accountKey": "finam-demo:finam:A777"});
-    assert_eq!(b.place(&other).await.unwrap_err().code, ErrorCode::LiveDisabled);
+    assert_eq!(
+        b.place(&other).await.unwrap_err().code,
+        ErrorCode::LiveDisabled
+    );
     let cancel = json!({"orderId": "F1", "accountKey": "finam-demo:finam:A777"});
     let err = b.cancel(&cancel, &|_| {}, &|_| None).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::LiveDisabled);
@@ -316,4 +320,28 @@ fn finam_env_token_is_reported_as_env_source() {
         assert_eq!(item["tokenConfigured"], false, "{item}");
         assert_eq!(item["status"], "noToken", "{item}");
     }
+}
+
+#[tokio::test]
+async fn finam_preview_accepts_decimal_price_when_finam_omits_price_step() {
+    let mock = start_mock().await;
+    mock.state().missing_price_step = true;
+    let b = DeskBackend::in_memory(false);
+    add_finam(&b, "finam-demo", &mock.base_url);
+    b.accounts().await.unwrap();
+
+    let preview = b
+        .preview(&json!({"ticker": "SBER", "qtyLots": 1, "price": "250.66", "accountKey": "finam-demo:finam:A12345"}))
+        .await
+        .unwrap();
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert_eq!(preview["priceStep"], "");
+    assert_eq!(preview["dryRun"], true);
+
+    let bad = b
+        .preview(&json!({"ticker": "SBER", "qtyLots": 1, "price": "abc", "accountKey": "finam-demo:finam:A12345"}))
+        .await
+        .unwrap();
+    assert_eq!(bad["ok"], false);
+    assert!(mock.state().placed.is_empty());
 }

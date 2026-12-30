@@ -21,7 +21,7 @@ use desk_adapter_tinvest::{
 };
 use desk_core::{
     preview_limit_order_with_side, verify_preview_binding, AccountKey, AccountMode, ApiError,
-    BrokerId, ErrorCode, PreviewBinding, Side,
+    BrokerId, DecimalString, ErrorCode, PreviewBinding, Side,
 };
 use desk_engine::{
     connections_path, journal_path, ConnectionManager, EnvSecretStore, LayeredSecretStore,
@@ -998,6 +998,30 @@ impl DeskBackend {
         }))
     }
 
+    /// Finam preview: when Finam returned no price step, still check that the price
+    /// is a decimal string and the lot count is valid, but do not reject the order
+    /// for a step the broker did not provide. The price itself is never changed.
+    fn finam_preview_outcome(
+        side: Side,
+        qty_lots: u32,
+        price: &str,
+        step: &str,
+        lot: u32,
+    ) -> desk_core::PreviewOutcome {
+        if step.is_empty() {
+            let mut outcome = preview_limit_order_with_side(side, qty_lots, price, price, lot);
+            if DecimalString::parse(price).is_err() {
+                for issue in &mut outcome.issues {
+                    if issue.code == "InvalidArgument" {
+                        issue.message = "Цена должна быть десятичной строкой.".into();
+                    }
+                }
+            }
+            return outcome;
+        }
+        preview_limit_order_with_side(side, qty_lots, price, step, lot)
+    }
+
     /// Preview against Finam rules: lot, price step and currency come from Finam,
     /// never from T-Invest. Nothing is sent to the exchange.
     async fn finam_preview(
@@ -1025,7 +1049,7 @@ impl DeskBackend {
             .as_ref()
             .map(|s| s.as_str().to_string())
             .unwrap_or_default();
-        let outcome = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
+        let outcome = Self::finam_preview_outcome(side, qty_lots, price, &step, lot);
         let binding = self.manager.binding(account_key)?;
         Ok(json!({
             "ok": outcome.ok,
@@ -1306,7 +1330,7 @@ impl DeskBackend {
             .as_ref()
             .map(|s| s.as_str().to_string())
             .unwrap_or_default();
-        let preview = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
+        let preview = Self::finam_preview_outcome(side, qty_lots, price, &step, lot);
         if !preview.ok {
             let mut v = serde_json::to_value(&preview).unwrap_or_else(|_| json!({}));
             if let Some(obj) = v.as_object_mut() {
