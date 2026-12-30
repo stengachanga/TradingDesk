@@ -8,6 +8,7 @@ pub mod host;
 pub mod protocol;
 
 pub use host::{
-    resolve_robot_bin, EngineBridge, EngineFuture, RobotHost, RobotSession, BUILTIN_ROBOT_ID,
+    normalize_venue, resolve_robot_bin, AllowedTicker, EngineBridge, EngineFuture, RobotHost,
+    RobotLimits, RobotSession, BUILTIN_ROBOT_ID,
 };
 pub use protocol::{decode_line, encode_line, Hello, IpcMessage, IPC_VERSION, MAX_LINE_BYTES};

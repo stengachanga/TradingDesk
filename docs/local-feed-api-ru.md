@@ -64,6 +64,7 @@
 | `GET` | `/api/robots` | Список роботов: имя, `running`/`stopped`, счёт | Нет |
 | `POST` | `/api/robots/start` | Запуск sidecar на обязательном `accountKey` | Нет |
 | `POST` | `/api/robots/stop` | Остановка sidecar | Нет |
+| `POST` | `/api/robots/config` | Белый список, `maxQtyLots`, `maxLoss`, `robotEnabled`. Ошибка не меняет прежний конфиг. Конфиг живёт в памяти процесса | Нет |
 
 ---
 

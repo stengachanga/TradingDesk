@@ -40,6 +40,8 @@ async fn robot_list_starts_stopped_without_a_token() {
     assert_eq!(list["items"][0]["name"], "Сайдкар");
     assert_eq!(list["items"][0]["status"], "stopped");
     assert_eq!(list["items"][0]["robotEnabled"], false);
+    assert_eq!(list["items"][0]["maxQtyLots"], 1);
+    assert_eq!(list["items"][0]["allowedTickers"], json!([]));
     assert!(list["items"][0]["accountKey"].is_null());
     let text = list.to_string();
     assert!(!text.to_ascii_lowercase().contains("token"));
@@ -128,6 +130,214 @@ async fn sidecar_start_stop_and_crash_do_not_need_live() {
     assert_eq!(backend.robots_json()["items"][0]["status"], "stopped");
     // The backend is still usable after the sidecar exits.
     assert_eq!(backend.robots_json()["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn robot_order_outside_whitelist_or_over_max_qty_is_rejected() {
+    let backend = ready_backend();
+    let session = desk_robots::RobotSession {
+        robot_id: "sidecar".into(),
+        account_key: ACCOUNT.into(),
+        robot_enabled: false,
+    };
+    let outside = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "270.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(outside.code, ErrorCode::Rejected);
+
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "allowedTickers": [{ "ticker": "sber", "venue": "moex" }],
+                "maxQtyLots": 1,
+                "robotEnabled": false,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let too_big = backend
+        .robot_engine_call(
+            &session,
+            "place",
+            json!({
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "qtyLots": 2,
+                "price": "270.00",
+                "dryRun": true,
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(too_big.code, ErrorCode::Rejected);
+
+    let other = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "GAZP",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "150.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, ErrorCode::Rejected);
+
+    let dry_outside = backend
+        .robot_engine_call(
+            &session,
+            "place",
+            json!({
+                "ticker": "GAZP",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "150.00",
+                "dryRun": true,
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(dry_outside.code, ErrorCode::Rejected);
+
+    let missing_venue = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "SBER",
+                "qtyLots": 1,
+                "price": "270.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing_venue.code, ErrorCode::InvalidArgument);
+
+    let string_qty = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "SBER",
+                "venue": "TQBR",
+                "qtyLots": "1",
+                "price": "270.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await;
+    match string_qty {
+        Ok(_) => {}
+        Err(err) => assert_ne!(err.code, ErrorCode::Rejected, "{err:?}"),
+    }
+
+    let listed = backend.robots_json();
+    assert_eq!(listed["items"][0]["allowedTickers"][0]["ticker"], "SBER");
+    assert_eq!(listed["items"][0]["allowedTickers"][0]["venue"], "MOEX");
+    assert!(!listed.to_string().to_ascii_lowercase().contains("token"));
+}
+
+#[tokio::test]
+async fn robot_config_rejects_the_whole_request_and_keeps_the_previous_list() {
+    let backend = ready_backend();
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "allowedTickers": [{ "ticker": "SBER", "venue": "MOEX" }],
+                "maxQtyLots": 1,
+                "maxLoss": "100.00",
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let err = backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "allowedTickers": [{ "ticker": "GAZP", "venue": "MOEX" }],
+                "maxQtyLots": "oops",
+            })
+            .to_string(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    let listed = backend.robots_json();
+    assert_eq!(listed["items"][0]["allowedTickers"][0]["ticker"], "SBER");
+    assert_eq!(listed["items"][0]["maxLoss"], "100.00");
+
+    let bad_loss = backend
+        .configure_robot(&json!({ "robotId": "sidecar", "maxLoss": -5 }).to_string())
+        .unwrap_err();
+    assert_eq!(bad_loss.code, ErrorCode::InvalidArgument);
+    assert_eq!(backend.robots_json()["items"][0]["maxLoss"], "100.00");
+
+    let zero = backend
+        .configure_robot(&json!({ "robotId": "sidecar", "maxQtyLots": 0 }).to_string())
+        .unwrap_err();
+    assert_eq!(zero.code, ErrorCode::InvalidArgument);
+    assert_eq!(backend.robots_json()["items"][0]["maxQtyLots"], 1);
+}
+
+#[tokio::test]
+async fn enabled_robot_live_place_still_needs_account_live() {
+    let backend = ready_backend();
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "allowedTickers": [{ "ticker": "SBER", "venue": "MISX" }],
+                "maxQtyLots": 1,
+                "robotEnabled": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        backend.robots_json()["items"][0]["allowedTickers"][0]["venue"],
+        "MOEX"
+    );
+    let session = desk_robots::RobotSession {
+        robot_id: "sidecar".into(),
+        account_key: ACCOUNT.into(),
+        robot_enabled: true,
+    };
+    let err = backend
+        .robot_engine_call(
+            &session,
+            "place",
+            json!({
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "270.00",
+                "dryRun": false,
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::LiveDisabled);
 }
 
 #[tokio::test]

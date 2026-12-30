@@ -31,6 +31,20 @@ pub struct RobotSession {
     pub robot_enabled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedTicker {
+    pub ticker: String,
+    pub venue: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct RobotLimits {
+    pub allowed_tickers: Vec<AllowedTicker>,
+    pub max_qty_lots: u32,
+    pub max_loss: Option<String>,
+    pub robot_enabled: bool,
+}
+
 pub type EngineFuture = Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send>>;
 
 pub trait EngineBridge: Send + Sync {
@@ -49,6 +63,9 @@ struct Slot {
     status: Status,
     account_key: Option<String>,
     robot_enabled: bool,
+    allowed_tickers: Vec<AllowedTicker>,
+    max_qty_lots: u32,
+    max_loss: Option<String>,
     child: Option<Child>,
     stdin: Option<Arc<AsyncMutex<ChildStdin>>>,
     stop: Option<oneshot::Sender<()>>,
@@ -76,6 +93,9 @@ impl RobotHost {
                 status: Status::Stopped,
                 account_key: None,
                 robot_enabled: false,
+                allowed_tickers: Vec::new(),
+                max_qty_lots: 1,
+                max_loss: None,
                 child: None,
                 stdin: None,
                 stop: None,
@@ -229,7 +249,7 @@ impl RobotHost {
                 let session = RobotSession {
                     robot_id: robot_id_owned.clone(),
                     account_key: account_owned.clone(),
-                    robot_enabled: false,
+                    robot_enabled: host.robot_enabled(&robot_id_owned),
                 };
                 let reply = match engine.call(session, method, params).await {
                     Ok(value) => result_ok(id, value),
@@ -248,6 +268,62 @@ impl RobotHost {
         });
 
         Ok(self.one_json(robot_id))
+    }
+
+    pub fn robot_enabled(&self, robot_id: &str) -> bool {
+        self.lock()
+            .slots
+            .get(robot_id)
+            .map(|slot| slot.robot_enabled)
+            .unwrap_or(false)
+    }
+
+    pub fn limits(&self, robot_id: &str) -> Result<RobotLimits, ApiError> {
+        let inner = self.lock();
+        let slot = inner
+            .slots
+            .get(robot_id)
+            .ok_or_else(|| unknown_robot(robot_id))?;
+        Ok(RobotLimits {
+            allowed_tickers: slot.allowed_tickers.clone(),
+            max_qty_lots: slot.max_qty_lots,
+            max_loss: slot.max_loss.clone(),
+            robot_enabled: slot.robot_enabled,
+        })
+    }
+
+    pub fn set_config(&self, robot_id: &str, body: &Value) -> Result<Value, ApiError> {
+        let allowed = body.get("allowedTickers").map(parse_allowed).transpose()?;
+        let max_qty = body.get("maxQtyLots").map(parse_max_qty).transpose()?;
+        let max_loss = body.get("maxLoss").map(parse_max_loss).transpose()?;
+        let enabled = match body.get("robotEnabled") {
+            Some(value) => Some(value.as_bool().ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "robotEnabled должен быть boolean.",
+                )
+                .with_detail("field", "robotEnabled")
+            })?),
+            None => None,
+        };
+        let mut inner = self.lock();
+        let slot = inner
+            .slots
+            .get_mut(robot_id)
+            .ok_or_else(|| unknown_robot(robot_id))?;
+        if let Some(allowed) = allowed {
+            slot.allowed_tickers = allowed;
+        }
+        if let Some(max_qty) = max_qty {
+            slot.max_qty_lots = max_qty;
+        }
+        if let Some(max_loss) = max_loss {
+            slot.max_loss = max_loss;
+        }
+        if let Some(enabled) = enabled {
+            slot.robot_enabled = enabled;
+        }
+        Ok(slot_json(slot))
     }
 
     pub async fn stop(&self, robot_id: &str) -> Result<Value, ApiError> {
@@ -348,7 +424,114 @@ fn slot_json(slot: &Slot) -> Value {
         },
         "accountKey": slot.account_key,
         "robotEnabled": slot.robot_enabled,
+        "allowedTickers": slot.allowed_tickers.iter().map(|item| json!({
+            "ticker": item.ticker,
+            "venue": item.venue,
+        })).collect::<Vec<_>>(),
+        "maxQtyLots": slot.max_qty_lots,
+        "maxLoss": slot.max_loss,
     })
+}
+
+fn parse_allowed(value: &Value) -> Result<Vec<AllowedTicker>, ApiError> {
+    let items = value.as_array().ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::InvalidArgument,
+            "allowedTickers должен быть массивом {ticker, venue}.",
+        )
+        .with_detail("field", "allowedTickers")
+    })?;
+    let mut out = Vec::new();
+    for item in items {
+        let ticker = item
+            .get("ticker")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let venue = normalize_venue(item.get("venue").and_then(Value::as_str).unwrap_or(""));
+        if ticker.is_empty() || venue.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "В allowedTickers нужны ticker и venue.",
+            )
+            .with_detail("field", "allowedTickers"));
+        }
+        if !out
+            .iter()
+            .any(|known: &AllowedTicker| known.ticker == ticker && known.venue == venue)
+        {
+            out.push(AllowedTicker { ticker, venue });
+        }
+    }
+    Ok(out)
+}
+
+fn parse_max_qty(value: &Value) -> Result<u32, ApiError> {
+    let raw = value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|n| u64::try_from(n).ok()));
+    let Some(raw) = raw else {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "maxQtyLots должен быть целым числом.",
+        )
+        .with_detail("field", "maxQtyLots"));
+    };
+    let qty = u32::try_from(raw).map_err(|_| {
+        ApiError::new(ErrorCode::InvalidArgument, "maxQtyLots слишком большой.")
+            .with_detail("field", "maxQtyLots")
+    })?;
+    if qty == 0 {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "maxQtyLots должен быть больше нуля.",
+        )
+        .with_detail("field", "maxQtyLots"));
+    }
+    Ok(qty)
+}
+
+/// `TQBR` and Finam `MISX` are the public venue `MOEX`.
+pub fn normalize_venue(venue: &str) -> String {
+    let venue = venue.trim().to_ascii_uppercase();
+    if venue == "TQBR" || venue == "MISX" {
+        "MOEX".to_string()
+    } else {
+        venue
+    }
+}
+
+fn parse_max_loss(value: &Value) -> Result<Option<String>, ApiError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(text) = value.as_str() else {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "maxLoss должен быть десятичной строкой или null.",
+        )
+        .with_detail("field", "maxLoss"));
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.starts_with('-') {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "maxLoss не может быть отрицательным.",
+        )
+        .with_detail("field", "maxLoss"));
+    }
+    desk_core::DecimalString::parse(text).map_err(|_| {
+        ApiError::new(
+            ErrorCode::InvalidArgument,
+            "maxLoss должен быть десятичной строкой.",
+        )
+        .with_detail("field", "maxLoss")
+    })?;
+    Ok(Some(text.to_string()))
 }
 
 fn unknown_robot(robot_id: &str) -> ApiError {

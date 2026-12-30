@@ -1,6 +1,8 @@
-//! Robot sidecar bridge (P4-1). Calls stay inside the engine: preview, place, cancel.
-//! `robotEnabled` stays false until P4-2, so a live place or cancel from the robot
-//! is `DryRunRequired`. Broker tokens are never copied into the sidecar.
+//! Robot sidecar bridge (P4-1, P4-2). Calls stay inside the engine: preview, place, cancel.
+//! Preview and place outside `allowedTickers` or above `maxQtyLots` are `Rejected`.
+//! `maxLoss` is stored for the config widget; the kill path is P4-3.
+//! Live place or cancel still needs `robotEnabled` and the account live opt-in.
+//! Broker tokens are never copied into the sidecar.
 
 use std::sync::{Arc, Weak};
 
@@ -111,6 +113,16 @@ impl DeskBackend {
             .await
     }
 
+    pub fn configure_robot(&self, body: &str) -> Result<Value, ApiError> {
+        let value = parse_robot_body(body)?;
+        let robot_id = value
+            .get("robotId")
+            .and_then(Value::as_str)
+            .unwrap_or(desk_robots::BUILTIN_ROBOT_ID)
+            .trim();
+        self.robots.set_config(robot_id, &value)
+    }
+
     pub async fn stop_robot(&self, body: &str) -> Result<Value, ApiError> {
         let value = parse_robot_body(body)?;
         let robot_id = value
@@ -130,21 +142,32 @@ impl DeskBackend {
         match method {
             "get_status" => {
                 let key = desk_core::AccountKey::parse(&session.account_key)?;
+                let limits = self.robots.limits(&session.robot_id)?;
                 Ok(json!({
                     "product": "Desk Terminal",
                     "accountKey": session.account_key,
-                    "robotEnabled": session.robot_enabled,
+                    "robotEnabled": limits.robot_enabled,
                     "liveTrading": self.manager.live_allowed(&key),
+                    "allowedTickers": limits.allowed_tickers.iter().map(|item| json!({
+                        "ticker": item.ticker,
+                        "venue": item.venue,
+                    })).collect::<Vec<_>>(),
+                    "maxQtyLots": limits.max_qty_lots,
                 }))
             }
             "preview" => {
                 let body = bind_account(session, &params)?;
+                self.check_robot_order(session, &body)?;
                 self.preview(&body).await
             }
             "place" => {
                 let dry_run = dry_run_flag(&params);
-                require_robot_live(session, dry_run)?;
+                let limits = self.robots.limits(&session.robot_id)?;
+                let mut live_session = session.clone();
+                live_session.robot_enabled = limits.robot_enabled;
+                require_robot_live(&live_session, dry_run)?;
                 let body = bind_account(session, &params)?;
+                self.check_robot_order(session, &body)?;
                 if dry_run {
                     let mut preview = self.preview(&body).await?;
                     if let Some(map) = preview.as_object_mut() {
@@ -156,7 +179,10 @@ impl DeskBackend {
             }
             "cancel" => {
                 let dry_run = dry_run_flag(&params);
-                require_robot_live(session, dry_run)?;
+                let limits = self.robots.limits(&session.robot_id)?;
+                let mut live_session = session.clone();
+                live_session.robot_enabled = limits.robot_enabled;
+                require_robot_live(&live_session, dry_run)?;
                 let body = bind_account(session, &params)?;
                 let order_id = body
                     .get("orderId")
@@ -189,6 +215,57 @@ impl DeskBackend {
             )
             .with_detail("method", method)),
         }
+    }
+
+    fn check_robot_order(&self, session: &RobotSession, body: &Value) -> Result<(), ApiError> {
+        let limits = self.robots.limits(&session.robot_id)?;
+        let ticker = body
+            .get("ticker")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let venue =
+            desk_robots::normalize_venue(body.get("venue").and_then(Value::as_str).unwrap_or(""));
+        if venue.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Для заявки робота обязателен venue.",
+            )
+            .with_detail("field", "venue")
+            .with_detail("robotId", &session.robot_id));
+        }
+        let allowed = limits
+            .allowed_tickers
+            .iter()
+            .any(|item| item.ticker == ticker && item.venue == venue);
+        if !allowed {
+            return Err(ApiError::new(
+                ErrorCode::Rejected,
+                "Заявка робота вне белого списка allowedTickers.",
+            )
+            .with_detail("ticker", &ticker)
+            .with_detail("venue", &venue)
+            .with_detail("robotId", &session.robot_id));
+        }
+        let qty = crate::parse_qty(body.get("qtyLots"))?;
+        if qty == 0 {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "qtyLots должен быть больше нуля.",
+            )
+            .with_detail("field", "qtyLots"));
+        }
+        if qty > limits.max_qty_lots {
+            return Err(ApiError::new(
+                ErrorCode::Rejected,
+                "Размер заявки робота больше maxQtyLots.",
+            )
+            .with_detail("qtyLots", qty.to_string())
+            .with_detail("maxQtyLots", limits.max_qty_lots.to_string())
+            .with_detail("robotId", &session.robot_id));
+        }
+        Ok(())
     }
 }
 

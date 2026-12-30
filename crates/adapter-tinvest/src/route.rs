@@ -72,6 +72,8 @@ pub enum FeedRoute {
     RobotsStart,
     /// P4-1: stop the sidecar.
     RobotsStop,
+    /// P4-2: allowedTickers, maxQtyLots, maxLoss, robotEnabled.
+    RobotsConfig,
     NotFound,
 }
 
@@ -155,6 +157,7 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("GET" | "HEAD", "/api/robots") => FeedRoute::Robots,
         ("POST", "/api/robots/start") => FeedRoute::RobotsStart,
         ("POST", "/api/robots/stop") => FeedRoute::RobotsStop,
+        ("POST", "/api/robots/config") => FeedRoute::RobotsConfig,
         _ => FeedRoute::NotFound,
     }
 }
@@ -378,6 +381,10 @@ mod tests {
         assert_eq!(
             classify_request("POST", "/api/robots/stop"),
             FeedRoute::RobotsStop
+        );
+        assert_eq!(
+            classify_request("POST", "/api/robots/config"),
+            FeedRoute::RobotsConfig
         );
         assert_eq!(classify_request("POST", "/api/robots"), FeedRoute::NotFound);
         assert_eq!(

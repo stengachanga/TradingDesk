@@ -1,6 +1,6 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 2.3.0  
+**Версия документа:** 2.3.1  
 **Дата:** 30 декабря 2026 (Europe/Moscow)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
@@ -72,6 +72,8 @@
 **Версия 1.7.0 (27 декабря 2026).** Реализован этап V2-6 «Локальное хранилище SQLite WAL и движок аналитики портфеля». Новый крейт `desk-analytics` хранит историю в общем файле `desk.sqlite` (WAL, `busy_timeout` 5 с, `foreign_keys=ON`) в таблицах `operations_ledger` (ключ `(account_key, operation_id)`), `daily_nav_snapshots`, `position_snapshots`, `cash_snapshots`, `fx_rates`, `benchmark_series`, `sync_state`; миграции нумеруются в `analytics_migrations`, база более новой версии не открывается на запись. История операций песочницы T-Invest загружается через `GetSandboxOperationsByCursor` с курсорной пагинацией и инкрементальной догрузкой (перекрытие 7 дней, дедупликация по ключу). Движок считает TWR, MWR/XIRR, реализованный P&L по FIFO и нереализованный P&L, дивиденды, купоны, комиссии и налоги, кривую капитала и максимальную просадку, волатильность, Sharpe и Sortino, аллокацию по классу, сектору, валюте, счёту, брокеру и тикеру, HHI и вес top-N, сравнение с бенчмарком. Read-only маршруты `GET /api/analytics/summary`, `/api/analytics/equity-curve`, `/api/analytics/allocation`, `/api/analytics/pnl`; `POST /api/analytics/sync` и `POST /api/analytics/fx-rates` пишут только в локальную историю. Определения и контракт — раздел «Аналитика портфеля (V2-6)» ниже и [local-feed-api-ru.md](local-feed-api-ru.md) §8.
 
 **Версия 1.8.0 (27 декабря 2026).** Реализован этап V2-7 «Виджеты аналитики портфеля и read-only инструменты MCP». В реестр рабочих столов добавлены пять виджетов: `W-analytics-summary` («Сводка аналитики»), `W-allocation` («Аллокация»), `W-equity-curve` («Кривая капитала»), `W-pnl-attribution` («Атрибуция P&L») и `W-risk` («Риск»). Они читают `/api/analytics/summary`, `/equity-curve`, `/allocation` и `/pnl`, следуют активному `accountKey` или «Все счета», общему периоду `1М`/`3М`/`6М`/`YTD`/`1Г`/`Всё` и базовой валюте; «Синхронизировать» вызывает `POST /api/analytics/sync` и обновляет все виджеты аналитики. Недоступные метрики показываются как «—» с причиной, отсутствующий курс — уведомлением `missingFx`, пустая история — предложением синхронизации; числа не подставляются. Кривая капитала и просадка рисуются на `lightweight-charts`, аллокация — собственным SVG. Пресет «Портфель и аналитика» содержит все пять виджетов и портфель. `desk-mcp` получил четыре read-only инструмента: `get_portfolio_analytics`, `get_allocation`, `get_equity_curve`, `get_operations_summary` (подробности — §27.4 и [mcp-ru.md](mcp-ru.md) §8).
+
+**Версия 2.3.1 (30 декабря 2026).** Сделан P4-2. Конфиг робота: `allowedTickers` (`ticker`+`venue`), `maxQtyLots`, сохранённый `maxLoss`, тумблер `robotEnabled`. `POST /api/robots/config` пишет конфиг. Preview и place робота вне списка или с `qtyLots` больше потолка получают `Rejected`. Пустой список отклоняет любую заявку. У заявки робота обязателен `venue`; `TQBR` и `MISX` сравниваются как `MOEX`. `qtyLots` принимается числом или строкой. Конфиг хранится в памяти процесса. Виджет `W-robot-config` (`RobotConfig`) правит эти поля. Срабатывание `maxLoss` — P4-3.
 
 **Версия 2.3.0 (30 декабря 2026).** Сделан P4-1. Робот — отдельный процесс `desk-robot` (`crates/robots`). Хост и sidecar обмениваются JSON-строками IPC версии 1 по stdin/stdout: `hello`, `ready`, `call`, `result`, `shutdown`. Sidecar не линкует адаптеры брокеров и стартует без токенов в окружении. Методы engine для робота: `get_status`, `preview`, `place`, `cancel`. `place` и `cancel` по умолчанию dry-run; `dryRun: false` при выключенном `robotEnabled` даёт `DryRunRequired`. Падение sidecar переводит робота в `stopped` и не завершает feed. Виджет `W-robots` (`RobotList`) показывает имя, статус `running`/`stopped` и счёт. Маршруты: `GET /api/robots`, `POST /api/robots/start`, `POST /api/robots/stop`. Белый список, `maxLoss`, журнал и пример стратегии — следующие срезы фазы 4.
 
@@ -847,7 +849,7 @@ Desktop: сайдбар 300px + график. Mobile/web preview: вочлист
 
 ## 20. Роботы (фаза 4)
 
-P4-1 сделан: отдельный процесс, IPC v1, вызовы только в engine. Остальные лимиты фазы — ниже, они ещё не в этом срезе.
+P4-1 и P4-2 сделаны: отдельный процесс, IPC v1, белый список и потолок размера. `maxLoss` пока только хранится.
 
 API стратегии видит только engine: бар/тик/стакан, свои заявки и позиции, `preview` / `place` / `cancel`. Прямого сокета к брокеру нет.
 
@@ -1075,7 +1077,7 @@ KLineChart подключаем только если на канве нужны
 | ID | Фича | Сдано, когда | Виджет |
 | --- | --- | --- | --- |
 | P4-1 | Процесс робота | Сделано: процесс `desk-robot`, IPC v1, без сокета к брокеру | `W-robots` |
-| P4-2 | Белый список и размер | `allowedTickers`, `maxQtyLots`. Заявка вне списка — `Rejected` | `W-robot-config` |
+| P4-2 | Белый список и размер | Сделано: `allowedTickers`, `maxQtyLots`. Заявка вне списка или больше потолка — `Rejected` | `W-robot-config` |
 | P4-3 | Ограничение убытка | `maxLoss`. Достижение гасит робота и снимает его рабочие заявки dry-run-безопасным путём | `W-kill` |
 | P4-4 | Журнал | События робота: старт, preview, place, отказ, остановка. Без токена в тексте | `W-robot-log` |
 | P4-5 | Пример стратегии | Скрипт в `strategies/` вызывает только engine | — |
