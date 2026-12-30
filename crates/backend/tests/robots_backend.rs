@@ -1,8 +1,13 @@
+mod mock_finam {
+    include!("common/mock_finam.rs");
+}
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use desk_backend::DeskBackend;
 use desk_core::ErrorCode;
+use mock_finam::start_mock;
 use serde_json::json;
 
 const ACCOUNT: &str = "tinvest-sandbox-default:tinvest:acc-1";
@@ -247,8 +252,8 @@ async fn robot_order_outside_whitelist_or_over_max_qty_is_rejected() {
         )
         .await;
     match string_qty {
-        Ok(_) => {}
-        Err(err) => assert_ne!(err.code, ErrorCode::Rejected, "{err:?}"),
+        Ok(value) => assert_eq!(value["dryRun"], true),
+        Err(err) => assert_eq!(err.code, ErrorCode::Unauthenticated),
     }
 
     let listed = backend.robots_json();
@@ -338,6 +343,80 @@ async fn enabled_robot_live_place_still_needs_account_live() {
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::LiveDisabled);
+}
+
+#[tokio::test]
+async fn max_loss_stops_robot_and_cancels_orders_dry_run_when_live_is_off() {
+    let backend = ready_backend();
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "maxLoss": "100.00",
+                "robotEnabled": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap();
+    backend.robots.remember_order("sidecar", "ord-1");
+    let unavailable = backend.robots_snapshot().await;
+    assert_eq!(unavailable["items"][0]["status"], "running");
+    assert_eq!(unavailable["items"][0]["lossCheck"], "unavailable");
+
+    let killed = backend.kill_robots().await.unwrap();
+    assert_eq!(killed["items"][0]["status"], "stopped");
+    assert_eq!(killed["items"][0]["dryRun"], true);
+    assert_eq!(killed["items"][0]["cancelDryRun"][0], "ord-1");
+    assert_eq!(killed["items"][0]["cancelled"], json!([]));
+    assert_eq!(
+        backend.robots.pending_orders("sidecar"),
+        vec!["ord-1".to_string()]
+    );
+    assert!(!killed.to_string().to_ascii_lowercase().contains("token"));
+}
+
+#[tokio::test]
+async fn max_loss_trips_from_position_expected_yield() {
+    let mock = start_mock().await;
+    mock.state().losing = true;
+    let backend = ready_backend();
+    backend
+        .add_connection(
+            &json!({
+                "connectionId": "finam-demo",
+                "brokerId": "finam",
+                "mode": "sandbox",
+                "label": "Финам демо",
+                "token": "finam-secret-XYZ",
+                "endpoint": mock.base_url,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend.accounts().await.unwrap();
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "maxLoss": "100.00",
+                "robotEnabled": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend
+        .start_robot(&json!({ "accountKey": "finam-demo:finam:A12345" }).to_string())
+        .await
+        .unwrap();
+    let listed = backend.robots_snapshot().await;
+    assert_eq!(listed["items"][0]["status"], "stopped");
+    assert_eq!(listed["items"][0]["robotEnabled"], false);
+    assert_eq!(listed["items"][0]["lossCheck"], "ok");
+    assert!(!listed.to_string().contains("finam-secret-XYZ"));
 }
 
 #[tokio::test]

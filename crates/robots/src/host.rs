@@ -66,6 +66,8 @@ struct Slot {
     allowed_tickers: Vec<AllowedTicker>,
     max_qty_lots: u32,
     max_loss: Option<String>,
+    order_ids: Vec<String>,
+    loss_check: &'static str,
     child: Option<Child>,
     stdin: Option<Arc<AsyncMutex<ChildStdin>>>,
     stop: Option<oneshot::Sender<()>>,
@@ -96,6 +98,8 @@ impl RobotHost {
                 allowed_tickers: Vec::new(),
                 max_qty_lots: 1,
                 max_loss: None,
+                order_ids: Vec::new(),
+                loss_check: "idle",
                 child: None,
                 stdin: None,
                 stop: None,
@@ -278,6 +282,59 @@ impl RobotHost {
             .unwrap_or(false)
     }
 
+    pub fn remember_order(&self, robot_id: &str, order_id: &str) {
+        let order_id = order_id.trim();
+        if order_id.is_empty() {
+            return;
+        }
+        let mut inner = self.lock();
+        if let Some(slot) = inner.slots.get_mut(robot_id) {
+            if !slot.order_ids.iter().any(|known| known == order_id) {
+                slot.order_ids.push(order_id.to_string());
+            }
+        }
+    }
+
+    pub fn pending_orders(&self, robot_id: &str) -> Vec<String> {
+        self.lock()
+            .slots
+            .get(robot_id)
+            .map(|slot| slot.order_ids.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn forget_order(&self, robot_id: &str, order_id: &str) {
+        let mut inner = self.lock();
+        if let Some(slot) = inner.slots.get_mut(robot_id) {
+            slot.order_ids.retain(|known| known != order_id);
+        }
+    }
+
+    pub fn set_loss_check(&self, robot_id: &str, state: &'static str) {
+        let mut inner = self.lock();
+        if let Some(slot) = inner.slots.get_mut(robot_id) {
+            slot.loss_check = state;
+        }
+    }
+
+    pub fn disable(&self, robot_id: &str) {
+        let mut inner = self.lock();
+        if let Some(slot) = inner.slots.get_mut(robot_id) {
+            slot.robot_enabled = false;
+        }
+    }
+
+    pub fn robot_ids(&self) -> Vec<String> {
+        self.lock().slots.keys().cloned().collect()
+    }
+
+    pub fn account_key(&self, robot_id: &str) -> Option<String> {
+        self.lock()
+            .slots
+            .get(robot_id)
+            .and_then(|slot| slot.account_key.clone())
+    }
+
     pub fn limits(&self, robot_id: &str) -> Result<RobotLimits, ApiError> {
         let inner = self.lock();
         let slot = inner
@@ -430,6 +487,7 @@ fn slot_json(slot: &Slot) -> Value {
         })).collect::<Vec<_>>(),
         "maxQtyLots": slot.max_qty_lots,
         "maxLoss": slot.max_loss,
+        "lossCheck": slot.loss_check,
     })
 }
 
