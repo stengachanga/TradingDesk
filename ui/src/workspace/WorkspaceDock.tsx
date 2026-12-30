@@ -73,6 +73,7 @@ import {
   EquityCurveWidget,
   PnlAttributionWidget,
   RiskWidget,
+  RobotsWidget,
   CardWidget,
   ChartWidget,
   HotkeysWidget,
@@ -107,6 +108,7 @@ const components = {
   "W-equity-curve": EquityCurveWidget,
   "W-pnl-attribution": PnlAttributionWidget,
   "W-risk": RiskWidget,
+  "W-robots": RobotsWidget,
 };
 
 const SAVE_DEBOUNCE_MS = 400;

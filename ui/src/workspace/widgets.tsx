@@ -17,6 +17,7 @@ import { DomLadder } from "@/components/DomLadder";
 import { OrderTicket } from "@/components/OrderTicket";
 import { TimeAndSales } from "@/components/TimeAndSales";
 import { Portfolio } from "@/components/Portfolio";
+import { RobotList } from "@/components/RobotList";
 import { Watchlist } from "@/components/Watchlist";
 import { quoteKey } from "@/lib/quotes";
 import type { WatchlistRow } from "@/lib/watchlist";
@@ -308,6 +309,14 @@ export function RiskWidget() {
   return (
     <Frame>
       <Risk />
+    </Frame>
+  );
+}
+
+export function RobotsWidget() {
+  return (
+    <Frame scroll>
+      <RobotList />
     </Frame>
   );
 }

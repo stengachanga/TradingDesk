@@ -24,6 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stream_market = market_tx.clone();
     let blotter = new_session_blotter();
     let backend = Arc::new(DeskBackend::from_env());
+    backend.bind_robot_engine();
     tokio::spawn(async move {
         run_quote_stream(stream_board, stream_notify, Some(stream_market)).await;
     });
@@ -210,6 +211,15 @@ async fn handle(
                 .nth(1)
                 .unwrap_or("");
             respond(&mut socket, backend.analytics_put_fx(body)).await
+        }
+        FeedRoute::Robots => write_json(&mut socket, 200, &backend.robots_json()).await,
+        FeedRoute::RobotsStart => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            respond(&mut socket, backend.start_robot(body).await).await
+        }
+        FeedRoute::RobotsStop => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            respond(&mut socket, backend.stop_robot(body).await).await
         }
         FeedRoute::Connections => write_json(&mut socket, 200, &backend.connections_json()).await,
         FeedRoute::ConnectionsCreate => {

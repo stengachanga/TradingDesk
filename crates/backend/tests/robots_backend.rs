@@ -1,0 +1,138 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use desk_backend::DeskBackend;
+use desk_core::ErrorCode;
+use serde_json::json;
+
+const ACCOUNT: &str = "tinvest-sandbox-default:tinvest:acc-1";
+
+fn ready_backend() -> Arc<DeskBackend> {
+    ensure_robot_bin();
+    let backend = Arc::new(DeskBackend::in_memory(false));
+    backend.bind_robot_engine();
+    backend
+}
+
+fn ensure_robot_bin() {
+    if desk_robots::resolve_robot_bin().is_ok() {
+        return;
+    }
+    let status = std::process::Command::new("cargo")
+        .args([
+            "build",
+            "-p",
+            "desk-robots",
+            "--bin",
+            "desk-robot",
+            "--locked",
+        ])
+        .status()
+        .expect("cargo");
+    assert!(status.success(), "desk-robot must build");
+}
+
+#[tokio::test]
+async fn robot_list_starts_stopped_without_a_token() {
+    let backend = ready_backend();
+    let list = backend.robots_json();
+    assert_eq!(list["items"][0]["id"], "sidecar");
+    assert_eq!(list["items"][0]["name"], "Сайдкар");
+    assert_eq!(list["items"][0]["status"], "stopped");
+    assert_eq!(list["items"][0]["robotEnabled"], false);
+    assert!(list["items"][0]["accountKey"].is_null());
+    let text = list.to_string();
+    assert!(!text.to_ascii_lowercase().contains("token"));
+}
+
+#[tokio::test]
+async fn robot_live_place_and_cancel_are_dry_run_required() {
+    let backend = ready_backend();
+    let session = desk_robots::RobotSession {
+        robot_id: "sidecar".into(),
+        account_key: ACCOUNT.into(),
+        robot_enabled: false,
+    };
+    let place = backend
+        .robot_engine_call(
+            &session,
+            "place",
+            json!({
+                "ticker": "SBER",
+                "qtyLots": 1,
+                "price": "270.00",
+                "dryRun": false,
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(place.code, ErrorCode::DryRunRequired);
+
+    let cancel = backend
+        .robot_engine_call(
+            &session,
+            "cancel",
+            json!({ "orderId": "1", "dryRun": false }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(cancel.code, ErrorCode::DryRunRequired);
+
+    let foreign = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "SBER",
+                "qtyLots": 1,
+                "price": "270.00",
+                "accountKey": "tinvest-sandbox-default:tinvest:other",
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(foreign.code, ErrorCode::AccountMismatch);
+
+    let unknown = backend
+        .robot_engine_call(&session, "broker_socket", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code, ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
+async fn sidecar_start_stop_and_crash_do_not_need_live() {
+    let backend = ready_backend();
+    let started = backend
+        .start_robot(&json!({ "robotId": "sidecar", "accountKey": ACCOUNT }).to_string())
+        .await
+        .expect("sidecar binary must be built with the workspace");
+    assert_eq!(started["status"], "running");
+    assert_eq!(started["accountKey"], ACCOUNT);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(backend.robots_json()["items"][0]["status"], "running");
+
+    let stopped = backend
+        .stop_robot(&json!({ "robotId": "sidecar" }).to_string())
+        .await
+        .unwrap();
+    assert_eq!(stopped["status"], "stopped");
+
+    backend.robots.set_child_env("DESK_ROBOT_MODE", "crash");
+    let crash = backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap_err();
+    assert_eq!(crash.code, ErrorCode::Unavailable);
+    assert_eq!(backend.robots_json()["items"][0]["status"], "stopped");
+    // The backend is still usable after the sidecar exits.
+    assert_eq!(backend.robots_json()["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn start_without_account_key_is_rejected() {
+    let backend = ready_backend();
+    let err = backend.start_robot("{}").await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+}

@@ -66,6 +66,12 @@ pub enum FeedRoute {
     AnalyticsSync,
     /// V2-6: store FX rates used for base-currency conversion.
     AnalyticsFxRates,
+    /// P4-1: list robot processes.
+    Robots,
+    /// P4-1: start the sidecar on one accountKey.
+    RobotsStart,
+    /// P4-1: stop the sidecar.
+    RobotsStop,
     NotFound,
 }
 
@@ -146,6 +152,9 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         },
         ("POST", "/api/analytics/sync") => FeedRoute::AnalyticsSync,
         ("POST", "/api/analytics/fx-rates") => FeedRoute::AnalyticsFxRates,
+        ("GET" | "HEAD", "/api/robots") => FeedRoute::Robots,
+        ("POST", "/api/robots/start") => FeedRoute::RobotsStart,
+        ("POST", "/api/robots/stop") => FeedRoute::RobotsStop,
         _ => FeedRoute::NotFound,
     }
 }
@@ -353,6 +362,27 @@ mod tests {
                 depth: 25,
             }
         );
-        assert_eq!(classify_request("POST", "/api/orderbook"), FeedRoute::NotFound);
+        assert_eq!(
+            classify_request("POST", "/api/orderbook"),
+            FeedRoute::NotFound
+        );
+    }
+
+    #[test]
+    fn robot_routes_are_explicit() {
+        assert_eq!(classify_request("GET", "/api/robots"), FeedRoute::Robots);
+        assert_eq!(
+            classify_request("POST", "/api/robots/start"),
+            FeedRoute::RobotsStart
+        );
+        assert_eq!(
+            classify_request("POST", "/api/robots/stop"),
+            FeedRoute::RobotsStop
+        );
+        assert_eq!(classify_request("POST", "/api/robots"), FeedRoute::NotFound);
+        assert_eq!(
+            classify_request("GET", "/api/robots/start"),
+            FeedRoute::NotFound
+        );
     }
 }

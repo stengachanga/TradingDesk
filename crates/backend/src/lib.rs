@@ -7,6 +7,7 @@
 
 pub mod analytics;
 pub mod quote_hub;
+pub mod robots;
 pub mod window_layout;
 
 use std::collections::HashMap;
@@ -43,6 +44,8 @@ pub struct DeskBackend {
     alor: Mutex<HashMap<String, (u64, String, Arc<AlorAdapter>)>>,
     /// Local SQLite WAL analytics history (V2-6), same desk.sqlite as the order journal.
     pub analytics: analytics::AnalyticsService,
+    /// Isolated robot processes (P4-1). Shared by the feed after `bind_robot_engine`.
+    pub robots: Arc<desk_robots::RobotHost>,
 }
 
 /// Parse an optional accountKey from JSON: string or object, empty = None.
@@ -116,6 +119,7 @@ impl DeskBackend {
             finam: Mutex::new(HashMap::new()),
             alor: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::open_default(),
+            robots: Arc::new(desk_robots::RobotHost::new()),
         }
     }
 
@@ -129,6 +133,7 @@ impl DeskBackend {
             finam: Mutex::new(HashMap::new()),
             alor: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::memory(),
+            robots: Arc::new(desk_robots::RobotHost::new()),
         }
     }
 
