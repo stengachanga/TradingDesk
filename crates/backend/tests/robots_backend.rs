@@ -341,6 +341,54 @@ async fn enabled_robot_live_place_still_needs_account_live() {
 }
 
 #[tokio::test]
+async fn max_loss_stops_robot_and_cancels_orders_dry_run_when_live_is_off() {
+    let backend = ready_backend();
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "maxLoss": "100.00",
+                "robotEnabled": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap();
+    backend.robots.remember_order("sidecar", "ord-1");
+
+    let quiet = backend
+        .enforce_max_loss_for_test("sidecar", "-40.00")
+        .await
+        .unwrap();
+    assert!(!quiet);
+    assert_eq!(backend.robots_json()["items"][0]["status"], "running");
+
+    let tripped = backend
+        .enforce_max_loss_for_test("sidecar", "-100.00")
+        .await
+        .unwrap();
+    assert!(tripped);
+    let listed = backend.robots_json();
+    assert_eq!(listed["items"][0]["status"], "stopped");
+    assert_eq!(listed["items"][0]["robotEnabled"], false);
+
+    backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap();
+    backend.robots.remember_order("sidecar", "ord-2");
+    let killed = backend.kill_robots().await.unwrap();
+    assert_eq!(killed["items"][0]["status"], "stopped");
+    assert_eq!(killed["items"][0]["dryRun"], true);
+    assert_eq!(killed["items"][0]["cancelDryRun"][0], "ord-2");
+    assert_eq!(killed["items"][0]["cancelled"], json!([]));
+    assert!(!killed.to_string().to_ascii_lowercase().contains("token"));
+}
+
+#[tokio::test]
 async fn start_without_account_key_is_rejected() {
     let backend = ready_backend();
     let err = backend.start_robot("{}").await.unwrap_err();

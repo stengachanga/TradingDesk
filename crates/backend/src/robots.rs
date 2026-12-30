@@ -113,6 +113,109 @@ impl DeskBackend {
             .await
     }
 
+    pub async fn robots_snapshot(&self) -> Value {
+        for robot_id in self.robots.robot_ids() {
+            let _ = self.enforce_max_loss(&robot_id).await;
+        }
+        self.robots.list_json()
+    }
+
+    pub async fn kill_robots(&self) -> Result<Value, ApiError> {
+        let mut items = Vec::new();
+        for robot_id in self.robots.robot_ids() {
+            items.push(self.halt_robot(&robot_id, "kill").await?);
+        }
+        Ok(json!({ "items": items }))
+    }
+
+    async fn enforce_max_loss(&self, robot_id: &str) -> Result<(), ApiError> {
+        let limits = self.robots.limits(robot_id)?;
+        let Some(max_loss) = limits.max_loss.as_deref() else {
+            return Ok(());
+        };
+        let Some(account_key) = self.robots.account_key(robot_id) else {
+            return Ok(());
+        };
+        let key = desk_core::AccountKey::parse(&account_key)?;
+        let portfolio = match self.portfolio(Some(&key), None).await {
+            Ok(value) => value,
+            Err(_) => return Ok(()),
+        };
+        let Some(expected) = portfolio.get("expectedYield").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        if loss_reached(expected, max_loss) {
+            self.halt_robot(robot_id, "maxLoss").await?;
+        }
+        Ok(())
+    }
+
+    /// Test and kill path: compare a known expected yield with maxLoss.
+    pub async fn enforce_max_loss_for_test(
+        &self,
+        robot_id: &str,
+        expected_yield: &str,
+    ) -> Result<bool, ApiError> {
+        let limits = self.robots.limits(robot_id)?;
+        let Some(max_loss) = limits.max_loss.as_deref() else {
+            return Ok(false);
+        };
+        if loss_reached(expected_yield, max_loss) {
+            self.halt_robot(robot_id, "maxLoss").await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn halt_robot(&self, robot_id: &str, reason: &str) -> Result<Value, ApiError> {
+        self.robots.stop(robot_id).await?;
+        self.robots.disable(robot_id);
+        let account_key = self.robots.account_key(robot_id);
+        let live = account_key
+            .as_deref()
+            .and_then(|raw| desk_core::AccountKey::parse(raw).ok())
+            .map(|key| self.manager.live_allowed(&key))
+            .unwrap_or(false);
+        let mut cancelled = Vec::new();
+        let mut skipped = Vec::new();
+        for order_id in self.robots.take_orders(robot_id) {
+            if !live {
+                skipped.push(order_id);
+                continue;
+            }
+            let body = json!({
+                "orderId": order_id,
+                "accountKey": account_key,
+                "dryRun": false,
+            });
+            let noop = |_: &str| {};
+            let lookup = |_: &str| None;
+            match self.cancel(&body, &noop, &lookup).await {
+                Ok(_) => cancelled.push(order_id),
+                Err(_) => skipped.push(order_id),
+            }
+        }
+        let mut view = self
+            .robots
+            .list_json()
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(robot_id))
+                    .cloned()
+            })
+            .unwrap_or(Value::Null);
+        if let Some(map) = view.as_object_mut() {
+            map.insert("reason".into(), json!(reason));
+            map.insert("cancelled".into(), json!(cancelled));
+            map.insert("cancelDryRun".into(), json!(skipped));
+            map.insert("dryRun".into(), json!(!live));
+        }
+        Ok(view)
+    }
+
     pub fn configure_robot(&self, body: &str) -> Result<Value, ApiError> {
         let value = parse_robot_body(body)?;
         let robot_id = value
@@ -139,6 +242,7 @@ impl DeskBackend {
         method: &str,
         params: Value,
     ) -> Result<Value, ApiError> {
+        self.enforce_max_loss(&session.robot_id).await?;
         match method {
             "get_status" => {
                 let key = desk_core::AccountKey::parse(&session.account_key)?;
@@ -175,7 +279,12 @@ impl DeskBackend {
                     }
                     return Ok(preview);
                 }
-                self.place(&body).await
+                let placed = self.place(&body).await?;
+                if let Some(order_id) = placed.get("orderId").and_then(Value::as_str) {
+                    self.robots.remember_order(&session.robot_id, order_id);
+                }
+                self.enforce_max_loss(&session.robot_id).await?;
+                Ok(placed)
             }
             "cancel" => {
                 let dry_run = dry_run_flag(&params);
@@ -267,6 +376,16 @@ impl DeskBackend {
         }
         Ok(())
     }
+}
+
+fn loss_reached(expected_yield: &str, max_loss: &str) -> bool {
+    let Ok(expected) = expected_yield.parse::<rust_decimal::Decimal>() else {
+        return false;
+    };
+    let Ok(limit) = max_loss.parse::<rust_decimal::Decimal>() else {
+        return false;
+    };
+    expected < rust_decimal::Decimal::ZERO && -expected >= limit
 }
 
 fn parse_robot_body(body: &str) -> Result<Value, ApiError> {

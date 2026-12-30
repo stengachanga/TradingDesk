@@ -212,7 +212,7 @@ async fn handle(
                 .unwrap_or("");
             respond(&mut socket, backend.analytics_put_fx(body)).await
         }
-        FeedRoute::Robots => write_json(&mut socket, 200, &backend.robots_json()).await,
+        FeedRoute::Robots => write_json(&mut socket, 200, &backend.robots_snapshot().await).await,
         FeedRoute::RobotsStart => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
             respond(&mut socket, backend.start_robot(body).await).await
@@ -225,6 +225,7 @@ async fn handle(
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
             respond(&mut socket, backend.configure_robot(body)).await
         }
+        FeedRoute::RobotsKill => respond(&mut socket, backend.kill_robots().await).await,
         FeedRoute::Connections => write_json(&mut socket, 200, &backend.connections_json()).await,
         FeedRoute::ConnectionsCreate => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");

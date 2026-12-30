@@ -66,6 +66,7 @@ struct Slot {
     allowed_tickers: Vec<AllowedTicker>,
     max_qty_lots: u32,
     max_loss: Option<String>,
+    order_ids: Vec<String>,
     child: Option<Child>,
     stdin: Option<Arc<AsyncMutex<ChildStdin>>>,
     stop: Option<oneshot::Sender<()>>,
@@ -96,6 +97,7 @@ impl RobotHost {
                 allowed_tickers: Vec::new(),
                 max_qty_lots: 1,
                 max_loss: None,
+                order_ids: Vec::new(),
                 child: None,
                 stdin: None,
                 stop: None,
@@ -276,6 +278,46 @@ impl RobotHost {
             .get(robot_id)
             .map(|slot| slot.robot_enabled)
             .unwrap_or(false)
+    }
+
+    pub fn remember_order(&self, robot_id: &str, order_id: &str) {
+        let order_id = order_id.trim();
+        if order_id.is_empty() {
+            return;
+        }
+        let mut inner = self.lock();
+        if let Some(slot) = inner.slots.get_mut(robot_id) {
+            if !slot.order_ids.iter().any(|known| known == order_id) {
+                slot.order_ids.push(order_id.to_string());
+            }
+        }
+    }
+
+    pub fn take_orders(&self, robot_id: &str) -> Vec<String> {
+        let mut inner = self.lock();
+        inner
+            .slots
+            .get_mut(robot_id)
+            .map(|slot| std::mem::take(&mut slot.order_ids))
+            .unwrap_or_default()
+    }
+
+    pub fn disable(&self, robot_id: &str) {
+        let mut inner = self.lock();
+        if let Some(slot) = inner.slots.get_mut(robot_id) {
+            slot.robot_enabled = false;
+        }
+    }
+
+    pub fn robot_ids(&self) -> Vec<String> {
+        self.lock().slots.keys().cloned().collect()
+    }
+
+    pub fn account_key(&self, robot_id: &str) -> Option<String> {
+        self.lock()
+            .slots
+            .get(robot_id)
+            .and_then(|slot| slot.account_key.clone())
     }
 
     pub fn limits(&self, robot_id: &str) -> Result<RobotLimits, ApiError> {

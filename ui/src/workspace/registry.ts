@@ -24,6 +24,7 @@ export const WIDGET_IDS = [
   "W-risk",
   "W-robots",
   "W-robot-config",
+  "W-kill",
 ] as const;
 
 export type WidgetId = (typeof WIDGET_IDS)[number];
@@ -221,6 +222,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     allowMultiple: true,
     minWidth: 280,
     minHeight: 240,
+  },
+  "W-kill": {
+    id: "W-kill",
+    title: "Стоп роботов",
+    description: "Одна кнопка останавливает всех роботов",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 220,
+    minHeight: 80,
   },
 };
 

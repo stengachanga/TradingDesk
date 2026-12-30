@@ -75,6 +75,7 @@ import {
   RiskWidget,
   RobotsWidget,
   RobotConfigWidget,
+  KillWidget,
   CardWidget,
   ChartWidget,
   HotkeysWidget,
@@ -111,6 +112,7 @@ const components = {
   "W-risk": RiskWidget,
   "W-robots": RobotsWidget,
   "W-robot-config": RobotConfigWidget,
+  "W-kill": KillWidget,
 };
 
 const SAVE_DEBOUNCE_MS = 400;
