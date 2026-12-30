@@ -23,6 +23,7 @@ export const WIDGET_IDS = [
   "W-pnl-attribution",
   "W-risk",
   "W-robots",
+  "W-robot-config",
 ] as const;
 
 export type WidgetId = (typeof WIDGET_IDS)[number];
@@ -211,6 +212,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     allowMultiple: true,
     minWidth: 280,
     minHeight: 120,
+  },
+  "W-robot-config": {
+    id: "W-robot-config",
+    title: "Настройка робота",
+    description: "Белый список, maxQtyLots, maxLoss и тумблер robotEnabled",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 280,
+    minHeight: 240,
   },
 };
 

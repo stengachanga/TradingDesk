@@ -74,6 +74,7 @@ import {
   PnlAttributionWidget,
   RiskWidget,
   RobotsWidget,
+  RobotConfigWidget,
   CardWidget,
   ChartWidget,
   HotkeysWidget,
@@ -109,6 +110,7 @@ const components = {
   "W-pnl-attribution": PnlAttributionWidget,
   "W-risk": RiskWidget,
   "W-robots": RobotsWidget,
+  "W-robot-config": RobotConfigWidget,
 };
 
 const SAVE_DEBOUNCE_MS = 400;

@@ -40,6 +40,8 @@ async fn robot_list_starts_stopped_without_a_token() {
     assert_eq!(list["items"][0]["name"], "Сайдкар");
     assert_eq!(list["items"][0]["status"], "stopped");
     assert_eq!(list["items"][0]["robotEnabled"], false);
+    assert_eq!(list["items"][0]["maxQtyLots"], 1);
+    assert_eq!(list["items"][0]["allowedTickers"], json!([]));
     assert!(list["items"][0]["accountKey"].is_null());
     let text = list.to_string();
     assert!(!text.to_ascii_lowercase().contains("token"));
@@ -128,6 +130,81 @@ async fn sidecar_start_stop_and_crash_do_not_need_live() {
     assert_eq!(backend.robots_json()["items"][0]["status"], "stopped");
     // The backend is still usable after the sidecar exits.
     assert_eq!(backend.robots_json()["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn robot_order_outside_whitelist_or_over_max_qty_is_rejected() {
+    let backend = ready_backend();
+    let session = desk_robots::RobotSession {
+        robot_id: "sidecar".into(),
+        account_key: ACCOUNT.into(),
+        robot_enabled: false,
+    };
+    let outside = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "270.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(outside.code, ErrorCode::Rejected);
+
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "allowedTickers": [{ "ticker": "sber", "venue": "moex" }],
+                "maxQtyLots": 1,
+                "robotEnabled": false,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let too_big = backend
+        .robot_engine_call(
+            &session,
+            "place",
+            json!({
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "qtyLots": 2,
+                "price": "270.00",
+                "dryRun": true,
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(too_big.code, ErrorCode::Rejected);
+
+    let other = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "GAZP",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "150.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, ErrorCode::Rejected);
+
+    let listed = backend.robots_json();
+    assert_eq!(listed["items"][0]["allowedTickers"][0]["ticker"], "SBER");
+    assert_eq!(listed["items"][0]["allowedTickers"][0]["venue"], "MOEX");
+    assert!(!listed.to_string().to_ascii_lowercase().contains("token"));
 }
 
 #[tokio::test]
