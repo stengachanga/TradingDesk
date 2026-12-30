@@ -1137,6 +1137,7 @@ KLineChart подключаем только если на канве нужны
 | 4 | P4-1–P4-5 | W-robots, W-robot-config, W-kill, W-robot-log | Сокет стратегии к брокеру |
 | 5 | P5-1–P5-4 | W-broker | Форк сервера QUIK/TRANSAQ |
 | 6 | P6-1–P6-3 | W-backtest | Nautilus внутри default-сборки |
+| 7 | S1–S9 (план, раздел «Фаза 7») | W-source-compare | Начинать без явного запроса владельца |
 
 ---
 
