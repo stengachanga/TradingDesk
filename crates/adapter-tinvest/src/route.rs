@@ -20,15 +20,19 @@ pub enum FeedRoute {
     Candles {
         ticker: String,
         interval: String,
+        venue: Option<String>,
+        account_key: Option<String>,
     },
     Instrument {
         ticker: String,
         venue: Option<String>,
+        account_key: Option<String>,
     },
     OrderBook {
         ticker: String,
         venue: Option<String>,
         depth: i32,
+        account_key: Option<String>,
     },
     InstrumentSearch {
         query: Option<String>,
@@ -37,6 +41,7 @@ pub enum FeedRoute {
         venue: Option<String>,
         kind: Option<String>,
         limit: Option<usize>,
+        account_key: Option<String>,
     },
     Preview,
     Place,
@@ -106,10 +111,13 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("GET" | "HEAD", "/api/candles") => FeedRoute::Candles {
             ticker: query_value(query, "ticker").unwrap_or_default(),
             interval: query_value(query, "interval").unwrap_or_else(|| "D".into()),
+            venue: query_value(query, "venue").filter(|v| !v.is_empty()),
+            account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),
         },
         ("GET" | "HEAD", "/api/instrument") => FeedRoute::Instrument {
             ticker: query_value(query, "ticker").unwrap_or_default(),
             venue: query_value(query, "venue").filter(|v| !v.is_empty()),
+            account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),
         },
         ("GET" | "HEAD", "/api/orderbook") => {
             let depth = query_value(query, "depth")
@@ -120,6 +128,7 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
                 ticker: query_value(query, "ticker").unwrap_or_default(),
                 venue: query_value(query, "venue").filter(|v| !v.is_empty()),
                 depth,
+                account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),
             }
         }
         ("GET" | "HEAD", "/api/instruments/search") => FeedRoute::InstrumentSearch {
@@ -131,6 +140,7 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
             venue: query_value(query, "venue").filter(|v| !v.is_empty()),
             kind: query_value(query, "kind").filter(|v| !v.is_empty()),
             limit: query_value(query, "limit").and_then(|v| v.parse::<usize>().ok()),
+            account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),
         },
         ("POST", "/api/preview") => FeedRoute::Preview,
         ("POST", "/api/place") => FeedRoute::Place,
@@ -328,6 +338,7 @@ mod tests {
                 venue: Some("MOEX".into()),
                 kind: Some("share".into()),
                 limit: Some(25),
+                account_key: None,
             }
         );
         assert_eq!(
@@ -335,6 +346,7 @@ mod tests {
             FeedRoute::Instrument {
                 ticker: "SBER".into(),
                 venue: Some("MOEX".into()),
+                account_key: None,
             }
         );
         assert_eq!(
@@ -351,6 +363,8 @@ mod tests {
             FeedRoute::Candles {
                 ticker: "SBER".into(),
                 interval: "D".into(),
+                venue: None,
+                account_key: None,
             }
         );
     }
@@ -363,6 +377,7 @@ mod tests {
                 ticker: "SBER".into(),
                 venue: Some("MOEX".into()),
                 depth: 10,
+                account_key: None,
             }
         );
         assert_eq!(
@@ -371,6 +386,7 @@ mod tests {
                 ticker: "SBER".into(),
                 venue: None,
                 depth: 25,
+                account_key: None,
             }
         );
         assert_eq!(

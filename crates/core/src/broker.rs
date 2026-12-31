@@ -81,8 +81,12 @@ impl BrokerId {
     }
 
     /// Brokers that already have a working adapter in this build.
+    /// TRANSAQ is ready on Windows; QUIK stays unconnected until P5-3.
     pub const fn adapter_ready(self) -> bool {
-        matches!(self, Self::TInvest | Self::Finam | Self::Alor)
+        matches!(
+            self,
+            Self::TInvest | Self::Finam | Self::Alor | Self::Transaq
+        )
     }
 
     /// TRANSAQ and QUIK are Windows-only clients.
@@ -1502,6 +1506,12 @@ mod tests {
             .iter()
             .any(|item| item.broker_id == BrokerId::TInvest && item.available));
         let windows = broker_catalog("windows");
+        let transaq_win = windows
+            .iter()
+            .find(|item| item.broker_id == BrokerId::Transaq)
+            .unwrap();
+        assert!(transaq_win.available);
+        assert_eq!(transaq_win.reason, None);
         let quik = windows
             .iter()
             .find(|item| item.broker_id == BrokerId::Quik)

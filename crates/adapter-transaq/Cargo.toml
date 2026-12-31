@@ -1,0 +1,16 @@
+[package]
+name = "desk-adapter-transaq"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "TRANSAQ adapter (P5-2): TXmlConnector.dll on Windows, ticker+venue mapping. The DLL is not shipped."
+
+[dependencies]
+desk-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

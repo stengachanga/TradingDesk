@@ -68,10 +68,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             loop {
                 match market_rx.recv().await {
                     Ok(MarketStreamEvent::Orderbook(snapshot)) => {
-                        hub_backend
-                            .windows
-                            .quotes
-                            .publish("orderbook", serde_json::to_value(snapshot).unwrap_or_default());
+                        hub_backend.windows.quotes.publish(
+                            "orderbook",
+                            serde_json::to_value(snapshot).unwrap_or_default(),
+                        );
                     }
                     Ok(MarketStreamEvent::Trade(print)) => {
                         hub_backend
@@ -265,17 +265,52 @@ async fn handle(
             };
             respond(&mut socket, result).await
         }
-        FeedRoute::Candles { ticker, interval } => {
-            write_candles(&mut socket, &ticker, &interval).await
+        FeedRoute::Candles {
+            ticker,
+            interval,
+            venue,
+            account_key,
+        } => {
+            write_candles(
+                &mut socket,
+                &backend,
+                &ticker,
+                &interval,
+                venue.as_deref(),
+                account_key.as_deref(),
+            )
+            .await
         }
-        FeedRoute::Instrument { ticker, venue } => {
-            write_instrument(&mut socket, &ticker, venue.as_deref()).await
+        FeedRoute::Instrument {
+            ticker,
+            venue,
+            account_key,
+        } => {
+            write_instrument(
+                &mut socket,
+                &backend,
+                &ticker,
+                venue.as_deref(),
+                account_key.as_deref(),
+            )
+            .await
         }
         FeedRoute::OrderBook {
             ticker,
             venue,
             depth,
-        } => write_orderbook(&mut socket, &ticker, venue.as_deref(), depth).await,
+            account_key,
+        } => {
+            write_orderbook(
+                &mut socket,
+                &backend,
+                &ticker,
+                venue.as_deref(),
+                depth,
+                account_key.as_deref(),
+            )
+            .await
+        }
         FeedRoute::InstrumentSearch {
             query,
             ticker,
@@ -283,7 +318,23 @@ async fn handle(
             venue,
             kind,
             limit,
-        } => write_instrument_search(&mut socket, query, ticker, isin, venue, kind, limit).await,
+            account_key,
+        } => {
+            write_instrument_search(
+                &mut socket,
+                &backend,
+                InstrumentSearchWrite {
+                    query,
+                    ticker,
+                    isin,
+                    venue,
+                    kind_raw: kind,
+                    limit,
+                    account_key,
+                },
+            )
+            .await
+        }
         FeedRoute::Status => {
             let body = serde_json::json!({
                 "liveTrading": sandbox_live_opt_in(),
@@ -417,13 +468,29 @@ async fn write_orders(
 
 async fn write_candles(
     socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
     ticker: &str,
     interval: &str,
+    venue: Option<&str>,
+    account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
     if ticker.trim().is_empty() {
         let err = ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер для свечей.")
             .with_detail("operation", "get_candles");
         return write_api_error(socket, &err).await;
+    }
+    match backend.transaq_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend
+                    .transaq_candles(&adapter, ticker, venue, interval)
+                    .await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
     }
     match load_candles(ticker, interval).await {
         Ok(bars) => {
@@ -440,10 +507,25 @@ async fn write_candles(
 
 async fn write_orderbook(
     socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
     ticker: &str,
     venue: Option<&str>,
     depth: i32,
+    account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
+    match backend.transaq_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend
+                    .transaq_orderbook(&adapter, ticker, venue, depth)
+                    .await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     if ticker.trim().is_empty() {
         let err = ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер для стакана.")
             .with_detail("operation", "get_orderbook");
@@ -470,9 +552,22 @@ async fn write_orderbook(
 
 async fn write_instrument(
     socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
     ticker: &str,
     venue: Option<&str>,
+    account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
+    match backend.transaq_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend.transaq_instrument(&adapter, ticker, venue).await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match load_instrument_card(ticker, venue).await {
         Ok(card) => {
             write_status(
@@ -492,15 +587,39 @@ async fn write_instrument(
     }
 }
 
-async fn write_instrument_search(
-    socket: &mut tokio::net::TcpStream,
+struct InstrumentSearchWrite {
     query: Option<String>,
     ticker: Option<String>,
     isin: Option<String>,
     venue: Option<String>,
     kind_raw: Option<String>,
     limit: Option<usize>,
+    account_key: Option<String>,
+}
+
+async fn write_instrument_search(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    request: InstrumentSearchWrite,
 ) -> Result<(), std::io::Error> {
+    let InstrumentSearchWrite {
+        query,
+        ticker,
+        isin,
+        venue,
+        kind_raw,
+        limit,
+        account_key,
+    } = request;
+    let account_key = account_key.as_deref();
+    match backend.transaq_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            let q = query.clone().or(ticker.clone()).unwrap_or_default();
+            return respond(socket, backend.transaq_search(&adapter, &q, limit).await).await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     let kind = match kind_raw.as_deref() {
         Some(raw) => match parse_instrument_kind(raw) {
             Some(parsed) => Some(parsed),

@@ -8,6 +8,7 @@
 pub mod analytics;
 pub mod quote_hub;
 pub mod robots;
+mod transaq;
 pub mod window_layout;
 
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ use desk_adapter_tinvest::{
     list_sandbox_orders, load_sandbox_portfolio, load_sandbox_token, load_share,
     place_sandbox_limit_on_account, with_sandbox_token, SandboxOrder,
 };
+use desk_adapter_transaq::TransaqAdapter;
 use desk_core::{
     preview_limit_order_with_side, verify_preview_binding, AccountKey, AccountMode, ApiError,
     BrokerId, DecimalString, ErrorCode, PreviewBinding, Side,
@@ -42,6 +44,8 @@ pub struct DeskBackend {
     finam: Mutex<HashMap<String, (u64, String, Arc<FinamAdapter>)>>,
     /// Alor adapters per connection (V2-8): keep the JWT cache and circuit breaker.
     alor: Mutex<HashMap<String, (u64, String, Arc<AlorAdapter>)>>,
+    /// TRANSAQ sessions per connection (P5-2).
+    transaq: Mutex<HashMap<String, (u64, String, Arc<TransaqAdapter>)>>,
     /// Local SQLite WAL analytics history (V2-6), same desk.sqlite as the order journal.
     pub analytics: analytics::AnalyticsService,
     /// Isolated robot processes (P4-1). Shared by the feed after `bind_robot_engine`.
@@ -120,6 +124,7 @@ impl DeskBackend {
             windows: quote_hub::WindowHub::new(),
             finam: Mutex::new(HashMap::new()),
             alor: Mutex::new(HashMap::new()),
+            transaq: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::open_default(),
             robots: Arc::new(desk_robots::RobotHost::new()),
             robot_costs: Mutex::new(HashMap::new()),
@@ -135,6 +140,7 @@ impl DeskBackend {
             windows: quote_hub::WindowHub::new(),
             finam: Mutex::new(HashMap::new()),
             alor: Mutex::new(HashMap::new()),
+            transaq: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::memory(),
             robots: Arc::new(desk_robots::RobotHost::new()),
             robot_costs: Mutex::new(HashMap::new()),
@@ -174,6 +180,7 @@ impl DeskBackend {
         let env_name = match broker {
             "finam" => desk_adapter_finam::FINAM_TOKEN_ENV,
             "alor" => desk_adapter_alor::ALOR_TOKEN_ENV,
+            "transaq" => desk_adapter_transaq::TRANSAQ_PASSWORD_ENV,
             _ => return,
         };
         let present = std::env::var(env_name)
@@ -244,6 +251,10 @@ impl DeskBackend {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(connection_id.trim());
+        self.transaq
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(connection_id.trim());
         Ok(json!({ "ok": true }))
     }
 
@@ -270,6 +281,17 @@ impl DeskBackend {
             .is_some_and(|c| c.broker_id == BrokerId::Alor)
         {
             if let Ok(value) = std::env::var(desk_adapter_alor::ALOR_TOKEN_ENV) {
+                if !value.trim().is_empty() {
+                    return Ok(value.trim().to_string());
+                }
+            }
+        }
+        if self
+            .manager
+            .get(connection_id)
+            .is_some_and(|c| c.broker_id == BrokerId::Transaq)
+        {
+            if let Ok(value) = std::env::var(desk_adapter_transaq::TRANSAQ_PASSWORD_ENV) {
                 if !value.trim().is_empty() {
                     return Ok(value.trim().to_string());
                 }
@@ -420,6 +442,18 @@ impl DeskBackend {
                 }));
                 continue;
             };
+            if conn.broker_id == BrokerId::Transaq {
+                match self.transaq_accounts(&connection_id).await {
+                    Ok(rows) => items.extend(rows),
+                    Err(api) => errors.push(json!({
+                        "connectionId": connection_id,
+                        "brokerId": "transaq",
+                        "code": api.code,
+                        "message": api.message,
+                    })),
+                }
+                continue;
+            }
             if conn.broker_id == BrokerId::Alor {
                 match self.alor_accounts(&connection_id).await {
                     Ok(rows) => items.extend(rows),
@@ -571,6 +605,11 @@ impl DeskBackend {
         legacy_account_id: Option<&str>,
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
+        if self.broker_of(&target.connection_id) == Some(BrokerId::Transaq) {
+            return self
+                .transaq_portfolio(&target.connection_id, target.account_id.as_deref())
+                .await;
+        }
         if self.broker_of(&target.connection_id) == Some(BrokerId::Alor) {
             return self.alor_portfolio(&target).await;
         }
@@ -764,6 +803,11 @@ impl DeskBackend {
         session: &(dyn Fn(Vec<SandboxOrder>, Option<&str>) -> Vec<SandboxOrder> + Sync),
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
+        if self.broker_of(&target.connection_id) == Some(BrokerId::Transaq) {
+            return self
+                .transaq_orders(&target.connection_id, target.account_id.as_deref())
+                .await;
+        }
         if self.broker_of(&target.connection_id) == Some(BrokerId::Alor) {
             return self.alor_orders(&target).await;
         }
@@ -973,6 +1017,12 @@ impl DeskBackend {
             );
         }
         let (account_key, token) = self.preview_account(key.as_ref()).await?;
+        if account_key.broker_id() == BrokerId::Transaq {
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self
+                .transaq_preview(&account_key, &ticker, venue, side, qty_lots, &price)
+                .await;
+        }
         if account_key.broker_id() == BrokerId::Alor {
             let venue = body.get("venue").and_then(|v| v.as_str());
             return self
@@ -1256,6 +1306,13 @@ impl DeskBackend {
             .unwrap_or("")
             .to_string();
         let account_id = key.account_id().to_string();
+        if key.broker_id() == BrokerId::Transaq {
+            let _ = token;
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self
+                .transaq_place(&key, &ticker, venue, side, qty_lots, &price)
+                .await;
+        }
         if key.broker_id() == BrokerId::Alor {
             let _ = token;
             let venue = body.get("venue").and_then(|v| v.as_str());
@@ -1451,6 +1508,10 @@ impl DeskBackend {
             );
         }
         before(&order_id);
+        if key.broker_id() == BrokerId::Transaq {
+            let _ = (token, live);
+            return self.transaq_cancel(&key, &order_id).await;
+        }
         if key.broker_id() == BrokerId::Alor {
             let _ = (token, live);
             let adapter = self.alor_adapter(key.connection_id().as_str())?;

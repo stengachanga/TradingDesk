@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
-import { activeAccount, useAccountState } from "@/lib/accounts";
+import { activeAccount, transaqAccountKey, useAccountState } from "@/lib/accounts";
 import type { ApiErrorEnvelope } from "@/lib/errors";
 import { extractApiError, isApiErrorBody } from "@/lib/errors";
 import {
@@ -53,7 +53,12 @@ export function DomLadder({ ticker, venue }: Props) {
 
     const load = async () => {
       fetching = true;
-      const result = await fetchOrderBook(ticker, venue, depth);
+      const result = await fetchOrderBook(
+        ticker,
+        venue,
+        depth,
+        transaqAccountKey(accountKey),
+      );
       fetching = false;
       if (disposed) return;
       if ("error" in result) {
@@ -95,7 +100,7 @@ export function DomLadder({ ticker, venue }: Props) {
       if (timer !== null) window.clearTimeout(timer);
       window.removeEventListener("desk-orderbook", onFrame);
     };
-  }, [depth, key, ticker, venue]);
+  }, [depth, key, ticker, venue, accountKey]);
 
   const rows = useMemo(() => {
     if (!book) return [];

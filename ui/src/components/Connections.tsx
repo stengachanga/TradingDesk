@@ -25,6 +25,7 @@ export function Connections() {
   const [endpoint, setEndpoint] = useState("");
   const [authEndpoint, setAuthEndpoint] = useState("");
   const [alorContour, setAlorContour] = useState<AlorContour>("sandbox");
+  const [dllPath, setDllPath] = useState("");
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
   const [pending, setPending] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -263,6 +264,8 @@ export function Connections() {
               endpoint,
               mode: alorContour,
               authEndpoint,
+              hostPort: brokerId === "transaq" ? endpoint : undefined,
+              dllPath: brokerId === "transaq" ? dllPath : undefined,
             }),
           ).then((ok) => {
             if (ok) {
@@ -273,6 +276,7 @@ export function Connections() {
               setClientId("");
               setEndpoint("");
               setAuthEndpoint("");
+              setDllPath("");
             }
           });
         }}
@@ -280,7 +284,15 @@ export function Connections() {
         <select
           aria-label="Брокер подключения"
           value={brokerId}
-          onChange={(e) => setBrokerId(e.target.value as BrokerChoice)}
+          onChange={(e) => {
+            setBrokerId(e.target.value as BrokerChoice);
+            setToken("");
+            setClientId("");
+            setEndpoint("");
+            setAuthEndpoint("");
+            setDllPath("");
+            setError(null);
+          }}
           className="h-7 shrink-0 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-1"
         >
           {BROKER_CHOICES.map((b) => (
@@ -310,7 +322,9 @@ export function Connections() {
               ? "Секретный токен Финама"
               : brokerId === "alor"
                 ? "Refresh-токен Алора"
-                : "Токен (в хранилище секретов)"
+                : brokerId === "transaq"
+                  ? "Пароль TRANSAQ"
+                  : "Токен (в хранилище секретов)"
           }
           type="password"
           autoComplete="off"
@@ -352,6 +366,31 @@ export function Connections() {
             />
           </>
         )}
+        {brokerId === "transaq" && (
+          <>
+            <input
+              aria-label="Логин TRANSAQ"
+              placeholder="Логин"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              className="h-7 shrink-0 w-28 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+            <input
+              aria-label="Сервер TRANSAQ"
+              placeholder="host:port"
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+              className="h-7 shrink-0 w-40 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+            <input
+              aria-label="Путь к TXmlConnector.dll"
+              placeholder="Путь к TXmlConnector.dll"
+              value={dllPath}
+              onChange={(e) => setDllPath(e.target.value)}
+              className="h-7 shrink-0 w-52 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+          </>
+        )}
         {brokerId === "finam" && (
           <>
             <input
@@ -375,7 +414,13 @@ export function Connections() {
           disabled={pending || !connectionId.trim()}
           className="h-7 shrink-0 rounded-sm bg-[var(--color-panel-2)] px-2 disabled:opacity-50"
         >
-          {brokerId === "finam" ? "Добавить Финам" : brokerId === "alor" ? "Добавить Алор" : "Добавить sandbox"}
+          {brokerId === "finam"
+            ? "Добавить Финам"
+            : brokerId === "alor"
+              ? "Добавить Алор"
+              : brokerId === "transaq"
+                ? "Добавить TRANSAQ"
+                : "Добавить sandbox"}
         </button>
       </form>
     </div>
