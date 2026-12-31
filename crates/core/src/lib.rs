@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 mod broker;
 mod error;
 mod model;
+pub mod conformance;
 mod preview;
 
 pub use broker::*;
