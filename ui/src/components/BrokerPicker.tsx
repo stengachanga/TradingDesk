@@ -1,17 +1,11 @@
 import { useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
-
-type BrokerRow = {
-  brokerId: string;
-  name: string;
-  available: boolean;
-  reason?: string | null;
-};
+import { formatBrokerStatus, type BrokerCatalogRow } from "@/lib/widget-helpers";
 
 /** W-broker: adapter list. Unavailable brokers stay visible with a reason and no action. */
 export function BrokerPicker() {
-  const [items, setItems] = useState<BrokerRow[]>([]);
+  const [items, setItems] = useState<BrokerCatalogRow[]>([]);
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
 
   async function refresh() {
@@ -23,7 +17,7 @@ export function BrokerPicker() {
         setError(extractApiError(data, "Unavailable", "Список брокеров недоступен."));
         return;
       }
-      const rows = (data as { items?: BrokerRow[] }).items ?? [];
+      const rows = (data as { items?: BrokerCatalogRow[] }).items ?? [];
       setItems(rows);
     } catch {
       setError({
@@ -60,7 +54,7 @@ export function BrokerPicker() {
             <tr key={item.brokerId} className="border-b border-[var(--color-line)]">
               <td className="px-3 py-1.5">{item.name}</td>
               <td className="px-3 py-1.5 text-[var(--color-muted)]">
-                {item.available ? "доступен" : (item.reason ?? "недоступен")}
+                {formatBrokerStatus(item)}
               </td>
             </tr>
           ))}
