@@ -46,6 +46,8 @@ pub struct DeskBackend {
     pub analytics: analytics::AnalyticsService,
     /// Isolated robot processes (P4-1). Shared by the feed after `bind_robot_engine`.
     pub robots: Arc<desk_robots::RobotHost>,
+    /// Average entry prices rebuilt from account operations for the `maxLoss` check.
+    robot_costs: Mutex<HashMap<String, robots::CostCache>>,
 }
 
 /// Parse an optional accountKey from JSON: string or object, empty = None.
@@ -120,6 +122,7 @@ impl DeskBackend {
             alor: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::open_default(),
             robots: Arc::new(desk_robots::RobotHost::new()),
+            robot_costs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -134,6 +137,7 @@ impl DeskBackend {
             alor: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::memory(),
             robots: Arc::new(desk_robots::RobotHost::new()),
+            robot_costs: Mutex::new(HashMap::new()),
         }
     }
 
