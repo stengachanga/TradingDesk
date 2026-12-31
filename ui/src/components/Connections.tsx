@@ -12,6 +12,7 @@ import {
   tokenSourceLabel,
   useAccountState,
 } from "@/lib/accounts";
+import { notifyBrokerConnected, requestMarketDataNotice } from "@/lib/market-data-notice";
 
 /** W-connections: named broker connections, token status and per-connection live opt-in. */
 export function Connections() {
@@ -68,13 +69,23 @@ export function Connections() {
         <span className="font-semibold uppercase tracking-[0.14em] text-[var(--color-muted)]">
           Подключения
         </span>
-        <button
-          type="button"
-          className="rounded-sm border border-[var(--color-line)] px-2 py-0.5 hover:border-[var(--color-accent)]"
-          onClick={() => void refreshAccounts()}
-        >
-          Обновить
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="market-data-notice-open"
+            className="rounded-sm border border-[var(--color-line)] px-2 py-0.5 hover:border-[var(--color-accent)]"
+            onClick={() => requestMarketDataNotice()}
+          >
+            Рыночные данные
+          </button>
+          <button
+            type="button"
+            className="rounded-sm border border-[var(--color-line)] px-2 py-0.5 hover:border-[var(--color-accent)]"
+            onClick={() => void refreshAccounts()}
+          >
+            Обновить
+          </button>
+        </div>
       </div>
       {error && <ErrorBanner error={error} className="m-2 rounded-sm border" />}
       <table className="w-full">
@@ -255,6 +266,7 @@ export function Connections() {
             }),
           ).then((ok) => {
             if (ok) {
+              notifyBrokerConnected();
               setConnectionId("");
               setLabel("");
               setToken("");

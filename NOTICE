@@ -27,3 +27,7 @@ hand-rolled RSI.
 The file russian_trusted_root_ca.pem is the public Russian Trusted Root CA
 (The Ministry of Digital Development and Communications). The adapter uses
 it only to verify the T-Invest hosts.
+
+Рыночные данные в состав продукта не входят. Данные, которые показывает приложение,
+пользователь получает от своего брокера или другого источника на условиях этого
+брокера и соответствующей биржи или площадки.

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusBar } from "@/components/StatusBar";
+import { MarketDataNotice } from "@/components/MarketDataNotice";
 import { TopBar } from "@/components/TopBar";
 import { refreshAccounts } from "@/lib/accounts";
 import { WorkspaceToolbar } from "@/components/WorkspaceToolbar";
@@ -323,6 +324,7 @@ export default function App() {
         onStatus={setWorkspace}
       />
       )}
+      {contextReady && <MarketDataNotice windowLabel={windowContext.label} />}
       <StatusBar status={{ ...status, liveTrading }} feed={feed} />
     </div>
   );
