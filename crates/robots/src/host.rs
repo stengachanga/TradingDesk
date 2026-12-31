@@ -219,7 +219,7 @@ impl RobotHost {
         }
 
         let bin = self.bin_path()?;
-        let mut command = Command::new(&bin);
+        let mut command = sidecar_command(&bin);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -803,5 +803,27 @@ fn robot_bin_name() -> &'static str {
         "desk-robot.exe"
     } else {
         "desk-robot"
+    }
+}
+
+fn sidecar_command(bin: &Path) -> Command {
+    if bin
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+    {
+        let mut command = Command::new(python_launcher());
+        command.arg(bin);
+        command
+    } else {
+        Command::new(bin)
+    }
+}
+
+fn python_launcher() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
     }
 }
