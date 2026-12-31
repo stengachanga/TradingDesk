@@ -66,10 +66,11 @@ fn transaq_connection_respects_os_availability_and_never_leaks_password() {
         assert_eq!(err.code, ErrorCode::AdapterUnavailable);
     }
 
-    let view = attach_transaq(&b, "tx-mock");
+    let b_mock = DeskBackend::in_memory(false);
+    let view = attach_transaq(&b_mock, "tx-mock");
     assert_eq!(view["connection"]["brokerId"], "transaq");
     assert_eq!(view["connection"]["liveEnabled"], false);
-    assert!(!b.connections_json().to_string().contains("tx-secret-password"));
+    assert!(!b_mock.connections_json().to_string().contains("tx-secret-password"));
 }
 
 #[tokio::test]
