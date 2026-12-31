@@ -23,6 +23,10 @@ pub struct MockState {
     pub missing_price_step: bool,
     /// Position unrealized PnL is a loss, for the robot maxLoss check.
     pub losing: bool,
+    /// Account has cash and no open positions.
+    pub empty_positions: bool,
+    /// Broker omitted unrealized PnL; average and current prices stay.
+    pub missing_pnl: bool,
 }
 
 #[derive(Clone)]
@@ -105,12 +109,23 @@ fn route(state: &mut MockState, method: &str, path: &str, auth: &str, body: &str
                         "status": "active",
                         "equity": { "value": "150000.50" },
                         "unrealized_profit": { "value": "120.5" },
-                        "positions": [
-                            { "symbol": "SBER@MISX", "quantity": { "value": "20" },
-                              "average_price": { "value": "270.10" }, "current_price": { "value": "273.97" },
-                              "current_price_currency": "RUB", "unrealized_pnl": { "value": if state.losing { "-150.00" } else { "77.4" } }, "daily_pnl": { "value": "1.2" } },
-                            { "symbol": "GAZP@MISX", "quantity": { "value": "0" } }
-                        ],
+                        "positions": if state.empty_positions {
+                            json!([])
+                        } else if state.missing_pnl {
+                            json!([
+                                { "symbol": "SBER@MISX", "quantity": { "value": "20" },
+                                  "average_price": { "value": "270.10" },
+                                  "current_price": { "value": if state.losing { "260.00" } else { "273.97" } },
+                                  "current_price_currency": "RUB", "daily_pnl": { "value": "1.2" } }
+                            ])
+                        } else {
+                            json!([
+                                { "symbol": "SBER@MISX", "quantity": { "value": "20" },
+                                  "average_price": { "value": "270.10" }, "current_price": { "value": "273.97" },
+                                  "current_price_currency": "RUB", "unrealized_pnl": { "value": if state.losing { "-150.00" } else { "77.4" } }, "daily_pnl": { "value": "1.2" } },
+                                { "symbol": "GAZP@MISX", "quantity": { "value": "0" } }
+                            ])
+                        },
                         "cash": [ { "currency_code": "RUB", "units": "100000", "nanos": 250000000 } ]
                     }),
                 );

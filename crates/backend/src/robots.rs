@@ -1,16 +1,33 @@
 //! Robot sidecar bridge (P4-1, P4-2). Calls stay inside the engine: preview, place, cancel.
 //! Preview and place outside `allowedTickers` or above `maxQtyLots` are `Rejected`.
-//! `maxLoss` is stored for the config widget; the kill path is P4-3.
+//! `maxLoss` stops the robot when the account loss reaches the configured limit.
 //! Live place or cancel still needs `robotEnabled` and the account live opt-in.
 //! Broker tokens are never copied into the sidecar.
 
-use std::sync::{Arc, Weak};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
-use desk_core::{ApiError, ErrorCode};
+use desk_core::{ApiError, BrokerId, BrokerOperation, ErrorCode, OperationsProvider};
 use desk_robots::{EngineBridge, EngineFuture, RobotSession};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 use crate::{parse_account_key_value, DeskBackend};
+
+const COST_RETRY: Duration = Duration::from_secs(30);
+
+struct CostCache {
+    fingerprint: String,
+    averages: HashMap<String, Decimal>,
+    fetched_at: Instant,
+    complete: bool,
+}
+
+fn cost_cache() -> &'static Mutex<HashMap<String, CostCache>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CostCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub struct BackendBridge {
     backend: Weak<DeskBackend>,
@@ -191,15 +208,72 @@ impl DeskBackend {
                 return Ok(());
             }
         };
-        let Some(expected) = account_expected_yield(&portfolio) else {
-            self.robots.set_loss_check(robot_id, "unavailable");
-            return Ok(());
+        let expected = match account_yield(&portfolio, None) {
+            AccountYield::Ready(value) => value,
+            AccountYield::NeedCosts => match self.yield_from_operations(&key, &portfolio).await {
+                Some(value) => value,
+                None => {
+                    self.robots.set_loss_check(robot_id, "unavailable");
+                    return Ok(());
+                }
+            },
+            AccountYield::Unavailable => {
+                self.robots.set_loss_check(robot_id, "unavailable");
+                return Ok(());
+            }
         };
         self.robots.set_loss_check(robot_id, "ok");
         if loss_reached(&expected, max_loss) {
             self.halt_robot(robot_id, "maxLoss").await?;
         }
         Ok(())
+    }
+
+    async fn yield_from_operations(
+        &self,
+        key: &desk_core::AccountKey,
+        portfolio: &Value,
+    ) -> Option<String> {
+        let fingerprint = cost_fingerprint(portfolio);
+        let cache_key = key.to_canonical_string();
+        if let Some(cached) = cached_averages(&cache_key, &fingerprint) {
+            return match account_yield(portfolio, Some(&cached)) {
+                AccountYield::Ready(value) => Some(value),
+                _ => None,
+            };
+        }
+        let operations = self.load_account_operations(key).await.ok()?;
+        let averages = average_costs(&operations);
+        let yielded = account_yield(portfolio, Some(&averages));
+        let complete = matches!(yielded, AccountYield::Ready(_));
+        store_averages(&cache_key, fingerprint, averages, complete);
+        match yielded {
+            AccountYield::Ready(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    async fn load_account_operations(
+        &self,
+        key: &desk_core::AccountKey,
+    ) -> Result<Vec<BrokerOperation>, ApiError> {
+        if key.broker_id() == BrokerId::TInvest {
+            let token = self.token_for(key.connection_id().as_str())?;
+            return desk_adapter_tinvest::with_sandbox_token(
+                token,
+                desk_adapter_tinvest::load_sandbox_operations(key, None),
+            )
+            .await;
+        }
+        if key.broker_id() == BrokerId::Alor {
+            return self
+                .alor_adapter(key.connection_id().as_str())?
+                .list_operations(key)
+                .await;
+        }
+        self.finam_adapter(key.connection_id().as_str())?
+            .list_operations(key)
+            .await
     }
 
     async fn halt_robot(&self, robot_id: &str, reason: &str) -> Result<Value, ApiError> {
@@ -484,31 +558,237 @@ impl DeskBackend {
     }
 }
 
-fn account_expected_yield(portfolio: &Value) -> Option<String> {
-    let positions = portfolio.get("positions")?.as_array()?;
-    let mut sum = rust_decimal::Decimal::ZERO;
-    let mut seen = false;
+enum AccountYield {
+    Ready(String),
+    NeedCosts,
+    Unavailable,
+}
+
+enum PositionYield {
+    Skip,
+    Known(Decimal),
+    NeedCost,
+}
+
+fn account_yield(portfolio: &Value, averages: Option<&HashMap<String, Decimal>>) -> AccountYield {
+    let Some(positions) = portfolio.get("positions").and_then(Value::as_array) else {
+        return AccountYield::Unavailable;
+    };
+    let mut sum = Decimal::ZERO;
+    let mut need_costs = false;
     for position in positions {
-        let Some(raw) = position.get("expectedYield").and_then(Value::as_str) else {
-            continue;
-        };
-        let Ok(value) = raw.parse::<rust_decimal::Decimal>() else {
-            continue;
-        };
-        sum += value;
-        seen = true;
+        match position_yield(position, averages) {
+            PositionYield::Skip => {}
+            PositionYield::Known(value) => sum += value,
+            PositionYield::NeedCost => need_costs = true,
+        }
     }
-    seen.then(|| sum.normalize().to_string())
+    if need_costs {
+        AccountYield::NeedCosts
+    } else {
+        AccountYield::Ready(sum.normalize().to_string())
+    }
+}
+
+fn position_yield(position: &Value, averages: Option<&HashMap<String, Decimal>>) -> PositionYield {
+    let qty = json_decimal(position.get("qty")).unwrap_or(Decimal::ZERO);
+    if qty.is_zero() {
+        return PositionYield::Skip;
+    }
+    if let Some(value) = json_decimal(position.get("expectedYield"))
+        .or_else(|| json_decimal(position.get("expectedYieldFifo")))
+    {
+        return PositionYield::Known(value);
+    }
+    if is_currency(position) {
+        return PositionYield::Known(Decimal::ZERO);
+    }
+    let current = json_decimal(position.get("currentPrice"));
+    let avg = nonzero_decimal(position.get("avgPrice"))
+        .or_else(|| nonzero_decimal(position.get("avgPriceFifo")))
+        .or_else(|| {
+            let ticker = position_ticker(position)?;
+            averages.and_then(|map| map.get(&ticker).copied())
+        });
+    match (current, avg) {
+        (Some(current), Some(avg)) => PositionYield::Known((current - avg) * qty),
+        _ => PositionYield::NeedCost,
+    }
+}
+
+fn is_currency(position: &Value) -> bool {
+    position
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("currency"))
+}
+
+fn position_ticker(position: &Value) -> Option<String> {
+    position
+        .get("ticker")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|ticker| !ticker.is_empty())
+        .map(|ticker| ticker.to_ascii_uppercase())
+}
+
+fn json_decimal(value: Option<&Value>) -> Option<Decimal> {
+    match value {
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                trimmed.parse().ok()
+            }
+        }
+        Some(Value::Number(raw)) => raw.to_string().parse().ok(),
+        _ => None,
+    }
+}
+
+fn nonzero_decimal(value: Option<&Value>) -> Option<Decimal> {
+    json_decimal(value).filter(|value| !value.is_zero())
+}
+
+fn cost_fingerprint(portfolio: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(positions) = portfolio.get("positions").and_then(Value::as_array) {
+        for position in positions {
+            if matches!(position_yield(position, None), PositionYield::NeedCost) {
+                let ticker = position_ticker(position).unwrap_or_default();
+                let qty = json_decimal(position.get("qty")).unwrap_or(Decimal::ZERO);
+                parts.push(format!("{ticker}:{qty}"));
+            }
+        }
+    }
+    parts.sort();
+    parts.join("|")
+}
+
+fn cached_averages(cache_key: &str, fingerprint: &str) -> Option<HashMap<String, Decimal>> {
+    let cache = cost_cache().lock().unwrap_or_else(|p| p.into_inner());
+    let entry = cache.get(cache_key)?;
+    if entry.fingerprint != fingerprint {
+        return None;
+    }
+    if entry.complete || entry.fetched_at.elapsed() < COST_RETRY {
+        Some(entry.averages.clone())
+    } else {
+        None
+    }
+}
+
+fn store_averages(
+    cache_key: &str,
+    fingerprint: String,
+    averages: HashMap<String, Decimal>,
+    complete: bool,
+) {
+    let mut cache = cost_cache().lock().unwrap_or_else(|p| p.into_inner());
+    cache.insert(
+        cache_key.to_string(),
+        CostCache {
+            fingerprint,
+            averages,
+            fetched_at: Instant::now(),
+            complete,
+        },
+    );
+}
+
+fn average_costs(operations: &[BrokerOperation]) -> HashMap<String, Decimal> {
+    let mut ordered: Vec<&BrokerOperation> = operations.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.time
+            .cmp(&b.time)
+            .then(a.operation_id.cmp(&b.operation_id))
+    });
+    let mut books: HashMap<String, (Decimal, Decimal)> = HashMap::new();
+    for op in ordered {
+        let signed = match op.kind.as_str() {
+            "buy" => Decimal::ONE,
+            "sell" => -Decimal::ONE,
+            _ => continue,
+        };
+        let ticker = op.ticker.trim();
+        if ticker.is_empty() {
+            continue;
+        }
+        let ticker = ticker.to_ascii_uppercase();
+        let Some(qty) = op
+            .quantity
+            .parse::<Decimal>()
+            .ok()
+            .filter(|qty| !qty.is_zero())
+        else {
+            continue;
+        };
+        let Some(price) = operation_price(op, qty) else {
+            continue;
+        };
+        let book = books
+            .entry(ticker)
+            .or_insert((Decimal::ZERO, Decimal::ZERO));
+        apply_fill(book, signed * qty.abs(), price);
+    }
+    books
+        .into_iter()
+        .filter_map(|(ticker, (qty, cost))| {
+            if qty.is_zero() {
+                None
+            } else {
+                Some((ticker, cost / qty.abs()))
+            }
+        })
+        .collect()
+}
+
+fn operation_price(op: &BrokerOperation, qty: Decimal) -> Option<Decimal> {
+    if let Some(price) = op
+        .price
+        .as_deref()
+        .and_then(|raw| raw.parse::<Decimal>().ok())
+        .filter(|price| !price.is_zero())
+    {
+        return Some(price);
+    }
+    let payment = op.payment.parse::<Decimal>().ok()?;
+    let qty = qty.abs();
+    if qty.is_zero() {
+        None
+    } else {
+        Some(payment.abs() / qty)
+    }
+}
+
+fn apply_fill(book: &mut (Decimal, Decimal), trade_qty: Decimal, price: Decimal) {
+    let (pos, cost) = book;
+    if pos.is_zero() || pos.is_sign_positive() == trade_qty.is_sign_positive() {
+        *cost += trade_qty.abs() * price;
+        *pos += trade_qty;
+        return;
+    }
+    let close = trade_qty.abs().min(pos.abs());
+    let remain = pos.abs() - close;
+    if pos.abs() > Decimal::ZERO {
+        *cost *= remain / pos.abs();
+    }
+    *pos += trade_qty;
+    let leftover = trade_qty.abs() - close;
+    if leftover > Decimal::ZERO {
+        *cost = leftover * price;
+    }
 }
 
 fn loss_reached(expected_yield: &str, max_loss: &str) -> bool {
-    let Ok(expected) = expected_yield.parse::<rust_decimal::Decimal>() else {
+    let Ok(expected) = expected_yield.parse::<Decimal>() else {
         return false;
     };
-    let Ok(limit) = max_loss.parse::<rust_decimal::Decimal>() else {
+    let Ok(limit) = max_loss.parse::<Decimal>() else {
         return false;
     };
-    expected < rust_decimal::Decimal::ZERO && -expected >= limit
+    expected < Decimal::ZERO && -expected >= limit
 }
 
 fn parse_robot_body(body: &str) -> Result<Value, ApiError> {
@@ -528,4 +808,126 @@ fn parse_robot_body(body: &str) -> Result<Value, ApiError> {
         ));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desk_core::AccountKey;
+    use serde_json::json;
+
+    fn ready_sum(portfolio: &Value) -> String {
+        match account_yield(portfolio, None) {
+            AccountYield::Ready(value) => value,
+            AccountYield::NeedCosts => panic!("expected a complete yield"),
+            AccountYield::Unavailable => panic!("expected positions"),
+        }
+    }
+
+    #[test]
+    fn empty_portfolio_is_zero_loss() {
+        assert_eq!(ready_sum(&json!({ "positions": [] })), "0");
+    }
+
+    #[test]
+    fn missing_expected_yield_uses_prices() {
+        let portfolio = json!({
+            "positions": [
+                {
+                    "ticker": "RUB",
+                    "kind": "currency",
+                    "qty": "100000",
+                    "expectedYield": null
+                },
+                {
+                    "ticker": "LKOH",
+                    "kind": "share",
+                    "qty": "2",
+                    "avgPrice": "7000",
+                    "currentPrice": "6900",
+                    "expectedYield": null
+                }
+            ]
+        });
+        assert_eq!(ready_sum(&portfolio), "-200");
+        assert!(loss_reached("-200", "0.01"));
+    }
+
+    #[test]
+    fn missing_prices_need_operations_cost() {
+        let portfolio = json!({
+            "positions": [{
+                "ticker": "LKOH",
+                "kind": "share",
+                "qty": "2",
+                "currentPrice": "6900",
+                "expectedYield": null,
+                "avgPrice": null
+            }]
+        });
+        assert!(matches!(
+            account_yield(&portfolio, None),
+            AccountYield::NeedCosts
+        ));
+        let mut averages = HashMap::new();
+        averages.insert("LKOH".into(), Decimal::from(7000));
+        match account_yield(&portfolio, Some(&averages)) {
+            AccountYield::Ready(value) => assert_eq!(value, "-200"),
+            _ => panic!("operations average should complete the yield"),
+        }
+    }
+
+    #[test]
+    fn average_costs_from_buy_and_partial_sell() {
+        let key = AccountKey::parse("tinvest-sandbox-default:tinvest:acc-1").unwrap();
+        let ops = vec![
+            op(
+                &key,
+                "1",
+                "2026-12-30T10:00:00Z",
+                "buy",
+                "LKOH",
+                "2",
+                "7000",
+            ),
+            op(
+                &key,
+                "2",
+                "2026-12-30T11:00:00Z",
+                "sell",
+                "LKOH",
+                "1",
+                "7100",
+            ),
+        ];
+        let averages = average_costs(&ops);
+        assert_eq!(averages.get("LKOH").copied(), Some(Decimal::from(7000)));
+    }
+
+    fn op(
+        key: &AccountKey,
+        id: &str,
+        time: &str,
+        kind: &str,
+        ticker: &str,
+        quantity: &str,
+        price: &str,
+    ) -> BrokerOperation {
+        BrokerOperation {
+            operation_id: id.into(),
+            account_key: key.clone(),
+            kind: kind.into(),
+            time: time.into(),
+            broker_type: kind.into(),
+            currency: "RUB".into(),
+            payment: "0".into(),
+            price: Some(price.into()),
+            commission: None,
+            quantity: quantity.into(),
+            ticker: ticker.into(),
+            venue: "MOEX".into(),
+            instrument_type: "share".into(),
+            figi: String::new(),
+        }
+    }
 }

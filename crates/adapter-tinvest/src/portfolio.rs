@@ -35,9 +35,11 @@ pub struct PortfolioPositionView {
     pub kind: String,
     pub qty: String,
     pub avg_price: Option<String>,
+    pub avg_price_fifo: Option<String>,
     pub current_price: Option<String>,
     pub currency: String,
     pub expected_yield: Option<String>,
+    pub expected_yield_fifo: Option<String>,
     pub daily_yield: Option<String>,
     pub blocked: bool,
 }
@@ -155,9 +157,17 @@ pub fn map_position(raw: &PortfolioPosition, account_id: &str) -> PortfolioPosit
             .average_position_price
             .as_ref()
             .and_then(money_to_decimal),
+        avg_price_fifo: raw
+            .average_position_price_fifo
+            .as_ref()
+            .and_then(money_to_decimal),
         current_price: raw.current_price.as_ref().and_then(money_to_decimal),
         currency,
         expected_yield: raw.expected_yield.as_ref().and_then(quotation_to_decimal),
+        expected_yield_fifo: raw
+            .expected_yield_fifo
+            .as_ref()
+            .and_then(quotation_to_decimal),
         daily_yield: raw.daily_yield.as_ref().and_then(money_to_decimal),
         blocked: raw.blocked,
     }
@@ -471,8 +481,10 @@ mod tests {
         assert_eq!(p.kind, "share");
         assert_eq!(p.qty, "100");
         assert_eq!(p.avg_price.as_deref(), Some("275"));
+        assert_eq!(p.avg_price_fifo, None);
         assert_eq!(p.current_price.as_deref(), Some("273.97"));
         assert_eq!(p.expected_yield.as_deref(), Some("-103"));
+        assert_eq!(p.expected_yield_fifo, None);
         assert_eq!(p.daily_yield.as_deref(), Some("-50.5"));
     }
 
