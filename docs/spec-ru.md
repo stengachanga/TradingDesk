@@ -453,7 +453,7 @@ Bootstrap UI рисует `bid — / ask —` и не подписывает э�
 | --- | --- | --- | --- | --- |
 | `ticker` | string | да | MVP | Ключ. |
 | `venue` | string | да | MVP | Ключ. |
-| `interval` | enum | да | MVP | `1m` \| `5m` \| `15m` \| `1h` \| `1d` \| `1w`. В UI bootstrap подписи `1m 5m 1h D`; активен визуально `D`. |
+| `interval` | enum | да | MVP | Поддерживаются `1m` \| `5m` \| `1h` \| `D` (алиас `1d`). Значения `15m` и `1w` зарезервированы и сейчас возвращают `InvalidArgument`. В UI подписи `1m 5m 1h D`; по умолчанию `D`. |
 | `open` | DecimalString | да | MVP | Open. |
 | `high` | DecimalString | да | MVP | High. |
 | `low` | DecimalString | да | MVP | Low. |

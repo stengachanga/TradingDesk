@@ -108,7 +108,7 @@
 
 ### `GET /api/candles?ticker=SBER&interval=D`
 
-Допустимые интервалы: `1m`, `5m`, `1h`, `D` (по умолчанию `D`). Неизвестный интервал или пустой `ticker` возвращают `400` с `{"code":"InvalidArgument","items":[]}`.
+Допустимые интервалы: `1m`, `5m`, `1h`, `D` (принимается также алиас `1d`; по умолчанию `D`). Неизвестный интервал или пустой `ticker` возвращают `400` с `{"code":"InvalidArgument","items":[]}`.
 
 ```json
 {
@@ -568,3 +568,27 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 - `GET /api/accounts`, `GET /api/portfolio`, `GET /api/orders`, `POST /api/preview`, `POST /api/place`, `POST /api/cancel` маршрутизируются по `accountKey`; ответы содержат `brokerId: "alor"`. `POST /api/place` принимает необязательные `orderType: "market"` и `clientOrderId` (ключ идемпотентности).
 - `accountKey=all` объединяет T-Invest, Финам и Алор.
 - `POST /api/analytics/sync` сохраняет снимки портфелей Алора; история операций Алора возвращает `operations.status: "unsupported"`.
+
+## 10. Четвёртый брокер TRANSAQ на Windows (P5-2)
+
+`POST /api/connections` принимает `brokerId: "transaq"` на Windows (на macOS и Linux возвращает `AdapterUnavailable`):
+
+```json
+{
+  "connectionId": "transaq-win",
+  "brokerId": "transaq",
+  "mode": "sandbox",
+  "label": "TRANSAQ",
+  "clientId": "<логин TRANSAQ>",
+  "token": "<пароль TRANSAQ>",
+  "endpoint": "127.0.0.1:3900",
+  "dllPath": "C:\\path\\to\\TXmlConnector.dll"
+}
+```
+
+- `clientId` — логин TRANSAQ (fallback: `TRANSAQ_LOGIN`).
+- `token` — пароль TRANSAQ, хранится в `SecretStore` и никогда не возвращается (fallback: `TRANSAQ_PASSWORD`).
+- `endpoint` — адрес сервера `host:port` (fallback: `TRANSAQ_HOST` и `TRANSAQ_PORT`).
+- `dllPath` — путь к `TXmlConnector.dll` на машине пользователя (fallback: `TRANSAQ_DLL_PATH`). Проприетарная DLL в репозиторий и дистрибутив не входит.
+- На macOS и Linux, а также при отсутствии DLL, подключение и вызовы адаптера возвращают `AdapterUnavailable`. В `GET /api/brokers` статус и причина видны заранее.
+- Режим `mode: "live"` отклоняется (`PermissionDenied`); торговля по умолчанию выключена до `POST /api/connections/live`.

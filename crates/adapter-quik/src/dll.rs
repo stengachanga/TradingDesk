@@ -69,7 +69,7 @@ mod win {
 
     unsafe extern "system" fn on_order(
         _mode: i32,
-        _trans_id: u32,
+        trans_id: u32,
         number: u64,
         class_code: *const c_char,
         sec_code: *const c_char,
@@ -100,6 +100,7 @@ mod win {
             is_sell != 0,
             status,
             &account,
+            trans_id,
         );
         let mut orders = ORDERS.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = orders.iter_mut().find(|row| row.order_id == order.order_id) {
@@ -293,7 +294,9 @@ mod win {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .iter()
-                .filter(|order| order.account == account || account.is_empty())
+                .filter(|order| {
+                    account.is_empty() || order.account == account || order.account.is_empty()
+                })
                 .cloned()
                 .collect())
         }
@@ -308,8 +311,9 @@ mod win {
         ) -> Result<String, ApiError> {
             let _guard = COMMAND.lock().unwrap_or_else(|p| p.into_inner());
             self.next_trans += 1;
+            let trans_id = self.next_trans;
             let tx = crate::mapping::new_order_transaction(
-                self.next_trans,
+                trans_id,
                 account,
                 class_code,
                 ticker,
@@ -325,7 +329,7 @@ mod win {
                     .unwrap_or_else(|p| p.into_inner())
                     .iter()
                     .rev()
-                    .find(|order| order.account == account && order.ticker == ticker)
+                    .find(|order| order.trans_id == trans_id)
                 {
                     return Ok(order.order_id.clone());
                 }

@@ -26,7 +26,7 @@ pub use dll::{DIR_ENV, DLL_ENV};
 pub use mapping::{class_for_venue, kill_order_transaction, new_order_transaction, ticker_venue};
 pub use mock::MockQuik;
 pub use status::{map_order_status, status_label};
-pub use transport::{QuikOrder, QuikTransport};
+pub use transport::{QuikOrder, QuikPortfolio, QuikTransport};
 
 pub fn quik_capabilities() -> AdapterCapabilities {
     AdapterCapabilities {
@@ -167,7 +167,35 @@ impl QuikAdapter {
         let ticker = mapping::require_ticker(ticker)?;
         let class = mapping::class_for_venue(venue);
         self.call(|transport| {
-            let items = transport.instruments()?;
+            let items = match transport.instruments() {
+                Ok(items) => items,
+                Err(err) if err.code == ErrorCode::AdapterUnavailable => {
+                    let class_code = class.clone().unwrap_or_else(|| "TQBR".into());
+                    let venue_name = desk_core::venue_from_class_code(&class_code);
+                    return Ok((
+                        Instrument {
+                            ticker: ticker.clone(),
+                            venue: venue_name,
+                            name: ticker.clone(),
+                            isin: None,
+                            figi: None,
+                            broker_instrument_id: Some(format!("{ticker}@{class_code}")),
+                            class_code: Some(class_code.clone()),
+                            kind: desk_core::InstrumentKind::Other,
+                            currency: "RUB".into(),
+                            lot: 1,
+                            price_step: None,
+                            trading_status: desk_core::TradingStatus::Unknown,
+                            api_trade_available: true,
+                            for_qual_investor: false,
+                            exchange: None,
+                            first_candle_at: None,
+                        },
+                        class_code,
+                    ));
+                }
+                Err(err) => return Err(err),
+            };
             let matches: Vec<Instrument> = items
                 .into_iter()
                 .filter(|item| item.ticker == ticker)
@@ -302,6 +330,20 @@ impl QuikAdapter {
     ) -> Result<PlacedOrderRef, ApiError> {
         self.check_account(account, "place_order")?;
         self.require_live("place_order")?;
+        if qty_lots == 0 {
+            return Err(quik_error(
+                ErrorCode::InvalidArgument,
+                "Количество лотов должно быть больше нуля.",
+                "place_order",
+            ));
+        }
+        DecimalString::parse(price).map_err(|_| {
+            quik_error(
+                ErrorCode::InvalidArgument,
+                "Цена должна быть десятичной строкой.",
+                "place_order",
+            )
+        })?;
         let (instrument, class) = self.resolve(ticker, venue)?;
         let order_id = self.call(|transport| {
             transport.place(
@@ -323,7 +365,18 @@ impl QuikAdapter {
     pub async fn cancel(&self, account: &AccountKey, order_id: &str) -> Result<(), ApiError> {
         self.check_account(account, "cancel_order")?;
         self.require_live("cancel_order")?;
-        self.call(|transport| transport.cancel(order_id))
+        let account_id = account.account_id().to_string();
+        self.call(|transport| {
+            let orders = transport.orders(&account_id)?;
+            if !orders.iter().any(|order| order.order_id == order_id) {
+                return Err(quik_error(
+                    ErrorCode::NotFound,
+                    "Заявка QUIK не найдена на этом счёте.",
+                    "cancel_order",
+                ));
+            }
+            transport.cancel(order_id)
+        })
     }
 
     pub async fn portfolio_json(&self, account_id: &str) -> Result<serde_json::Value, ApiError> {

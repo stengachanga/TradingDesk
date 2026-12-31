@@ -1,7 +1,9 @@
-use desk_core::{ApiError, Candle, CandleInterval, Instrument, OrderBookSnapshot, Quote, Side};
+use desk_core::{
+    ApiError, Candle, CandleInterval, Instrument, OrderBookSnapshot, OrderStatus, Quote, Side,
+};
 
+#[cfg(windows)]
 use crate::status::map_order_status;
-use desk_core::OrderStatus;
 
 #[derive(Clone, Debug)]
 pub struct QuikOrder {
@@ -15,6 +17,7 @@ pub struct QuikOrder {
     pub balance: i64,
     pub price: Option<String>,
     pub status: OrderStatus,
+    pub trans_id: u32,
 }
 
 impl QuikOrder {
@@ -34,6 +37,7 @@ pub fn order_from_callback(
     is_sell: bool,
     n_status: i32,
     account: &str,
+    trans_id: u32,
 ) -> QuikOrder {
     let (ticker, venue) = crate::mapping::ticker_venue(sec_code, class_code);
     QuikOrder {
@@ -47,6 +51,7 @@ pub fn order_from_callback(
         balance,
         price: Some(trim_float(price)),
         status: map_order_status(n_status, qty, balance),
+        trans_id,
     }
 }
 
@@ -55,6 +60,9 @@ fn trim_float(value: f64) -> String {
     let text = format!("{value:.8}");
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
+
+/// Cash valuation and positions `(ticker, venue, qty)`.
+pub type QuikPortfolio = (String, Vec<(String, String, String)>);
 
 pub trait QuikTransport: Send {
     fn instruments(&mut self) -> Result<Vec<Instrument>, ApiError>;
@@ -72,10 +80,7 @@ pub trait QuikTransport: Send {
         interval: CandleInterval,
     ) -> Result<Vec<Candle>, ApiError>;
     fn accounts(&mut self) -> Result<Vec<String>, ApiError>;
-    fn portfolio(
-        &mut self,
-        account: &str,
-    ) -> Result<(String, Vec<(String, String, String)>), ApiError>;
+    fn portfolio(&mut self, account: &str) -> Result<QuikPortfolio, ApiError>;
     fn orders(&mut self, account: &str) -> Result<Vec<QuikOrder>, ApiError>;
     fn place(
         &mut self,

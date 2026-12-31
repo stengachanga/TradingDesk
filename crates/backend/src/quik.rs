@@ -152,9 +152,22 @@ impl DeskBackend {
         let step = instrument
             .price_step
             .as_ref()
-            .map(|s| s.as_str().to_string())
-            .unwrap_or_else(|| price.to_string());
-        let outcome = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
+            .map(|s| s.as_str().to_string());
+        let outcome = match step.as_deref() {
+            Some(step) => preview_limit_order_with_side(side, qty_lots, price, step, lot),
+            None => {
+                let mut outcome = preview_limit_order_with_side(side, qty_lots, price, price, lot);
+                if desk_core::DecimalString::parse(price).is_err() {
+                    for issue in &mut outcome.issues {
+                        if issue.code == "InvalidArgument" {
+                            issue.message = "Цена должна быть десятичной строкой.".into();
+                        }
+                    }
+                }
+                outcome
+            }
+        };
+        let step = step.unwrap_or_default();
         let binding = self.manager.binding(account_key)?;
         Ok(json!({
             "ok": outcome.ok,
@@ -185,6 +198,12 @@ impl DeskBackend {
     ) -> Result<Value, ApiError> {
         let adapter = self.quik_adapter(key.connection_id().as_str())?;
         adapter.set_live_opt_in(self.manager.live_allowed(key));
+        let preview = self
+            .quik_preview(key, ticker, venue, side, qty_lots, price)
+            .await?;
+        if preview.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return Ok(preview);
+        }
         let placed = adapter
             .place_limit(key, ticker, venue, side, qty_lots, price)
             .await?;
@@ -295,7 +314,7 @@ impl DeskBackend {
             .iter()
             .map(|candle| {
                 json!({
-                    "time": 0,
+                    "time": iso_to_unix(&candle.time),
                     "open": candle.open.as_str(),
                     "high": candle.high.as_str(),
                     "low": candle.low.as_str(),
@@ -319,6 +338,12 @@ impl DeskBackend {
         serde_json::to_value(book)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Ошибка сериализации стакана."))
     }
+}
+
+fn iso_to_unix(raw: &str) -> i64 {
+    chrono::NaiveDateTime::parse_from_str(raw.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S")
+        .map(|dt| dt.and_utc().timestamp())
+        .unwrap_or(0)
 }
 
 fn quik_row_json(row: &QuikOrderRow, account_key: &str) -> Value {

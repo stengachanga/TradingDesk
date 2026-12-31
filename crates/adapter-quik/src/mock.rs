@@ -173,6 +173,7 @@ impl QuikTransport for MockQuik {
             balance: i64::from(qty_lots),
             price: Some(price.into()),
             status: map_order_status(1, i64::from(qty_lots), i64::from(qty_lots)),
+            trans_id: self.next_trans,
         });
         let _ = self.next_trans;
         Ok(order_id)

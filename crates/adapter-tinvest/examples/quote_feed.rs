@@ -483,7 +483,9 @@ async fn write_candles(
         Ok(Some(adapter)) => {
             return respond(
                 socket,
-                backend.quik_candles(&adapter, ticker, venue, interval).await,
+                backend
+                    .quik_candles(&adapter, ticker, venue, interval)
+                    .await,
             )
             .await;
         }
@@ -528,9 +530,7 @@ async fn write_orderbook(
         Ok(Some(adapter)) => {
             return respond(
                 socket,
-                backend
-                    .quik_orderbook(&adapter, ticker, venue, depth)
-                    .await,
+                backend.quik_orderbook(&adapter, ticker, venue, depth).await,
             )
             .await;
         }
