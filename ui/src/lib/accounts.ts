@@ -140,17 +140,22 @@ export function brokerLabel(brokerId: string): string {
       return "Финам";
     case "alor":
       return "Алор";
+    case "transaq":
+      return "TRANSAQ";
+    case "quik":
+      return "QUIK";
     default:
       return brokerId;
   }
 }
 
-export type BrokerChoice = "tinvest" | "finam" | "alor";
+export type BrokerChoice = "tinvest" | "finam" | "alor" | "transaq";
 
 export const BROKER_CHOICES: Array<{ id: BrokerChoice; label: string }> = [
   { id: "tinvest", label: "T-Invest" },
   { id: "finam", label: "Финам" },
   { id: "alor", label: "Алор" },
+  { id: "transaq", label: "TRANSAQ" },
 ];
 
 /** Alor contour: sandbox = dev/test (apidev.alor.ru), live = production (api.alor.ru). */
@@ -234,6 +239,10 @@ export type ConnectionFormInput = {
   /** Alor only. */
   mode?: AlorContour;
   authEndpoint?: string;
+  /** TRANSAQ: host:port of the connector server. */
+  hostPort?: string;
+  /** TRANSAQ: path to TXmlConnector.dll on this machine. */
+  dllPath?: string;
 };
 
 /** Body of POST /api/connections. Empty optional fields are omitted; the token is never stored by the UI. */
@@ -255,7 +264,17 @@ export function buildConnectionRequest(input: ConnectionFormInput): Record<strin
     if (input.endpoint?.trim()) body.endpoint = input.endpoint.trim();
     if (input.authEndpoint?.trim()) body.authEndpoint = input.authEndpoint.trim();
   }
+  if (input.brokerId === "transaq") {
+    if (input.clientId?.trim()) body.clientId = input.clientId.trim();
+    if (input.hostPort?.trim()) body.endpoint = input.hostPort.trim();
+    if (input.dllPath?.trim()) body.dllPath = input.dllPath.trim();
+  }
   return body;
+}
+
+/** Active TRANSAQ accountKey for market-data routes. Other brokers keep the T-Invest feed. */
+export function transaqAccountKey(accountKey?: string | null): string | null {
+  return brokerOfAccountKey(accountKey) === "transaq" ? accountKey!.trim() : null;
 }
 
 /**

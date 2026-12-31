@@ -95,7 +95,8 @@ pub fn tool_definitions() -> Vec<Value> {
                     "isin": { "type": "string", "description": "Exact ISO 6166 ISIN (12 alphanumeric chars)." },
                     "venue": { "type": "string", "description": "Venue filter (e.g. MOEX, SPBXM)." },
                     "kind": { "type": "string", "enum": ["share", "bond", "etf", "future", "option", "currency", "metal", "index", "other"] },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "accountKey": { "type": "string", "description": "TRANSAQ accountKey routes search to that connection." }
                 },
                 "additionalProperties": false
             }
@@ -107,7 +108,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "ticker": { "type": "string" },
-                    "venue": { "type": "string", "description": "Defaults to MOEX (TQBR)." }
+                    "venue": { "type": "string", "description": "Defaults to MOEX (TQBR)." },
+                    "accountKey": { "type": "string" }
                 },
                 "required": ["ticker"],
                 "additionalProperties": false
@@ -120,7 +122,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "ticker": { "type": "string" },
-                    "venue": { "type": "string" }
+                    "venue": { "type": "string" },
+                    "accountKey": { "type": "string" }
                 },
                 "required": ["ticker"],
                 "additionalProperties": false
@@ -134,7 +137,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "ticker": { "type": "string" },
                     "venue": { "type": "string" },
-                    "depth": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 },
+                    "accountKey": { "type": "string" }
                 },
                 "required": ["ticker"],
                 "additionalProperties": false
@@ -147,7 +151,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "ticker": { "type": "string" },
-                    "interval": { "type": "string", "enum": ["1m", "5m", "1h", "D", "1d"], "default": "D" }
+                    "interval": { "type": "string", "enum": ["1m", "5m", "1h", "D", "1d"], "default": "D" },
+                    "venue": { "type": "string" },
+                    "accountKey": { "type": "string" }
                 },
                 "required": ["ticker"],
                 "additionalProperties": false
@@ -347,6 +353,7 @@ struct FindInstrumentsArgs {
     venue: Option<String>,
     kind: Option<String>,
     limit: Option<usize>,
+    account_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -354,6 +361,7 @@ struct FindInstrumentsArgs {
 struct TickerVenueArgs {
     ticker: String,
     venue: Option<String>,
+    account_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -363,14 +371,17 @@ struct OrderBookArgs {
     venue: Option<String>,
     #[serde(default = "default_depth")]
     depth: i32,
+    account_key: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CandlesArgs {
     ticker: String,
+    venue: Option<String>,
     #[serde(default = "default_interval")]
     interval: String,
+    account_key: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -540,6 +551,18 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                 },
                 _ => None,
             };
+            if let Some(adapter) = ctx
+                .backend
+                .transaq_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                let q = parsed
+                    .query
+                    .clone()
+                    .or(parsed.ticker.clone())
+                    .unwrap_or_default();
+                return ctx.backend.transaq_search(&adapter, &q, parsed.limit).await;
+            }
             let filter = InstrumentSearchFilter {
                 query: parsed.query,
                 ticker: parsed.ticker,
@@ -553,6 +576,16 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         }
         "get_instrument" => {
             let parsed: TickerVenueArgs = parse_args(args, "get_instrument")?;
+            if let Some(adapter) = ctx
+                .backend
+                .transaq_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                return ctx
+                    .backend
+                    .transaq_instrument(&adapter, &parsed.ticker, parsed.venue.as_deref())
+                    .await;
+            }
             let card = load_instrument_card(&parsed.ticker, parsed.venue.as_deref()).await?;
             serde_json::to_value(card).map_err(|_| {
                 ApiError::new(
@@ -563,6 +596,16 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         }
         "get_quote" => {
             let parsed: TickerVenueArgs = parse_args(args, "get_quote")?;
+            if let Some(adapter) = ctx
+                .backend
+                .transaq_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                return ctx
+                    .backend
+                    .transaq_quote(&adapter, &parsed.ticker, parsed.venue.as_deref())
+                    .await;
+            }
             let quote = load_quote_bbo(&parsed.ticker, parsed.venue.as_deref()).await?;
             serde_json::to_value(quote).map_err(|_| {
                 ApiError::new(ErrorCode::Internal, "Ошибка сериализации котировки BBO.")
@@ -577,6 +620,21 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                 )
                 .with_detail("field", "depth"));
             }
+            if let Some(adapter) = ctx
+                .backend
+                .transaq_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                return ctx
+                    .backend
+                    .transaq_orderbook(
+                        &adapter,
+                        &parsed.ticker,
+                        parsed.venue.as_deref(),
+                        parsed.depth,
+                    )
+                    .await;
+            }
             let ob = load_orderbook(&parsed.ticker, parsed.venue.as_deref(), parsed.depth).await?;
             serde_json::to_value(ob)
                 .map_err(|_| ApiError::new(ErrorCode::Internal, "Ошибка сериализации стакана."))
@@ -589,6 +647,21 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                     "Не указан тикер для свечей.",
                 )
                 .with_detail("field", "ticker"));
+            }
+            if let Some(adapter) = ctx
+                .backend
+                .transaq_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                return ctx
+                    .backend
+                    .transaq_candles(
+                        &adapter,
+                        &parsed.ticker,
+                        parsed.venue.as_deref(),
+                        &parsed.interval,
+                    )
+                    .await;
             }
             let bars = load_candles(&parsed.ticker, &parsed.interval)
                 .await

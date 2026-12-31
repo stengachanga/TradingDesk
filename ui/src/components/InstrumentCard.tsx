@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { cn } from "@/lib/utils";
+import { transaqAccountKey, useAccountState } from "@/lib/accounts";
 
 export type InstrumentDetails = {
   ticker: string;
@@ -47,6 +48,7 @@ function tradingStatusMeta(status: string): { label: string; className: string }
 }
 
 export function InstrumentCard({ ticker, venue }: InstrumentCardProps) {
+  const accounts = useAccountState();
   const [card, setCard] = useState<InstrumentDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
@@ -56,6 +58,8 @@ export function InstrumentCard({ ticker, venue }: InstrumentCardProps) {
     setError(null);
     try {
       const params = new URLSearchParams({ ticker, venue });
+      const transaqKey = transaqAccountKey(accounts.activeKey);
+      if (transaqKey) params.set("accountKey", transaqKey);
       const response = await fetch(`/api/instrument?${params}`);
       const body = (await response.json()) as InstrumentDetails;
       if (!response.ok || isApiErrorBody(body)) {
@@ -81,7 +85,7 @@ export function InstrumentCard({ ticker, venue }: InstrumentCardProps) {
     } finally {
       setLoading(false);
     }
-  }, [ticker, venue]);
+  }, [ticker, venue, accounts.activeKey]);
 
   useEffect(() => {
     void load();

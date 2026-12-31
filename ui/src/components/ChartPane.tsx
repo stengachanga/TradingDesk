@@ -23,6 +23,7 @@ import {
   formatFirstCandleDay,
 } from "@/lib/chart-scale";
 import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
+import { transaqAccountKey, useAccountState } from "@/lib/accounts";
 import { cn } from "@/lib/utils";
 
 const INTERVALS = ["1m", "5m", "1h", "D"] as const;
@@ -75,6 +76,7 @@ export function ChartPane({
   const [rsiPoints, setRsiPoints] = useState<OverlayPoint[]>([]);
   const [indicatorError, setIndicatorError] = useState<string | null>(null);
   const [firstCandleAt, setFirstCandleAt] = useState<string | null>(null);
+  const accounts = useAccountState();
   const host = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const indicators = useSyncExternalStore(
@@ -92,7 +94,10 @@ export function ChartPane({
     const params = new URLSearchParams({
       ticker: instrument.ticker,
       interval,
+      venue: instrument.venue,
     });
+    const transaqKey = transaqAccountKey(accounts.activeKey);
+    if (transaqKey) params.set("accountKey", transaqKey);
     fetch(`/api/candles?${params}`, { signal: controller.signal })
       .then(async (response) => {
         const body = (await response.json()) as {
@@ -127,7 +132,7 @@ export function ChartPane({
         });
       });
     return () => controller.abort();
-  }, [instrument.ticker, interval, reloadNonce]);
+  }, [instrument.ticker, instrument.venue, interval, reloadNonce, accounts.activeKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -135,6 +140,8 @@ export function ChartPane({
       ticker: instrument.ticker,
       venue: instrument.venue,
     });
+    const transaqKey = transaqAccountKey(accounts.activeKey);
+    if (transaqKey) params.set("accountKey", transaqKey);
     fetch(`/api/instrument?${params}`, { signal: controller.signal })
       .then(async (response) => {
         const body = (await response.json()) as { firstCandleAt?: string | null };
@@ -149,7 +156,7 @@ export function ChartPane({
         setFirstCandleAt(null);
       });
     return () => controller.abort();
-  }, [instrument.ticker, instrument.venue]);
+  }, [instrument.ticker, instrument.venue, accounts.activeKey]);
 
   useEffect(() => {
     if (bars.length === 0) {

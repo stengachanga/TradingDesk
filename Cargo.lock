@@ -705,6 +705,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk-adapter-transaq"
+version = "0.1.0"
+dependencies = [
+ "desk-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "desk-analytics"
 version = "0.1.0"
 dependencies = [
@@ -723,6 +733,7 @@ dependencies = [
  "desk-adapter-alor",
  "desk-adapter-finam",
  "desk-adapter-tinvest",
+ "desk-adapter-transaq",
  "desk-analytics",
  "desk-core",
  "desk-engine",

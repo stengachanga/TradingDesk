@@ -22,6 +22,17 @@ fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::new(ErrorCode::InvalidArgument, message)
 }
 
+fn transaq_host_port(value: &str) -> bool {
+    let Some((host, port)) = value.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty()
+        && host.len() <= 253
+        && !host.contains('/')
+        && port.parse::<u16>().ok().is_some_and(|p| p > 0)
+        && value.len() <= 256
+}
+
 /// Persisted connection metadata. Never contains a token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +59,9 @@ pub struct StoredConnection {
     /// Set while live is on. Finam's API does not tell demo from real accounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demo_account_id: Option<String>,
+    /// Path to `TXmlConnector.dll` on the user's machine (P5-2). Not a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dll_path: Option<String>,
 }
 
 impl StoredConnection {
@@ -97,6 +111,9 @@ pub struct ConnectionView {
     /// Finam only: the confirmed demo account live is limited to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub demo_account_id: Option<String>,
+    /// TRANSAQ only: path to the user's `TXmlConnector.dll`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dll_path: Option<String>,
 }
 
 /// Input for POST /api/connections. The token is moved into the secret store.
@@ -121,6 +138,9 @@ pub struct NewConnection {
     /// Optional Alor authorization server URL.
     #[serde(default, alias = "auth_endpoint")]
     pub auth_endpoint: Option<String>,
+    /// TRANSAQ: path to `TXmlConnector.dll` on the user's machine.
+    #[serde(default, alias = "dll_path")]
+    pub dll_path: Option<String>,
 }
 
 impl std::fmt::Debug for NewConnection {
@@ -134,6 +154,7 @@ impl std::fmt::Debug for NewConnection {
             .field("endpoint", &self.endpoint)
             .field("client_id", &self.client_id)
             .field("auth_endpoint", &self.auth_endpoint)
+            .field("dll_path", &self.dll_path)
             .finish()
     }
 }
@@ -172,6 +193,7 @@ fn default_connection() -> StoredConnection {
         client_id: None,
         auth_endpoint: None,
         demo_account_id: None,
+        dll_path: None,
     }
 }
 
@@ -187,7 +209,11 @@ fn apply_live(
         return guard.set_connection_live_opt_in(&item.connection_id, enabled);
     }
     let demo = match demo_account_id.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(id) => Some(AccountKey::new(item.connection_id.clone(), item.broker_id, id)?),
+        Some(id) => Some(AccountKey::new(
+            item.connection_id.clone(),
+            item.broker_id,
+            id,
+        )?),
         None if enabled => {
             return Err(invalid(
                 "Укажите номер демо-счёта Финама: live включается только для него. API Финама не отличает демо-счёт от реального.",
@@ -316,6 +342,7 @@ impl ConnectionManager {
             client_id: item.client_id.clone(),
             auth_endpoint: item.auth_endpoint.clone(),
             demo_account_id: item.demo_account_id.clone(),
+            dll_path: item.dll_path.clone(),
         }
     }
 
@@ -378,13 +405,22 @@ impl ConnectionManager {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         if let Some(endpoint) = &endpoint {
-            let local = endpoint.starts_with("http://127.0.0.1")
-                || endpoint.starts_with("http://localhost");
-            if !(endpoint.starts_with("https://") || local) || endpoint.len() > 256 {
-                return Err(invalid(
-                    "endpoint должен начинаться с https:// (http:// только для локального mock).",
-                )
-                .with_detail("field", "endpoint"));
+            if broker == BrokerId::Transaq {
+                if !transaq_host_port(endpoint) {
+                    return Err(invalid(
+                        "Для TRANSAQ endpoint — это host:port сервера коннектора.",
+                    )
+                    .with_detail("field", "endpoint"));
+                }
+            } else {
+                let local = endpoint.starts_with("http://127.0.0.1")
+                    || endpoint.starts_with("http://localhost");
+                if !(endpoint.starts_with("https://") || local) || endpoint.len() > 256 {
+                    return Err(invalid(
+                        "endpoint должен начинаться с https:// (http:// только для локального mock).",
+                    )
+                    .with_detail("field", "endpoint"));
+                }
             }
         }
         let check_endpoint = |value: &str, field: &str| -> Result<(), ApiError> {
@@ -413,6 +449,18 @@ impl ConnectionManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let dll_path = input
+            .dll_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(path) = &dll_path {
+            if path.len() > 512 || path.contains('\0') {
+                return Err(invalid("Некорректный путь к TXmlConnector.dll.")
+                    .with_detail("field", "dllPath"));
+            }
+        }
         let mode = match input
             .mode
             .as_deref()
@@ -469,6 +517,7 @@ impl ConnectionManager {
             client_id,
             auth_endpoint,
             demo_account_id: None,
+            dll_path,
         };
         inner.guard.register_connection(&stored.profile())?;
         if let Some(token) = token {
@@ -716,27 +765,34 @@ mod tests {
             endpoint: None,
             client_id: None,
             auth_endpoint: None,
+            dll_path: None,
         })
         .unwrap()
     }
 
     #[test]
-    fn transaq_connection_is_adapter_unavailable() {
+    fn transaq_connection_follows_the_os() {
         let m = manager();
-        let err = m
-            .add(NewConnection {
-                connection_id: "transaq-1".into(),
-                broker_id: Some("transaq".into()),
-                mode: Some("sandbox".into()),
-                label: None,
-                token: Some("unused".into()),
-                endpoint: None,
-                client_id: None,
-                auth_endpoint: None,
-            })
-            .unwrap_err();
-        assert_eq!(err.code, desk_core::ErrorCode::AdapterUnavailable);
-        assert_eq!(m.list().len(), 1);
+        let input = NewConnection {
+            connection_id: "transaq-1".into(),
+            broker_id: Some("transaq".into()),
+            mode: Some("sandbox".into()),
+            label: None,
+            token: Some("unused".into()),
+            endpoint: Some("127.0.0.1:3900".into()),
+            client_id: Some("login".into()),
+            auth_endpoint: None,
+            dll_path: None,
+        };
+        if cfg!(windows) {
+            let view = m.add(input).unwrap();
+            assert_eq!(view.broker_id, BrokerId::Transaq);
+            assert_eq!(m.list().len(), 2);
+        } else {
+            let err = m.add(input).unwrap_err();
+            assert_eq!(err.code, desk_core::ErrorCode::AdapterUnavailable);
+            assert_eq!(m.list().len(), 1);
+        }
     }
 
     #[test]
@@ -766,6 +822,7 @@ mod tests {
                 endpoint: None,
                 client_id: None,
                 auth_endpoint: None,
+                dll_path: None,
             }
         );
         assert!(!dbg.contains("very-secret"));
@@ -823,6 +880,7 @@ mod tests {
                 endpoint: None,
                 client_id: None,
                 auth_endpoint: None,
+                dll_path: None,
             })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::PermissionDenied);
@@ -876,6 +934,7 @@ mod tests {
             endpoint: None,
             client_id: None,
             auth_endpoint: None,
+            dll_path: None,
         };
         let key = AccountKey::parse("reused:alor:MOEX.D1").unwrap();
         for mode in ["live", "live", "sandbox"] {
@@ -908,6 +967,7 @@ mod tests {
             endpoint: None,
             client_id: None,
             auth_endpoint: None,
+            dll_path: None,
         })
         .unwrap();
 
@@ -919,14 +979,20 @@ mod tests {
         let view = m.set_live("fin", true, Some(" DEMO1 ")).unwrap();
         assert_eq!(view.demo_account_id.as_deref(), Some("DEMO1"));
         assert!(m.live_allowed(&demo));
-        assert_eq!(m.require_trade(Some(&real)).unwrap_err().code, ErrorCode::LiveDisabled);
+        assert_eq!(
+            m.require_trade(Some(&real)).unwrap_err().code,
+            ErrorCode::LiveDisabled
+        );
 
         let reopened = open();
         assert!(reopened.live_allowed(&demo));
         assert!(!reopened.live_allowed(&real));
 
         m.set_live("fin", true, Some("DEMO2")).unwrap();
-        assert!(!m.live_allowed(&demo), "confirming another account replaces the first");
+        assert!(
+            !m.live_allowed(&demo),
+            "confirming another account replaces the first"
+        );
         m.set_live("fin", false, None).unwrap();
         assert!(!m.live_allowed(&AccountKey::parse("fin:finam:DEMO2").unwrap()));
         assert_eq!(m.get("fin").unwrap().demo_account_id, None);

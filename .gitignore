@@ -32,3 +32,7 @@ apps/desktop/gen/
 *.pem
 !crates/adapter-tinvest/russian_trusted_root_ca.pem
 *.key
+
+# TRANSAQ connector binary stays on the user's machine (P5-2).
+*.dll
+TXmlConnector.dll

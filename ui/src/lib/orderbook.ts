@@ -63,12 +63,14 @@ export async function fetchOrderBook(
   ticker: string,
   venue: string,
   depth: number,
+  accountKey?: string | null,
 ): Promise<{ book: OrderBookSnapshot } | { error: ApiErrorEnvelope }> {
   const params = new URLSearchParams({
     ticker,
     venue,
     depth: String(depth),
   });
+  if (accountKey) params.set("accountKey", accountKey);
   let body: unknown;
   try {
     const response = await fetch(`/api/orderbook?${params}`);

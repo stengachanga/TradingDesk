@@ -3,6 +3,7 @@ import { Search, Plus, X } from "lucide-react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import type { WatchlistRow } from "@/lib/watchlist";
+import { transaqAccountKey, useAccountState } from "@/lib/accounts";
 
 export type SearchInstrumentItem = {
   ticker: string;
@@ -39,6 +40,7 @@ function kindLabel(kind: string): string {
 }
 
 export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
+  const accounts = useAccountState();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchInstrumentItem[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -55,6 +57,8 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
     setError(null);
     try {
       const params = new URLSearchParams({ q: trimmed, limit: "20" });
+      const transaqKey = transaqAccountKey(accounts.activeKey);
+      if (transaqKey) params.set("accountKey", transaqKey);
       const response = await fetch(`/api/instruments/search?${params}`);
       const body = (await response.json()) as {
         items?: SearchInstrumentItem[];
