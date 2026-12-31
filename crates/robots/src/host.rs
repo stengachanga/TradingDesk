@@ -22,7 +22,8 @@ use crate::protocol::{
 pub const BUILTIN_ROBOT_ID: &str = "sidecar";
 pub const BUILTIN_ROBOT_NAME: &str = "Сайдкар";
 
-const READY_TIMEOUT: Duration = Duration::from_secs(5);
+// Windows CI runners can take >5s to cold-start parallel Python sidecars.
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub struct RobotSession {
@@ -813,7 +814,12 @@ fn sidecar_command(bin: &Path) -> Command {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
     {
         let mut command = Command::new(python_launcher());
-        command.arg(bin);
+        command
+            .arg("-u")
+            .arg("-B")
+            .arg(bin)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8");
         command
     } else {
         Command::new(bin)

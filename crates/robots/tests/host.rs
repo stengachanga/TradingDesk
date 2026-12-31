@@ -88,7 +88,7 @@ fn strategy_host(engine: Arc<FakeEngine>) -> Arc<RobotHost> {
 }
 
 async fn wait_for_calls(engine: &FakeEngine, method: &str) {
-    for _ in 0..40 {
+    for _ in 0..200 {
         if engine
             .calls
             .lock()
