@@ -264,8 +264,8 @@ export function Connections() {
               endpoint,
               mode: alorContour,
               authEndpoint,
-              hostPort: brokerId === "transaq" ? endpoint : undefined,
-              dllPath: brokerId === "transaq" ? dllPath : undefined,
+              hostPort: brokerId === "transaq" || brokerId === "quik" ? endpoint : undefined,
+              dllPath: brokerId === "transaq" || brokerId === "quik" ? dllPath : undefined,
             }),
           ).then((ok) => {
             if (ok) {
@@ -324,7 +324,9 @@ export function Connections() {
                 ? "Refresh-токен Алора"
                 : brokerId === "transaq"
                   ? "Пароль TRANSAQ"
-                  : "Токен (в хранилище секретов)"
+                  : brokerId === "quik"
+                    ? "Не нужен: QUIK уже открыт"
+                    : "Токен (в хранилище секретов)"
           }
           type="password"
           autoComplete="off"
@@ -363,6 +365,31 @@ export function Connections() {
               value={authEndpoint}
               onChange={(e) => setAuthEndpoint(e.target.value)}
               className="h-7 shrink-0 w-40 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+          </>
+        )}
+        {brokerId === "quik" && (
+          <>
+            <input
+              aria-label="Торговый счёт QUIK"
+              placeholder="Счёт"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              className="h-7 shrink-0 w-32 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+            <input
+              aria-label="Каталог QUIK"
+              placeholder="Каталог INFO.EXE"
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+              className="h-7 shrink-0 w-44 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+            <input
+              aria-label="Путь к TRANS2QUIK.DLL"
+              placeholder="Путь к TRANS2QUIK.DLL"
+              value={dllPath}
+              onChange={(e) => setDllPath(e.target.value)}
+              className="h-7 shrink-0 w-52 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
             />
           </>
         )}
@@ -420,7 +447,9 @@ export function Connections() {
               ? "Добавить Алор"
               : brokerId === "transaq"
                 ? "Добавить TRANSAQ"
-                : "Добавить sandbox"}
+                : brokerId === "quik"
+                  ? "Добавить QUIK"
+                  : "Добавить sandbox"}
         </button>
       </form>
     </div>

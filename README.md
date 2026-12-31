@@ -7,7 +7,7 @@ Public repository: [github.com/stengachanga/TradingDesk](https://github.com/sten
 This is **our** UI and product shell (watchlist, candle chart, Buy/Sell order ticket, order book and trade tape, blotter, accounts & portfolio, and an MCP server).
 It is **not** a QUIK, TWS, or MetaTrader clone, and it does not fork StockSharp.
 
-TRANSAQ (P5-2) loads `TXmlConnector.dll` from a path on the user's Windows machine. The DLL is not in this repository.
+TRANSAQ (P5-2) loads `TXmlConnector.dll` from a path on the user's Windows machine. The DLL is not in this repository. QUIK (P5-3) sends orders to an already installed terminal through `TRANS2QUIK.DLL` from that installation.
 
 Live trading is **off** by default. Orders default to dry-run. A production T-Invest
 token is not used in this MVP and is refused before opening a socket. A sandbox token stays on your machine.

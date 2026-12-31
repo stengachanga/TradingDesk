@@ -412,6 +412,12 @@ impl ConnectionManager {
                     )
                     .with_detail("field", "endpoint"));
                 }
+            } else if broker == BrokerId::Quik {
+                if endpoint.len() > 512 || endpoint.contains('\0') {
+                    return Err(
+                        invalid("Некорректный каталог QUIK.").with_detail("field", "endpoint")
+                    );
+                }
             } else {
                 let local = endpoint.starts_with("http://127.0.0.1")
                     || endpoint.starts_with("http://localhost");
@@ -506,15 +512,15 @@ impl ConnectionManager {
             )
             .with_detail("field", "connectionId"));
         }
-        if broker == BrokerId::Transaq
+        if matches!(broker, BrokerId::Transaq | BrokerId::Quik)
             && inner
                 .connections
                 .values()
-                .any(|item| item.broker_id == BrokerId::Transaq)
+                .any(|item| item.broker_id == broker)
         {
             return Err(ApiError::new(
                 ErrorCode::InvalidArgument,
-                "В процессе допускается одно подключение TRANSAQ: коннектор общий.",
+                "В процессе допускается одно подключение этого Windows-клиента: коннектор общий.",
             )
             .with_detail("field", "brokerId"));
         }

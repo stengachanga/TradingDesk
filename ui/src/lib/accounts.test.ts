@@ -18,12 +18,13 @@ describe("V2-5 Finam connections", () => {
   it("offers T-Invest and Finam and labels Finam in Russian", () => {
     assert.deepEqual(
       BROKER_CHOICES.map((b) => b.id),
-      ["tinvest", "finam", "alor", "transaq"],
+      ["tinvest", "finam", "alor", "transaq", "quik"],
     );
     assert.equal(brokerLabel("finam"), "Финам");
     assert.equal(brokerLabel("alor"), "Алор");
     assert.equal(brokerLabel("tinvest"), "T-Invest");
     assert.equal(brokerLabel("transaq"), "TRANSAQ");
+    assert.equal(brokerLabel("quik"), "QUIK");
   });
 
   it("builds a Finam connection request with optional clientId and endpoint", () => {
