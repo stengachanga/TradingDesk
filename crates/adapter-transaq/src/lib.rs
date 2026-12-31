@@ -29,7 +29,7 @@ use desk_core::{
 pub use dll::DLL_ENV;
 pub use mapping::{board_for_venue, ticker_venue};
 pub use mock::MockConnector;
-pub use session::{parse_interval, ConnectParams, TransaqSession};
+pub use session::{parse_interval, ConnectParams, TransaqPortfolio, TransaqSession};
 pub use transport::TransaqTransport;
 
 /// Environment fallback for the TRANSAQ password (never written to connections.json).

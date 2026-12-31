@@ -323,13 +323,15 @@ async fn handle(
             write_instrument_search(
                 &mut socket,
                 &backend,
-                query,
-                ticker,
-                isin,
-                venue,
-                kind,
-                limit,
-                account_key.as_deref(),
+                InstrumentSearchWrite {
+                    query,
+                    ticker,
+                    isin,
+                    venue,
+                    kind_raw: kind,
+                    limit,
+                    account_key,
+                },
             )
             .await
         }
@@ -585,17 +587,31 @@ async fn write_instrument(
     }
 }
 
-async fn write_instrument_search(
-    socket: &mut tokio::net::TcpStream,
-    backend: &DeskBackend,
+struct InstrumentSearchWrite {
     query: Option<String>,
     ticker: Option<String>,
     isin: Option<String>,
     venue: Option<String>,
     kind_raw: Option<String>,
     limit: Option<usize>,
-    account_key: Option<&str>,
+    account_key: Option<String>,
+}
+
+async fn write_instrument_search(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    request: InstrumentSearchWrite,
 ) -> Result<(), std::io::Error> {
+    let InstrumentSearchWrite {
+        query,
+        ticker,
+        isin,
+        venue,
+        kind_raw,
+        limit,
+        account_key,
+    } = request;
+    let account_key = account_key.as_deref();
     match backend.transaq_market_route(account_key).await {
         Ok(Some(adapter)) => {
             let q = query.clone().or(ticker.clone()).unwrap_or_default();

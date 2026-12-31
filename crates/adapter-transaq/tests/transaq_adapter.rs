@@ -41,11 +41,18 @@ async fn mock_session_quotes_candles_and_limit() {
     assert!(!book.bids.is_empty());
     assert!(!book.asks.is_empty());
 
-    let candles = adapter
-        .get_candles("SBER", Some("MOEX"), desk_core::CandleInterval::M5)
+    let daily = adapter
+        .get_candles("SBER", Some("MOEX"), desk_core::CandleInterval::D1)
         .await
         .unwrap();
-    assert_eq!(candles[0].close.as_str(), "274.55");
+    assert_eq!(daily[0].close.as_str(), "274.55");
+    assert_eq!(daily[0].interval, desk_core::CandleInterval::D1);
+    let candles = adapter
+        .get_candles("SBER", Some("MOEX"), desk_core::CandleInterval::M1)
+        .await
+        .unwrap();
+    assert_eq!(candles[0].close.as_str(), "270.10");
+    assert_eq!(candles[0].interval, desk_core::CandleInterval::M1);
     assert_eq!(candles[0].venue, "MOEX");
 
     let accounts = adapter.accounts().await.unwrap();
@@ -66,7 +73,11 @@ async fn mock_session_quotes_candles_and_limit() {
     assert!(!placed.order_id.is_empty());
     let rows = adapter.order_rows(&key).await.unwrap();
     assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].order_id, placed.order_id);
+    assert_ne!(rows[0].order_id, "9481001");
     adapter.cancel(&key, &placed.order_id).await.unwrap();
+    let rows = adapter.order_rows(&key).await.unwrap();
+    assert_eq!(rows[0].status, "cancelled");
 }
 
 #[tokio::test]

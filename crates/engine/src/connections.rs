@@ -506,6 +506,18 @@ impl ConnectionManager {
             )
             .with_detail("field", "connectionId"));
         }
+        if broker == BrokerId::Transaq
+            && inner
+                .connections
+                .values()
+                .any(|item| item.broker_id == BrokerId::Transaq)
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "В процессе допускается одно подключение TRANSAQ: коннектор общий.",
+            )
+            .with_detail("field", "brokerId"));
+        }
         let stored = StoredConnection {
             connection_id: connection_id.clone(),
             broker_id: broker,
@@ -788,6 +800,20 @@ mod tests {
             let view = m.add(input).unwrap();
             assert_eq!(view.broker_id, BrokerId::Transaq);
             assert_eq!(m.list().len(), 2);
+            let second = m
+                .add(NewConnection {
+                    connection_id: "transaq-2".into(),
+                    broker_id: Some("transaq".into()),
+                    mode: Some("sandbox".into()),
+                    label: None,
+                    token: Some("unused".into()),
+                    endpoint: Some("127.0.0.1:3900".into()),
+                    client_id: Some("login".into()),
+                    auth_endpoint: None,
+                    dll_path: None,
+                })
+                .unwrap_err();
+            assert_eq!(second.code, ErrorCode::InvalidArgument);
         } else {
             let err = m.add(input).unwrap_err();
             assert_eq!(err.code, desk_core::ErrorCode::AdapterUnavailable);

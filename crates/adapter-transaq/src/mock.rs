@@ -16,7 +16,8 @@ pub struct MockConnector {
 }
 
 struct MockOrder {
-    id: String,
+    transaction_id: String,
+    orderno: String,
     client: String,
     seccode: String,
     board: String,
@@ -81,19 +82,21 @@ impl MockConnector {
             .into()
     }
 
-    fn candles_xml() -> String {
-        r#"<candles board="TQBR" seccode="SBER" period="5">
-            <candle date="31.12.2026 10:00:00" open="274.00" high="275.00" low="273.50" close="274.55" volume="1000"/>
+    fn candles_xml(period: &str) -> String {
+        let close = if period == "1" { "270.10" } else { "274.55" };
+        format!(
+            r#"<candles board="TQBR" seccode="SBER" period="{period}">
+            <candle date="31.12.2026 10:00:00" open="274.00" high="275.00" low="273.50" close="{close}" volume="1000"/>
         </candles>"#
-            .into()
+        )
     }
 
     fn orders_xml(&self) -> String {
         let mut body = String::from("<orders>");
         for order in &self.orders {
             body.push_str(&format!(
-                "<order><orderno>{}</orderno><client>{}</client><board>{}</board><seccode>{}</seccode><buysell>{}</buysell><quantity>{}</quantity><balance>{}</balance><price>{}</price><status>{}</status></order>",
-                order.id, order.client, order.board, order.seccode, order.buysell, order.quantity, order.quantity, order.price, order.status
+                "<order transactionid=\"{}\"><orderno>{}</orderno><client>{}</client><board>{}</board><seccode>{}</seccode><buysell>{}</buysell><quantity>{}</quantity><balance>{}</balance><price>{}</price><status>{}</status></order>",
+                order.transaction_id, order.orderno, order.client, order.board, order.seccode, order.buysell, order.quantity, order.quantity, order.price, order.status
             ));
         }
         body.push_str("</orders>");
@@ -127,7 +130,8 @@ impl TransaqTransport for MockConnector {
                 Ok(r#"<result success="true"/>"#.into())
             }
             "gethistorydata" => {
-                self.events.push_back(Self::candles_xml());
+                let period = tag_text(xml, "period").unwrap_or_else(|| "5".into());
+                self.events.push_back(Self::candles_xml(&period));
                 Ok(r#"<result success="true"/>"#.into())
             }
             "neworder" => {
@@ -139,7 +143,8 @@ impl TransaqTransport for MockConnector {
                 }
                 self.next_order += 1;
                 let order = MockOrder {
-                    id: self.next_order.to_string(),
+                    transaction_id: self.next_order.to_string(),
+                    orderno: (9_480_000 + self.next_order).to_string(),
                     client: tag_text(xml, "client").unwrap_or_else(|| "CL01".into()),
                     seccode: tag_text(xml, "seccode").unwrap_or_default(),
                     board: tag_text(xml, "board").unwrap_or_default(),
@@ -148,7 +153,7 @@ impl TransaqTransport for MockConnector {
                     price: tag_text(xml, "price").unwrap_or_else(|| "0".into()),
                     status: "active".into(),
                 };
-                let transaction = order.id.clone();
+                let transaction = order.transaction_id.clone();
                 self.orders.push(order);
                 self.events.push_back(self.orders_xml());
                 Ok(format!(
@@ -157,7 +162,7 @@ impl TransaqTransport for MockConnector {
             }
             "cancelorder" => {
                 let id = tag_text(xml, "transactionid").unwrap_or_default();
-                if let Some(order) = self.orders.iter_mut().find(|o| o.id == id) {
+                if let Some(order) = self.orders.iter_mut().find(|o| o.transaction_id == id) {
                     order.status = "cancelled".into();
                 }
                 self.events.push_back(self.orders_xml());

@@ -14,6 +14,9 @@ use crate::xml::{attr, command_result_ok, element, elements, escape, tag_text};
 
 const WAIT: Duration = Duration::from_millis(800);
 
+/// Cash valuation and positions `(ticker, venue, qty)` of one TRANSAQ client.
+pub type TransaqPortfolio = (String, Vec<(String, String, String)>);
+
 #[derive(Clone, Debug)]
 pub struct ConnectParams {
     pub login: String,
@@ -47,8 +50,10 @@ struct Cache {
     clients: Vec<String>,
     quotations: BTreeMap<(String, String), QuoteBits>,
     books: BTreeMap<(String, String), OrderBookSnapshot>,
-    candles: BTreeMap<(String, String), Vec<Candle>>,
+    candles: BTreeMap<(String, String, i32), Vec<Candle>>,
     orders: BTreeMap<String, CachedOrder>,
+    /// Exchange `orderno` → connector `transactionid` used by `cancelorder`.
+    orderno_to_transaction: BTreeMap<String, String>,
     money: BTreeMap<String, String>,
     positions: Vec<(String, String, String, String)>,
 }
@@ -88,7 +93,11 @@ impl TransaqSession {
             ApiError::new(ErrorCode::Unauthenticated, message).with_detail("operation", "connect")
         })?;
         self.drain();
-        self.wait_until(|cache| !cache.securities.is_empty() && !cache.clients.is_empty())?;
+        self.wait_until(
+            "connect",
+            "TRANSAQ не прислал каталог инструментов и счетов.",
+            |cache| !cache.securities.is_empty() && !cache.clients.is_empty(),
+        )?;
         self.connected = true;
         Ok(())
     }
@@ -99,7 +108,12 @@ impl TransaqSession {
         }
     }
 
-    fn wait_until(&mut self, ready: impl Fn(&Cache) -> bool) -> Result<(), ApiError> {
+    fn wait_until(
+        &mut self,
+        operation: &str,
+        message: &str,
+        ready: impl Fn(&Cache) -> bool,
+    ) -> Result<(), ApiError> {
         let start = Instant::now();
         loop {
             self.drain();
@@ -107,7 +121,9 @@ impl TransaqSession {
                 return Ok(());
             }
             if start.elapsed() > WAIT {
-                return Ok(());
+                return Err(ApiError::new(ErrorCode::Unavailable, message)
+                    .with_detail("operation", operation)
+                    .with_detail("brokerId", "transaq"));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -204,17 +220,24 @@ impl TransaqSession {
             escape(&board),
             escape(&instrument.ticker)
         ))?;
-        self.wait_until(|cache| {
-            cache
-                .quotations
-                .contains_key(&(instrument.ticker.clone(), instrument.venue.clone()))
-        })?;
+        self.wait_until(
+            "get_quote",
+            "TRANSAQ не прислал котировку.",
+            |cache| {
+                cache
+                    .quotations
+                    .contains_key(&(instrument.ticker.clone(), instrument.venue.clone()))
+            },
+        )?;
         let bits = self
             .cache
             .quotations
             .get(&(instrument.ticker.clone(), instrument.venue.clone()))
             .cloned()
-            .unwrap_or_default();
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::Unavailable, "TRANSAQ не прислал котировку.")
+                    .with_detail("operation", "get_quote")
+            })?;
         Ok(Quote {
             ticker: instrument.ticker,
             venue: instrument.venue,
@@ -239,23 +262,24 @@ impl TransaqSession {
             escape(&board),
             escape(&instrument.ticker)
         ))?;
-        self.wait_until(|cache| {
-            cache
-                .books
-                .contains_key(&(instrument.ticker.clone(), instrument.venue.clone()))
-        })?;
+        self.wait_until(
+            "get_orderbook",
+            "TRANSAQ не прислал стакан.",
+            |cache| {
+                cache
+                    .books
+                    .contains_key(&(instrument.ticker.clone(), instrument.venue.clone()))
+            },
+        )?;
         let mut book = self
             .cache
             .books
             .get(&(instrument.ticker.clone(), instrument.venue.clone()))
             .cloned()
-            .unwrap_or(OrderBookSnapshot {
-                ticker: instrument.ticker.clone(),
-                venue: instrument.venue.clone(),
-                depth,
-                bids: Vec::new(),
-                asks: Vec::new(),
-            });
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::Unavailable, "TRANSAQ не прислал стакан.")
+                    .with_detail("operation", "get_orderbook")
+            })?;
         let depth = depth.clamp(1, 50) as usize;
         book.depth = depth as i32;
         book.bids.truncate(depth);
@@ -271,21 +295,22 @@ impl TransaqSession {
     ) -> Result<Vec<Candle>, ApiError> {
         let (instrument, board) = self.resolve(ticker, venue)?;
         let period = period_id(interval);
+        let key = (instrument.ticker.clone(), instrument.venue.clone(), period);
+        self.cache.candles.remove(&key);
         self.transport.send_command(&format!(
             "<command id=\"gethistorydata\"><security><board>{}</board><seccode>{}</seccode></security><period>{period}</period><count>100</count><reset>true</reset></command>",
             escape(&board),
             escape(&instrument.ticker)
         ))?;
-        self.wait_until(|cache| {
-            cache
-                .candles
-                .get(&(instrument.ticker.clone(), instrument.venue.clone()))
-                .is_some_and(|rows| !rows.is_empty())
-        })?;
+        self.wait_until(
+            "get_candles",
+            "TRANSAQ не прислал свечи.",
+            |cache| cache.candles.get(&key).is_some_and(|rows| !rows.is_empty()),
+        )?;
         Ok(self
             .cache
             .candles
-            .get(&(instrument.ticker.clone(), instrument.venue.clone()))
+            .get(&key)
             .cloned()
             .unwrap_or_default()
             .into_iter()
@@ -296,10 +321,7 @@ impl TransaqSession {
             .collect())
     }
 
-    pub fn portfolio(
-        &mut self,
-        client: &str,
-    ) -> Result<(String, Vec<(String, String, String)>), ApiError> {
+    pub fn portfolio(&mut self, client: &str) -> Result<TransaqPortfolio, ApiError> {
         self.ensure()?;
         if !self.cache.clients.iter().any(|c| c == client) {
             return Err(
@@ -361,20 +383,32 @@ impl TransaqSession {
             ApiError::new(ErrorCode::Rejected, message).with_detail("operation", "place_order")
         })?;
         let id = attr(&reply, "transactionid").unwrap_or_default();
-        self.wait_until(|cache| cache.orders.contains_key(&id) || id.is_empty())?;
         if id.is_empty() {
             return Err(ApiError::new(
                 ErrorCode::Rejected,
                 "TRANSAQ не вернул номер заявки.",
             ));
         }
+        let _ = self.wait_until(
+            "place_order",
+            "TRANSAQ не прислал состояние заявки.",
+            |cache| cache.orders.contains_key(&id),
+        );
         Ok(id)
     }
 
     pub fn cancel(&mut self, order_id: &str) -> Result<(), ApiError> {
+        self.ensure()?;
+        let transaction_id = self
+            .cache
+            .orders
+            .get(order_id)
+            .map(|order| order.order_id.clone())
+            .or_else(|| self.cache.orderno_to_transaction.get(order_id).cloned())
+            .unwrap_or_else(|| order_id.to_string());
         let reply = self.transport.send_command(&format!(
             "<command id=\"cancelorder\"><transactionid>{}</transactionid></command>",
-            escape(order_id)
+            escape(&transaction_id)
         ))?;
         command_result_ok(&reply).map_err(|message| {
             ApiError::new(ErrorCode::Rejected, message).with_detail("operation", "cancel_order")
@@ -385,7 +419,7 @@ impl TransaqSession {
 }
 
 fn ingest(cache: &mut Cache, xml: &str) {
-    if xml.contains("<security") {
+    if xml.contains("<securities") {
         for row in elements(xml, "security") {
             let seccode = tag_text(row, "seccode").unwrap_or_default();
             let board = tag_text(row, "board").unwrap_or_default();
@@ -491,6 +525,10 @@ fn ingest(cache: &mut Cache, xml: &str) {
         let board = attr(block, "board")
             .or_else(|| tag_text(block, "board"))
             .unwrap_or_default();
+        let period = attr(block, "period")
+            .or_else(|| tag_text(block, "period"))
+            .and_then(|value| value.parse::<i32>().ok())
+            .unwrap_or(0);
         let (ticker, venue) = ticker_venue(&seccode, &board);
         let mut rows = Vec::new();
         for candle in elements(block, "candle") {
@@ -508,14 +546,25 @@ fn ingest(cache: &mut Cache, xml: &str) {
                 is_complete: true,
             });
         }
-        cache.candles.insert((ticker, venue), rows);
+        cache.candles.insert((ticker, venue, period), rows);
     }
     for row in elements(xml, "order") {
-        let order_id = tag_text(row, "orderno")
+        let transaction_id = attr(row, "transactionid")
             .or_else(|| tag_text(row, "transactionid"))
             .unwrap_or_default();
+        let orderno = tag_text(row, "orderno").unwrap_or_default();
+        let order_id = if !transaction_id.is_empty() {
+            transaction_id
+        } else {
+            orderno.clone()
+        };
         if order_id.is_empty() {
             continue;
+        }
+        if !orderno.is_empty() {
+            cache
+                .orderno_to_transaction
+                .insert(orderno, order_id.clone());
         }
         let seccode = tag_text(row, "seccode").unwrap_or_default();
         let board = tag_text(row, "board").unwrap_or_default();
