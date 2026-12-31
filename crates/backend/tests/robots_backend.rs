@@ -420,6 +420,85 @@ async fn max_loss_trips_from_position_expected_yield() {
 }
 
 #[tokio::test]
+async fn max_loss_empty_account_is_zero_not_unavailable() {
+    let mock = start_mock().await;
+    mock.state().empty_positions = true;
+    let backend = ready_backend();
+    backend
+        .add_connection(
+            &json!({
+                "connectionId": "finam-demo",
+                "brokerId": "finam",
+                "mode": "sandbox",
+                "label": "Финам демо",
+                "token": "finam-secret-XYZ",
+                "endpoint": mock.base_url,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend.accounts().await.unwrap();
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "maxLoss": "0.01",
+                "robotEnabled": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend
+        .start_robot(&json!({ "accountKey": "finam-demo:finam:A12345" }).to_string())
+        .await
+        .unwrap();
+    let listed = backend.robots_snapshot().await;
+    assert_eq!(listed["items"][0]["status"], "running");
+    assert_eq!(listed["items"][0]["lossCheck"], "ok");
+}
+
+#[tokio::test]
+async fn max_loss_trips_from_prices_when_expected_yield_is_missing() {
+    let mock = start_mock().await;
+    mock.state().missing_pnl = true;
+    mock.state().losing = true;
+    let backend = ready_backend();
+    backend
+        .add_connection(
+            &json!({
+                "connectionId": "finam-demo",
+                "brokerId": "finam",
+                "mode": "sandbox",
+                "label": "Финам демо",
+                "token": "finam-secret-XYZ",
+                "endpoint": mock.base_url,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend.accounts().await.unwrap();
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "maxLoss": "100.00",
+                "robotEnabled": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend
+        .start_robot(&json!({ "accountKey": "finam-demo:finam:A12345" }).to_string())
+        .await
+        .unwrap();
+    let listed = backend.robots_snapshot().await;
+    assert_eq!(listed["items"][0]["status"], "stopped");
+    assert_eq!(listed["items"][0]["robotEnabled"], false);
+    assert_eq!(listed["items"][0]["lossCheck"], "ok");
+    assert!(!listed.to_string().contains("finam-secret-XYZ"));
+}
+
+#[tokio::test]
 async fn robot_log_is_empty_until_start_and_hides_secrets() {
     let backend = ready_backend();
     assert_eq!(backend.robot_log_json()["items"], json!([]));
