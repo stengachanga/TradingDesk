@@ -10,7 +10,7 @@ struct FakeEngine {
 }
 
 impl EngineBridge for FakeEngine {
-    fn call(&self, session: RobotSession, method: String, _params: Value) -> EngineFuture {
+    fn call(&self, session: RobotSession, method: String, params: Value) -> EngineFuture {
         self.calls.lock().unwrap().push(method.clone());
         Box::pin(async move {
             if method == "get_status" {
@@ -18,12 +18,23 @@ impl EngineBridge for FakeEngine {
                     "accountKey": session.account_key,
                     "robotEnabled": session.robot_enabled,
                     "liveTrading": false,
+                    "allowedTickers": [{ "ticker": "SBER", "venue": "MOEX" }],
+                    "maxQtyLots": 1,
+                }))
+            } else if method == "preview" {
+                Ok(json!({
+                    "ticker": params.get("ticker"),
+                    "dryRun": true,
                 }))
             } else if method == "place" {
-                Err(ApiError::new(
-                    ErrorCode::DryRunRequired,
-                    "Робот не имеет права на live.",
-                ))
+                if params.get("dryRun").and_then(Value::as_bool) == Some(false) {
+                    Err(ApiError::new(
+                        ErrorCode::DryRunRequired,
+                        "Робот не имеет права на live.",
+                    ))
+                } else {
+                    Ok(json!({ "dryRun": true }))
+                }
             } else {
                 Err(ApiError::new(
                     ErrorCode::InvalidArgument,
@@ -84,6 +95,47 @@ async fn crashed_sidecar_marks_robot_stopped_and_host_keeps_listing() {
     let listed = host.list_json();
     assert_eq!(listed["items"][0]["status"], "stopped");
     assert_eq!(listed["items"][0]["name"], "Сайдкар");
+}
+
+#[tokio::test]
+async fn example_strategy_calls_engine_and_stays_dry_run() {
+    let host = Arc::new(RobotHost::new());
+    let engine = Arc::new(FakeEngine {
+        calls: Mutex::new(Vec::new()),
+    });
+    host.bind_engine(engine.clone());
+    host.set_bin(strategy_script());
+    host.set_child_env("DESK_STRATEGY_PRICE", "270.00");
+    let started = host
+        .start(BUILTIN_ROBOT_ID, "tinvest-sandbox-default:tinvest:acc-1")
+        .await
+        .unwrap();
+    assert_eq!(started["status"], "running");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let calls = engine.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|method| method == "get_status"));
+    assert!(calls.iter().any(|method| method == "preview"));
+    assert!(calls.iter().any(|method| method == "place"));
+    assert!(!calls.iter().any(|method| method == "broker_socket"));
+    let stopped = host.stop(BUILTIN_ROBOT_ID).await.unwrap();
+    assert_eq!(stopped["status"], "stopped");
+}
+
+fn strategy_script() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../strategies/preview_once.py")
+}
+
+#[test]
+fn example_strategy_has_no_broker_socket() {
+    let script = include_str!("../../../strategies/preview_once.py");
+    assert!(!script.contains("tbank.ru"));
+    assert!(!script.contains("finam.ru"));
+    assert!(!script.contains("TINVEST_SANDBOX_TOKEN"));
+    assert!(!script.contains("import socket"));
+    assert!(!script.contains("urllib"));
+    assert!(script.contains("get_status"));
+    assert!(script.contains("preview"));
+    assert!(script.contains("dryRun"));
 }
 
 #[test]
