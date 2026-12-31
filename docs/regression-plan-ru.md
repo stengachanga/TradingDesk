@@ -117,7 +117,7 @@ flowchart TD
 | 2 | Уведомление о рыночных данных | `market-data-notice.test.ts`: первый запуск, скрыто после «Понятно», снова при подключении брокера, ручное открытие и дополнительные окна, недоступное хранилище, русский текст | L5 | P0 | — |
 | 3 | Каталог брокеров | core `broker_catalog_marks_windows_only_adapters`; route `broker_catalog_route_is_read_only`; engine `transaq_connection_follows_the_os` | L1, L3 | P1 | UI `W-broker` не покрыт |
 | 4 | Подключение через UI/API | backend `connections_response_has_no_token`; engine `views_never_contain_tokens`, `metadata_persists_without_tokens`; finam_backend `finam_connection_is_accepted_without_token_in_response_or_metadata`, `finam_env_token_is_reported_as_env_source`; alor_backend `alor_connection_is_accepted_without_token_in_response_or_metadata`; `accounts.test.ts` (запросы Финама и Алора, метки источника токена) | L1, L3, L5 | P0 | TRANSAQ-подключение через backend; UI-форма |
-| 4a | Неверный токен, нет прав, сеть | finam/alor `bad_secret_is_unauthenticated`, `bad_refresh_token_is_unauthenticated`, `connection_refused_is_unavailable`, `broker_errors_map_to_unavailable`; tinvest `errors`; finam_backend/alor_backend `*_outage_does_not_hide_other_connections` | L2 | P0 | Единый набор для всех адаптеров |
+| 4a | Неверный токен, нет прав, сеть | finam/alor `bad_secret_is_unauthenticated`, `bad_refresh_token_is_unauthenticated`, `connection_refused_is_unavailable`, `broker_errors_map_to_unavailable`; tinvest `errors`; finam_backend/alor_backend `*_outage_does_not_hide_other_connections`; `desk_core::conformance` (R-1) на Mock, T-Invest, Финам, Алор, TRANSAQ | L2 | P0 | — (закрыто R-1) |
 | 4b | Боевой режим | engine `live_mode_connections_are_refused`; tinvest `production_token_does_not_open_a_channel`, `sandbox_token_is_refused_on_the_production_host`; alor `contours_follow_connection_mode` | L1, L2 | P0 | — |
 | 6 | Выбор счёта, «Все счета» | core `missing_account_key_is_invalid_argument_not_first_account`, `account_key_allows_colon_inside_account_id`; backend `place_and_cancel_without_account_key_are_invalid_argument`; alor_backend `all_accounts_merge_covers_three_brokers`; `accounts.test.ts` (live-бейдж, «Все счета») | L1, L3, L5 | P0 | TRANSAQ в «Все счета» |
 | 7 | Поиск и карточка | tinvest `instruments` (12 тестов); finam/alor `search_and_instrument_resolution`; route `instrument_search_and_card_routes_decode_queries` | L2, L3 | P1 | — |
@@ -234,7 +234,7 @@ node scripts/live-check.mjs   # только вручную, в торговые
 
 | ID | Задача | Закрывает |
 | --- | --- | --- |
-| R-1 | Общий набор соответствия адаптеров на `BrokerAdapter` с mock-брокером; подключить T-Invest, Финам, Алор, TRANSAQ | Разные наборы у адаптеров |
+| R-1 | ~~Общий набор соответствия адаптеров на `BrokerAdapter` с mock-брокером; подключить T-Invest, Финам, Алор, TRANSAQ~~ — **сделано** (`desk_core::conformance`) | Закрыто |
 | R-2 | Контрактные тесты локального API с поднятым `quote_feed`: подключения, live, удаление, ошибки | Подключения проверяются в основном на уровне engine |
 | R-3 | Контрактный тест MCP: все 18 инструментов, схемы, совпадение с HTTP для Финама, Алора, TRANSAQ | MCP покрыт в основном для T-Invest |
 | R-4 | UI e2e (например, Playwright против `quote_feed` с mock): путь П1 целиком | Нет e2e и рендеринга компонентов |

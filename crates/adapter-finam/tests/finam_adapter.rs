@@ -405,3 +405,36 @@ async fn missing_price_step_is_retried_once_and_left_unknown() {
         .count();
     assert_eq!(asset_calls, 2, "one retry when the step is missing");
 }
+
+#[tokio::test]
+async fn universal_conformance_suite() {
+    use desk_core::conformance::{
+        assert_adapter_conformance, assert_debug_redacts_secret, ConformanceConfig,
+    };
+
+    let mock = start_mock().await;
+    let secret = "finam-secret-XYZ";
+    let locked = adapter(&mock.base_url, secret);
+    let live = adapter(&mock.base_url, secret);
+    live.set_live_opt_in(true);
+    assert_debug_redacts_secret(&locked, secret);
+
+    let facts = locked
+        .resolve_instrument("SBER", Some("MOEX"), Some("A12345"))
+        .await
+        .unwrap();
+    let cfg = ConformanceConfig {
+        expected_broker: BrokerId::Finam,
+        expected_connection: ConnectionId::parse("finam-demo").unwrap(),
+        expected_mode: desk_core::AccountMode::Sandbox,
+        sample_ticker: "SBER".to_string(),
+        sample_venue: Some("MOEX".to_string()),
+        own_account: key("A12345"),
+        instrument_ref: facts.reference,
+        valid_price: DecimalString::parse("100.00").unwrap(),
+        off_step_price: Some(DecimalString::parse("100.005").unwrap()),
+        check_reads: true,
+        check_live_cycle: true,
+    };
+    assert_adapter_conformance(&locked, Some(&live), &cfg).await;
+}
