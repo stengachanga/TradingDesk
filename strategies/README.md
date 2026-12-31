@@ -11,8 +11,9 @@
 Один проход после старта:
 
 1. `get_status`
-2. если белый список не пуст и задан `DESK_STRATEGY_PRICE`, `preview` и `place`
-   с `dryRun: true` по первому разрешённому тикеру и `maxQtyLots`
+2. если белый список не пуст и задан `DESK_STRATEGY_PRICE`, `preview` и, только
+   при `result.ok: true`, `place` с `dryRun: true` по первому разрешённому
+   тикеру и `maxQtyLots`
 3. ждёт `shutdown`
 
 Запуск как процесс робота:

@@ -19,6 +19,10 @@ import sys
 IPC_VERSION = 1
 
 
+class BadFrame(Exception):
+    """Stdin line is not a JSON object."""
+
+
 def write_msg(message: dict) -> None:
     sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
     sys.stdout.flush()
@@ -28,7 +32,13 @@ def read_msg() -> dict | None:
     line = sys.stdin.readline()
     if line == "":
         return None
-    return json.loads(line)
+    try:
+        message = json.loads(line)
+    except json.JSONDecodeError as err:
+        raise BadFrame from err
+    if not isinstance(message, dict):
+        raise BadFrame
+    return message
 
 
 def call_engine(call_id: int, method: str, params: dict) -> dict | None:
@@ -57,6 +67,13 @@ def strategy_price() -> str | None:
     return raw or None
 
 
+def preview_accepted(reply: dict | None) -> bool:
+    if reply is None or reply.get("ok") is not True:
+        return False
+    result = reply.get("result")
+    return isinstance(result, dict) and result.get("ok") is True
+
+
 def run_once(status: dict) -> None:
     tickers = status.get("allowedTickers") or []
     price = strategy_price()
@@ -77,25 +94,28 @@ def run_once(status: dict) -> None:
         "dryRun": True,
     }
     preview = call_engine(2, "preview", order)
-    if preview is None or not preview.get("ok"):
+    if not preview_accepted(preview):
         return
     call_engine(3, "place", order)
 
 
 def main() -> int:
-    hello = read_msg()
-    if not hello or hello.get("type") != "hello" or hello.get("v") != IPC_VERSION:
+    try:
+        hello = read_msg()
+        if not hello or hello.get("type") != "hello" or hello.get("v") != IPC_VERSION:
+            return 1
+        write_msg({"type": "ready", "v": IPC_VERSION})
+
+        status_reply = call_engine(1, "get_status", {})
+        if status_reply and status_reply.get("ok"):
+            run_once(status_reply.get("result") or {})
+
+        while True:
+            message = read_msg()
+            if message is None or message.get("type") == "shutdown":
+                return 0
+    except BadFrame:
         return 1
-    write_msg({"type": "ready", "v": IPC_VERSION})
-
-    status_reply = call_engine(1, "get_status", {})
-    if status_reply and status_reply.get("ok"):
-        run_once(status_reply.get("result") or {})
-
-    while True:
-        message = read_msg()
-        if message is None or message.get("type") == "shutdown":
-            return 0
 
 
 if __name__ == "__main__":
