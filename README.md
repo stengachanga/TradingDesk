@@ -24,6 +24,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
 - **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 14 tools, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
+- **Рыночные данные (условия бирж и брокеров, проверка репозитория, черновики оговорок для пользователя):** [docs/market-data-ru.md](docs/market-data-ru.md)
 - **План развития v2 (V2-1…V2-8: мониторы, рабочие столы, несколько аккаунтов и брокеров, аналитика; зависимости, противоречия, производительность и надёжность):** [docs/roadmap-v2-ru.md](docs/roadmap-v2-ru.md)
 - **Ревью спецификаций в OpenSpec:** завершённые change лежат в `openspec/changes/archive/`, актуальные требования — в `openspec/specs/`. Проверка: `npx openspec validate --all --strict`.
 
