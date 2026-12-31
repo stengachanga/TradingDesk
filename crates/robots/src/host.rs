@@ -721,7 +721,7 @@ fn safe_ticker(value: Option<&Value>) -> Option<String> {
     }
     ticker
         .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '@' | ':'))
         .then_some(ticker)
 }
 

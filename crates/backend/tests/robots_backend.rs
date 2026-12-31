@@ -445,6 +445,19 @@ async fn robot_log_is_empty_until_start_and_hides_secrets() {
             }),
         )
         .await;
+    let _ = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "GAZP@MISX",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "150.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await;
     backend
         .stop_robot(&json!({ "robotId": "sidecar" }).to_string())
         .await
@@ -463,11 +476,19 @@ async fn robot_log_is_empty_until_start_and_hides_secrets() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["kind"] == "reject" && item["code"] == "Rejected")
+        .find(|item| item["kind"] == "reject" && item["ticker"] == "GAZP")
         .expect("whitelist reject");
     assert_eq!(reject["method"], "preview");
-    assert_eq!(reject["ticker"], "GAZP");
+    assert_eq!(reject["code"], "Rejected");
     assert_eq!(reject["qtyLots"], 1);
+    let finam_reject = log["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["ticker"] == "GAZP@MISX")
+        .expect("finam ticker in log");
+    assert_eq!(finam_reject["kind"], "reject");
+    assert_eq!(finam_reject["code"], "Rejected");
     assert!(reject["at"].as_str().unwrap().ends_with('Z'));
     let stop = log["items"]
         .as_array()
