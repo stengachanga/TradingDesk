@@ -370,12 +370,7 @@ impl ConnectionManager {
             Some(raw) => BrokerId::parse(raw)?,
             None => BrokerId::TInvest,
         };
-        if !matches!(broker, BrokerId::TInvest | BrokerId::Finam | BrokerId::Alor) {
-            return Err(
-                invalid("Поддерживаются подключения T-Invest, Финам и Алор.")
-                    .with_detail("field", "brokerId"),
-            );
-        }
+        desk_core::refuse_unavailable_broker(broker, std::env::consts::OS)?;
         let endpoint = input
             .endpoint
             .as_deref()
@@ -723,6 +718,25 @@ mod tests {
             auth_endpoint: None,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn transaq_connection_is_adapter_unavailable() {
+        let m = manager();
+        let err = m
+            .add(NewConnection {
+                connection_id: "transaq-1".into(),
+                broker_id: Some("transaq".into()),
+                mode: Some("sandbox".into()),
+                label: None,
+                token: Some("unused".into()),
+                endpoint: None,
+                client_id: None,
+                auth_endpoint: None,
+            })
+            .unwrap_err();
+        assert_eq!(err.code, desk_core::ErrorCode::AdapterUnavailable);
+        assert_eq!(m.list().len(), 1);
     }
 
     #[test]

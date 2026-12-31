@@ -186,6 +186,10 @@ impl DeskBackend {
         }
     }
 
+    pub fn brokers_json(&self) -> Value {
+        json!({ "items": desk_core::broker_catalog(std::env::consts::OS) })
+    }
+
     pub fn connections_json(&self) -> Value {
         json!({
             "items": self.connection_views(),

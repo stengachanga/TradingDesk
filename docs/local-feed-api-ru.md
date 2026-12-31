@@ -61,6 +61,7 @@
 | `POST` | `/api/preview` | Локальная проверка лимитной заявки (Buy/Sell) без записи в книгу | Нет |
 | `POST` | `/api/place` | Выставление лимитной заявки (Buy/Sell) в песочницу | **Да** |
 | `POST` | `/api/cancel` | Снятие активной заявки в песочнице по `orderId` | **Да** |
+| `GET` | `/api/brokers` | Каталог адаптеров: `brokerId`, имя, `available`, причина недоступности | Нет |
 | `GET` | `/api/robots` | Список роботов: имя, `running`/`stopped`, счёт, `lossCheck`. Перед ответом проверяется `maxLoss` | Нет |
 | `POST` | `/api/robots/start` | Запуск sidecar на обязательном `accountKey` | Нет |
 | `POST` | `/api/robots/stop` | Остановка sidecar | Нет |

@@ -54,6 +54,8 @@ pub enum BrokerId {
     TInvest,
     Finam,
     Alor,
+    Transaq,
+    Quik,
 }
 
 impl BrokerId {
@@ -62,6 +64,8 @@ impl BrokerId {
             Self::TInvest => "tinvest",
             Self::Finam => "finam",
             Self::Alor => "alor",
+            Self::Transaq => "transaq",
+            Self::Quik => "quik",
         }
     }
 
@@ -70,9 +74,71 @@ impl BrokerId {
             "tinvest" => Ok(Self::TInvest),
             "finam" => Ok(Self::Finam),
             "alor" => Ok(Self::Alor),
+            "transaq" => Ok(Self::Transaq),
+            "quik" => Ok(Self::Quik),
             _ => Err(invalid("Неизвестный brokerId.").with_detail("brokerId", value)),
         }
     }
+
+    /// Brokers that already have a working adapter in this build.
+    pub const fn adapter_ready(self) -> bool {
+        matches!(self, Self::TInvest | Self::Finam | Self::Alor)
+    }
+
+    /// TRANSAQ and QUIK are Windows-only clients.
+    pub const fn windows_only(self) -> bool {
+        matches!(self, Self::Transaq | Self::Quik)
+    }
+}
+
+/// One row of the broker picker (P5-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerCatalogItem {
+    pub broker_id: BrokerId,
+    pub name: &'static str,
+    pub available: bool,
+    pub reason: Option<&'static str>,
+}
+
+pub fn broker_catalog(os: &str) -> Vec<BrokerCatalogItem> {
+    [
+        (BrokerId::TInvest, "T-Invest"),
+        (BrokerId::Finam, "Финам"),
+        (BrokerId::Alor, "Алор"),
+        (BrokerId::Transaq, "TRANSAQ"),
+        (BrokerId::Quik, "QUIK"),
+    ]
+    .into_iter()
+    .map(|(broker_id, name)| {
+        let reason = broker_unavailable_reason(broker_id, os);
+        BrokerCatalogItem {
+            broker_id,
+            name,
+            available: reason.is_none(),
+            reason,
+        }
+    })
+    .collect()
+}
+
+pub fn broker_unavailable_reason(broker: BrokerId, os: &str) -> Option<&'static str> {
+    if broker.windows_only() && os != "windows" {
+        return Some("недоступен на этой ОС");
+    }
+    if !broker.adapter_ready() {
+        return Some("адаптер ещё не подключён");
+    }
+    None
+}
+
+pub fn refuse_unavailable_broker(broker: BrokerId, os: &str) -> Result<(), ApiError> {
+    let Some(reason) = broker_unavailable_reason(broker, os) else {
+        return Ok(());
+    };
+    Err(ApiError::new(ErrorCode::AdapterUnavailable, reason)
+        .with_detail("brokerId", broker.as_str())
+        .with_detail("os", os))
 }
 
 impl fmt::Display for BrokerId {
@@ -1419,6 +1485,31 @@ mod tests {
         fn capabilities(&self) -> AdapterCapabilities {
             AdapterCapabilities::default()
         }
+    }
+
+    #[test]
+    fn broker_catalog_marks_windows_only_adapters() {
+        assert_eq!(BrokerId::parse("transaq").unwrap(), BrokerId::Transaq);
+        assert_eq!(BrokerId::parse("quik").unwrap(), BrokerId::Quik);
+        let linux = broker_catalog("linux");
+        let transaq = linux
+            .iter()
+            .find(|item| item.broker_id == BrokerId::Transaq)
+            .unwrap();
+        assert!(!transaq.available);
+        assert_eq!(transaq.reason, Some("недоступен на этой ОС"));
+        assert!(linux
+            .iter()
+            .any(|item| item.broker_id == BrokerId::TInvest && item.available));
+        let windows = broker_catalog("windows");
+        let quik = windows
+            .iter()
+            .find(|item| item.broker_id == BrokerId::Quik)
+            .unwrap();
+        assert!(!quik.available);
+        assert_eq!(quik.reason, Some("адаптер ещё не подключён"));
+        let err = refuse_unavailable_broker(BrokerId::Transaq, "macos").unwrap_err();
+        assert_eq!(err.code, ErrorCode::AdapterUnavailable);
     }
 
     #[test]

@@ -17,6 +17,7 @@ export const WIDGET_IDS = [
   "W-blotter",
   "W-portfolio",
   "W-connections",
+  "W-broker",
   "W-analytics-summary",
   "W-allocation",
   "W-equity-curve",
@@ -151,6 +152,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     allowMultiple: true,
     minWidth: 320,
     minHeight: 160,
+  },
+  "W-broker": {
+    id: "W-broker",
+    title: "Брокеры",
+    description: "Список адаптеров; недоступный на этой ОС не выбирается",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 240,
+    minHeight: 120,
   },
   "W-analytics-summary": {
     id: "W-analytics-summary",
