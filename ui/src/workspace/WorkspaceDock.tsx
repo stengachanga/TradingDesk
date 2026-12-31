@@ -67,6 +67,7 @@ import type { ApiErrorEnvelope } from "@/lib/errors";
 import type { LiveQuote } from "@/lib/quotes";
 import {
   BlotterWidget,
+  BrokerWidget,
   ConnectionsWidget,
   AllocationWidget,
   AnalyticsSummaryWidget,
@@ -106,6 +107,7 @@ const components = {
   "W-blotter": BlotterWidget,
   "W-portfolio": PortfolioWidget,
   "W-connections": ConnectionsWidget,
+  "W-broker": BrokerWidget,
   "W-analytics-summary": AnalyticsSummaryWidget,
   "W-allocation": AllocationWidget,
   "W-equity-curve": EquityCurveWidget,

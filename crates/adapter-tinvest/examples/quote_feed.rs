@@ -235,6 +235,7 @@ async fn handle(
         }
         FeedRoute::RobotsKill => respond(&mut socket, backend.kill_robots().await).await,
         FeedRoute::RobotsLog => write_json(&mut socket, 200, &backend.robot_log_json()).await,
+        FeedRoute::Brokers => write_json(&mut socket, 200, &backend.brokers_json()).await,
         FeedRoute::Connections => write_json(&mut socket, 200, &backend.connections_json()).await,
         FeedRoute::ConnectionsCreate => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { Blotter } from "@/components/Blotter";
+import { BrokerPicker } from "@/components/BrokerPicker";
 import { Connections } from "@/components/Connections";
 import { Allocation } from "@/components/analytics/Allocation";
 import { AnalyticsSummary } from "@/components/analytics/AnalyticsSummary";
@@ -336,6 +337,14 @@ export function KillWidget() {
   return (
     <Frame>
       <KillSwitch />
+    </Frame>
+  );
+}
+
+export function BrokerWidget() {
+  return (
+    <Frame scroll>
+      <BrokerPicker />
     </Frame>
   );
 }

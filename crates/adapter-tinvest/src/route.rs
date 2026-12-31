@@ -41,6 +41,7 @@ pub enum FeedRoute {
     Preview,
     Place,
     Cancel,
+    Brokers,
     Connections,
     ConnectionsCreate,
     ConnectionsLive,
@@ -134,6 +135,7 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("POST", "/api/preview") => FeedRoute::Preview,
         ("POST", "/api/place") => FeedRoute::Place,
         ("POST", "/api/cancel") => FeedRoute::Cancel,
+        ("GET" | "HEAD", "/api/brokers") => FeedRoute::Brokers,
         ("GET" | "HEAD", "/api/connections") => FeedRoute::Connections,
         ("POST", "/api/connections") => FeedRoute::ConnectionsCreate,
         ("POST", "/api/connections/live") => FeedRoute::ConnectionsLive,
@@ -373,6 +375,15 @@ mod tests {
         );
         assert_eq!(
             classify_request("POST", "/api/orderbook"),
+            FeedRoute::NotFound
+        );
+    }
+
+    #[test]
+    fn broker_catalog_route_is_read_only() {
+        assert_eq!(classify_request("GET", "/api/brokers"), FeedRoute::Brokers);
+        assert_eq!(
+            classify_request("POST", "/api/brokers"),
             FeedRoute::NotFound
         );
     }
