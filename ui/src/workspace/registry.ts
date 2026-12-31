@@ -25,6 +25,7 @@ export const WIDGET_IDS = [
   "W-robots",
   "W-robot-config",
   "W-kill",
+  "W-robot-log",
 ] as const;
 
 export type WidgetId = (typeof WIDGET_IDS)[number];
@@ -231,6 +232,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     allowMultiple: true,
     minWidth: 220,
     minHeight: 80,
+  },
+  "W-robot-log": {
+    id: "W-robot-log",
+    title: "Журнал робота",
+    description: "Старт, проверка, заявка, отказ и остановка",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 240,
+    minHeight: 120,
   },
 };
 

@@ -420,6 +420,213 @@ async fn max_loss_trips_from_position_expected_yield() {
 }
 
 #[tokio::test]
+async fn robot_log_is_empty_until_start_and_hides_secrets() {
+    let backend = ready_backend();
+    assert_eq!(backend.robot_log_json()["items"], json!([]));
+    backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap();
+    let session = desk_robots::RobotSession {
+        robot_id: "sidecar".into(),
+        account_key: ACCOUNT.into(),
+        robot_enabled: false,
+    };
+    let _ = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "GAZP",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "150.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await;
+    let _ = backend
+        .robot_engine_call(
+            &session,
+            "preview",
+            json!({
+                "ticker": "GAZP@MISX",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "150.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await;
+    backend
+        .stop_robot(&json!({ "robotId": "sidecar" }).to_string())
+        .await
+        .unwrap();
+    backend
+        .robots
+        .log_event("sidecar", "reject", "token leaked");
+    let log = backend.robot_log_json();
+    let text = log.to_string();
+    assert!(text.contains("\"kind\":\"start\""));
+    assert!(text.contains("\"kind\":\"reject\""));
+    assert!(text.contains("\"kind\":\"stop\""));
+    assert!(!text.to_ascii_lowercase().contains("token"));
+    assert!(!text.contains("finam-secret"));
+    let reject = log["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "reject" && item["ticker"] == "GAZP")
+        .expect("whitelist reject");
+    assert_eq!(reject["method"], "preview");
+    assert_eq!(reject["code"], "Rejected");
+    assert_eq!(reject["qtyLots"], 1);
+    let finam_reject = log["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["ticker"] == "GAZP@MISX")
+        .expect("finam ticker in log");
+    assert_eq!(finam_reject["kind"], "reject");
+    assert_eq!(finam_reject["code"], "Rejected");
+    assert!(reject["at"].as_str().unwrap().ends_with('Z'));
+    let stop = log["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "stop")
+        .expect("stop");
+    assert_eq!(stop["reason"], "manual");
+}
+
+#[tokio::test]
+async fn robot_log_skips_repeat_stop_and_records_cancel_and_crash() {
+    let backend = ready_backend();
+    backend
+        .configure_robot(
+            &json!({
+                "robotId": "sidecar",
+                "allowedTickers": [{ "ticker": "SBER", "venue": "MOEX" }],
+                "maxQtyLots": 1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap();
+    let again = backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap_err();
+    assert_eq!(again.code, ErrorCode::Rejected);
+
+    let session = desk_robots::RobotSession {
+        robot_id: "sidecar".into(),
+        account_key: ACCOUNT.into(),
+        robot_enabled: false,
+    };
+    let over = backend
+        .robot_engine_call(
+            &session,
+            "place",
+            json!({
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "qtyLots": 5,
+                "price": "270.00",
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(over.code, ErrorCode::Rejected);
+    let live = backend
+        .robot_engine_call(
+            &session,
+            "place",
+            json!({
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "qtyLots": 1,
+                "price": "270.00",
+                "dryRun": false,
+                "accountKey": ACCOUNT,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(live.code, ErrorCode::DryRunRequired);
+    backend
+        .robot_engine_call(
+            &session,
+            "cancel",
+            json!({ "orderId": "dry-1", "accountKey": ACCOUNT }),
+        )
+        .await
+        .unwrap();
+
+    backend
+        .stop_robot(&json!({ "robotId": "sidecar" }).to_string())
+        .await
+        .unwrap();
+    backend
+        .stop_robot(&json!({ "robotId": "sidecar" }).to_string())
+        .await
+        .unwrap();
+    backend.kill_robots().await.unwrap();
+
+    let log = backend.robot_log_json();
+    let items = log["items"].as_array().unwrap();
+    let stops: Vec<_> = items.iter().filter(|item| item["kind"] == "stop").collect();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0]["reason"], "manual");
+    let start_reject = items
+        .iter()
+        .find(|item| item["kind"] == "reject" && item["method"] == "start")
+        .expect("repeat start");
+    assert_eq!(start_reject["code"], "Rejected");
+    assert_eq!(start_reject["reason"], "alreadyRunning");
+    let qty_reject = items
+        .iter()
+        .find(|item| item["code"] == "Rejected" && item["method"] == "place")
+        .expect("qty reject");
+    assert_eq!(qty_reject["qtyLots"], 5);
+    let dry = items
+        .iter()
+        .find(|item| item["code"] == "DryRunRequired")
+        .expect("dry run");
+    assert_eq!(dry["method"], "place");
+    assert_eq!(dry["dryRun"], false);
+    let cancel = items
+        .iter()
+        .find(|item| item["kind"] == "cancel")
+        .expect("cancel");
+    assert_eq!(cancel["method"], "cancel");
+    assert_eq!(cancel["dryRun"], true);
+    assert!(!log.to_string().to_ascii_lowercase().contains("token"));
+
+    backend
+        .robots
+        .set_child_env("DESK_ROBOT_MODE", "crash-after-ready");
+    backend
+        .start_robot(&json!({ "accountKey": ACCOUNT }).to_string())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(backend.robots_json()["items"][0]["status"], "stopped");
+    let after = backend.robot_log_json();
+    let crash = after["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["reason"] == "crash")
+        .expect("crash");
+    assert_eq!(crash["kind"], "stop");
+}
+
+#[tokio::test]
 async fn start_without_account_key_is_rejected() {
     let backend = ready_backend();
     let err = backend.start_robot("{}").await.unwrap_err();

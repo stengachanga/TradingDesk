@@ -37,6 +37,20 @@ impl EngineBridge for BackendBridge {
     }
 }
 
+fn call_detail(method: &str, params: &Value) -> Value {
+    let mut detail = json!({ "method": method });
+    if let Some(ticker) = params.get("ticker").and_then(Value::as_str) {
+        detail["ticker"] = json!(ticker);
+    }
+    if let Some(qty) = params.get("qtyLots") {
+        detail["qtyLots"] = qty.clone();
+    }
+    if method == "place" || method == "cancel" {
+        detail["dryRun"] = json!(dry_run_flag(params));
+    }
+    detail
+}
+
 fn dry_run_flag(params: &Value) -> bool {
     params
         .get("dryRun")
@@ -108,9 +122,42 @@ impl DeskBackend {
             .with_detail("field", "accountKey")
         })?;
         self.manager.route_read(Some(&key))?;
-        self.robots
+        match self
+            .robots
             .start(robot_id, &key.to_canonical_string())
             .await
+        {
+            Ok(view) => {
+                self.robots.log_detail(
+                    robot_id,
+                    "start",
+                    "Робот запущен.",
+                    json!({ "method": "start" }),
+                );
+                Ok(view)
+            }
+            Err(err) => {
+                let reason = if err.message.contains("уже запущен") {
+                    "alreadyRunning"
+                } else {
+                    ""
+                };
+                let mut detail = json!({
+                    "method": "start",
+                    "code": err.code.as_str(),
+                });
+                if !reason.is_empty() {
+                    detail["reason"] = json!(reason);
+                }
+                self.robots
+                    .log_detail(robot_id, "reject", "Запуск робота отклонён.", detail);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn robot_log_json(&self) -> Value {
+        self.robots.log_json()
     }
 
     pub async fn robots_snapshot(&self) -> Value {
@@ -156,8 +203,16 @@ impl DeskBackend {
     }
 
     async fn halt_robot(&self, robot_id: &str, reason: &str) -> Result<Value, ApiError> {
-        self.robots.stop(robot_id).await?;
+        let (_, stopped) = self.robots.stop_changed(robot_id).await?;
         self.robots.disable(robot_id);
+        if stopped {
+            self.robots.log_detail(
+                robot_id,
+                "stop",
+                "Робот остановлен.",
+                json!({ "method": "stop", "reason": reason }),
+            );
+        }
         let account_key = self.robots.account_key(robot_id);
         let live = account_key
             .as_deref()
@@ -223,8 +278,18 @@ impl DeskBackend {
             .get("robotId")
             .and_then(Value::as_str)
             .unwrap_or(desk_robots::BUILTIN_ROBOT_ID)
-            .trim();
-        self.robots.stop(robot_id).await
+            .trim()
+            .to_string();
+        let (stopped, changed) = self.robots.stop_changed(&robot_id).await?;
+        if changed {
+            self.robots.log_detail(
+                &robot_id,
+                "stop",
+                "Робот остановлен.",
+                json!({ "method": "stop", "reason": "manual" }),
+            );
+        }
+        Ok(stopped)
     }
 
     pub async fn robot_engine_call(
@@ -234,6 +299,54 @@ impl DeskBackend {
         params: Value,
     ) -> Result<Value, ApiError> {
         self.enforce_max_loss(&session.robot_id).await?;
+        let detail = call_detail(method, &params);
+        let result = self.robot_engine_call_inner(session, method, params).await;
+        match (&result, method) {
+            (Ok(_), "preview") => {
+                self.robots.log_detail(
+                    &session.robot_id,
+                    "preview",
+                    "Проверка заявки робота.",
+                    detail,
+                );
+            }
+            (Ok(value), "place") => {
+                let mut row = detail;
+                if let Some(dry) = value.get("dryRun").and_then(Value::as_bool) {
+                    row["dryRun"] = json!(dry);
+                }
+                self.robots.log_detail(
+                    &session.robot_id,
+                    "place",
+                    "Заявка робота обработана.",
+                    row,
+                );
+            }
+            (Ok(value), "cancel") => {
+                let mut row = detail;
+                if let Some(dry) = value.get("dryRun").and_then(Value::as_bool) {
+                    row["dryRun"] = json!(dry);
+                }
+                self.robots
+                    .log_detail(&session.robot_id, "cancel", "Снятие заявки робота.", row);
+            }
+            (Err(err), "preview" | "place" | "cancel") => {
+                let mut row = detail;
+                row["code"] = json!(err.code.as_str());
+                self.robots
+                    .log_detail(&session.robot_id, "reject", "Вызов робота отклонён.", row);
+            }
+            _ => {}
+        }
+        result
+    }
+
+    async fn robot_engine_call_inner(
+        &self,
+        session: &RobotSession,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ApiError> {
         match method {
             "get_status" => {
                 let key = desk_core::AccountKey::parse(&session.account_key)?;

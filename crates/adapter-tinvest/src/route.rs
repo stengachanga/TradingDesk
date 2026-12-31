@@ -76,6 +76,8 @@ pub enum FeedRoute {
     RobotsConfig,
     /// P4-3: stop every robot and cancel its working orders when live allows.
     RobotsKill,
+    /// P4-4: robot event log.
+    RobotsLog,
     NotFound,
 }
 
@@ -161,6 +163,7 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("POST", "/api/robots/stop") => FeedRoute::RobotsStop,
         ("POST", "/api/robots/config") => FeedRoute::RobotsConfig,
         ("POST", "/api/robots/kill") => FeedRoute::RobotsKill,
+        ("GET" | "HEAD", "/api/robots/log") => FeedRoute::RobotsLog,
         _ => FeedRoute::NotFound,
     }
 }
@@ -392,6 +395,10 @@ mod tests {
         assert_eq!(
             classify_request("POST", "/api/robots/kill"),
             FeedRoute::RobotsKill
+        );
+        assert_eq!(
+            classify_request("GET", "/api/robots/log"),
+            FeedRoute::RobotsLog
         );
         assert_eq!(classify_request("POST", "/api/robots"), FeedRoute::NotFound);
         assert_eq!(
