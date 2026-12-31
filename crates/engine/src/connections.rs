@@ -387,6 +387,11 @@ impl ConnectionManager {
     }
 
     pub fn add(&self, input: NewConnection) -> Result<ConnectionView, ApiError> {
+        self.add_for_os(input, std::env::consts::OS)
+    }
+
+    #[doc(hidden)]
+    pub fn add_for_os(&self, input: NewConnection, os: &str) -> Result<ConnectionView, ApiError> {
         let connection_id = ConnectionId::parse(input.connection_id.trim())?;
         let broker = match input
             .broker_id
@@ -397,7 +402,7 @@ impl ConnectionManager {
             Some(raw) => BrokerId::parse(raw)?,
             None => BrokerId::TInvest,
         };
-        desk_core::refuse_unavailable_broker(broker, std::env::consts::OS)?;
+        desk_core::refuse_unavailable_broker(broker, os)?;
         let endpoint = input
             .endpoint
             .as_deref()

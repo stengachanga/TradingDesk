@@ -16,6 +16,38 @@ use serde_json::{json, Value};
 use crate::{fingerprint, DeskBackend};
 
 impl DeskBackend {
+    /// Register a mocked TRANSAQ connection for cross-platform backend tests (R-6).
+    #[doc(hidden)]
+    pub fn attach_mock_transaq(
+        &self,
+        connection_id: &str,
+        login: &str,
+        password: &str,
+        host: &str,
+        port: u16,
+        adapter: Arc<TransaqAdapter>,
+    ) -> Result<Value, ApiError> {
+        let view = self.manager.add_for_os(
+            desk_engine::NewConnection {
+                connection_id: connection_id.to_string(),
+                broker_id: Some("transaq".to_string()),
+                mode: Some("sandbox".to_string()),
+                label: Some("TRANSAQ Mock".to_string()),
+                token: Some(password.to_string()),
+                endpoint: Some(format!("{host}:{port}")),
+                client_id: Some(login.to_string()),
+                auth_endpoint: None,
+                dll_path: None,
+            },
+            "windows",
+        )?;
+        let print = fingerprint(password);
+        let signature = format!("{login}|{host}|{port}|");
+        let mut cache = self.transaq.lock().unwrap_or_else(|p| p.into_inner());
+        cache.insert(connection_id.to_string(), (print, signature, adapter));
+        Ok(json!({ "ok": true, "connection": view }))
+    }
+
     pub(crate) fn transaq_adapter(
         &self,
         connection_id: &str,
