@@ -115,14 +115,14 @@ flowchart TD
 | --- | --- | --- | --- | --- | --- |
 | 1 | Первый запуск, live выключен | core `live_trading_is_off_by_default`; engine `connections::default_connection_exists_and_live_is_off`; core `broker::new_connections_and_accounts_start_with_live_off` | L1 | P0 | e2e первого запуска |
 | 2 | Уведомление о рыночных данных | `market-data-notice.test.ts`: первый запуск, скрыто после «Понятно», снова при подключении брокера, ручное открытие и дополнительные окна, недоступное хранилище, русский текст | L5 | P0 | — |
-| 3 | Каталог брокеров | core `broker_catalog_marks_windows_only_adapters`; route `broker_catalog_route_is_read_only`; engine `transaq_connection_follows_the_os` | L1, L3 | P1 | UI `W-broker` не покрыт |
+| 3 | Каталог брокеров | core `broker_catalog_marks_windows_only_adapters`; route `broker_catalog_route_is_read_only`; engine `transaq_connection_follows_the_os`; `widget-helpers.test.ts` (W-broker) | L1, L3, L5 | P1 | — (закрыто R-5) |
 | 4 | Подключение через UI/API | backend `connections_response_has_no_token`; engine `views_never_contain_tokens`, `metadata_persists_without_tokens`; finam_backend `finam_connection_is_accepted_without_token_in_response_or_metadata`, `finam_env_token_is_reported_as_env_source`; alor_backend `alor_connection_is_accepted_without_token_in_response_or_metadata`; `accounts.test.ts` (запросы Финама и Алора, метки источника токена) | L1, L3, L5 | P0 | TRANSAQ-подключение через backend; UI-форма |
 | 4a | Неверный токен, нет прав, сеть | finam/alor `bad_secret_is_unauthenticated`, `bad_refresh_token_is_unauthenticated`, `connection_refused_is_unavailable`, `broker_errors_map_to_unavailable`; tinvest `errors`; finam_backend/alor_backend `*_outage_does_not_hide_other_connections`; `desk_core::conformance` (R-1) на Mock, T-Invest, Финам, Алор, TRANSAQ | L2 | P0 | — (закрыто R-1) |
 | 4b | Боевой режим | engine `live_mode_connections_are_refused`; tinvest `production_token_does_not_open_a_channel`, `sandbox_token_is_refused_on_the_production_host`; alor `contours_follow_connection_mode` | L1, L2 | P0 | — |
 | 6 | Выбор счёта, «Все счета» | core `missing_account_key_is_invalid_argument_not_first_account`, `account_key_allows_colon_inside_account_id`; backend `place_and_cancel_without_account_key_are_invalid_argument`; alor_backend `all_accounts_merge_covers_three_brokers`; `accounts.test.ts` (live-бейдж, «Все счета») | L1, L3, L5 | P0 | TRANSAQ в «Все счета» |
 | 7 | Поиск и карточка | tinvest `instruments` (12 тестов); finam/alor `search_and_instrument_resolution`; route `instrument_search_and_card_routes_decode_queries` | L2, L3 | P1 | — |
 | 8 | Раскладка, мониторы, окна | `workspace.test.ts` (реестр, пресеты, сохранение, экспорт без токенов, каналы); `windows.test.ts`; backend `window_layout` (16 тестов) | L1, L5 | P1 | e2e нескольких окон |
-| 9 | График, стакан, лента | tinvest `market`, `bbo`; `orderbook.test.ts`; `chart-scale.test.ts`; `talib-align.test.ts`; backend `quote_hub` | L1, L2, L5 | P1 | Лента `W-tape` (`tape.ts`) без тестов |
+| 9 | График, стакан, лента | tinvest `market`, `bbo`; `orderbook.test.ts`; `chart-scale.test.ts`; `talib-align.test.ts`; `tape.test.ts` (W-tape); backend `quote_hub` | L1, L2, L5 | P1 | — (закрыто R-5) |
 | 10 | Preview | core `preview` (8), `model::preview_does_not_submit`; backend `preview_binding_mismatch_is_account_mismatch`; core `preview_binding_rejects_account_broker_or_mode_switch`; finam_backend `finam_preview_accepts_decimal_price_when_finam_omits_price_step` | L1, L3 | P0 | — |
 | 11 | Включение live, демо-счёт Финама | engine `finam_live_covers_only_the_confirmed_demo_account`, `live_opt_in_is_isolated_between_connections`; backend `live_disabled_is_per_connection`; core `opt_in_on_one_account_does_not_unlock_another`; `accounts.test.ts` «shows live only on the confirmed demo account of a Finam connection» | L1, L5 | P0 | — |
 | 12 | Place лимит | tinvest `place_is_refused_before_network_when_live_off`; finam/alor `place_requires_opt_in…`; mcp `place_order_with_dry_run_false_and_live_off_returns_mcp_is_error_live_disabled`; `hotkeys.test.ts` | L2, L4, L5 | P0 | Рыночная заявка Алора; e2e тикета |
@@ -133,7 +133,7 @@ flowchart TD
 | 18 | Журнал заявок | engine `journal::cancelled_orders_survive_reopen_and_are_scoped_by_account_key`; `accounts.test.ts` «merges blotter rows of both brokers and tags the broker» | L1, L5 | P1 | Журнал сделок как отдельная поверхность |
 | 19 | Аналитика | analytics (24 теста, включая `colon_finam_account_id_is_stored_and_attributed_to_finam`); analytics_backend (6); `analytics.test.ts` | L1, L3, L5 | P1 | Свод по трём брокерам на mock end-to-end |
 | 20 | Выгрузка и MCP аналитики | `workspace.test.ts` «export never contains tokens or secrets»; mcp `analytics_tests` (6) | L4, L5 | P1 | Выгрузка отчётов (фаза 8) |
-| 21 | Робот | robots_backend (13); robots `host` (7); backend `robots` maxLoss (7); `robot-config.test.ts` | L1, L3, L5 | P1 | UI `W-kill`, `W-robot-log` |
+| 21 | Робот | robots_backend (13); robots `host` (7); backend `robots` maxLoss (7); `robot-config.test.ts`; `widget-helpers.test.ts` (W-kill, W-robot-log) | L1, L3, L5 | P1 | — (закрыто R-5) |
 | — | Безопасность токенов | engine `secrets` (6); finam/alor `secrets_are_masked_in_debug_and_display`, `adapter_debug_never_prints_secret`; transaq `password_debug_is_masked`; mcp `get_status_reflects_context_without_leaking_secrets`; robots_backend `robot_log_is_empty_until_start_and_hides_secrets` | L1–L4 | P0 | — |
 | — | Живой цикл заявки | `live-check.test.mjs` (11, mock); `live-check.mjs` (живой, вручную) | L7 | P0 перед релизом | Алор dev и TRANSAQ в live-check |
 
@@ -238,7 +238,7 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | R-2 | Контрактные тесты локального API с поднятым `quote_feed`: подключения, live, удаление, ошибки | Подключения проверяются в основном на уровне engine |
 | R-3 | Контрактный тест MCP: все 18 инструментов, схемы, совпадение с HTTP для Финама, Алора, TRANSAQ | MCP покрыт в основном для T-Invest |
 | R-4 | UI e2e (например, Playwright против `quote_feed` с mock): путь П1 целиком | Нет e2e и рендеринга компонентов |
-| R-5 | Тесты `W-broker`, формы `W-connections`, `W-tape`, `W-kill`, `W-robot-log` | UI-логика этих виджетов |
+| R-5 | ~~Тесты `W-broker`, формы `W-connections`, `W-tape`, `W-kill`, `W-robot-log`~~ — **сделано** (`tape.test.ts`, `widget-helpers.test.ts`) | Закрыто |
 | R-6 | Backend-тесты TRANSAQ-подключения и его участия в «Все счета» | P5-2 |
 | R-7 | Тест рыночной заявки Алора через `orderType: "market"` и явный отказ для остальных брокеров | Рыночные заявки |
 | R-8 | Сценарий частичного исполнения и закрытия позиции на mock | Шаги 15–17 |

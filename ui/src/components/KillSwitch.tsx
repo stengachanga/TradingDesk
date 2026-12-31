@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
+import { formatKillSummary } from "@/lib/widget-helpers";
 
 /** W-kill: one button stops every robot. Cancels stay behind the live lock. */
 export function KillSwitch() {
@@ -20,13 +21,7 @@ export function KillSwitch() {
         return;
       }
       const body = data as { items?: Array<{ status?: string; dryRun?: boolean }> };
-      const stopped = (body.items ?? []).filter((item) => item.status === "stopped").length;
-      const dry = (body.items ?? []).some((item) => item.dryRun);
-      setDone(
-        dry
-          ? `Остановлено роботов: ${stopped}. Снятие заявок без live не ушло к брокеру.`
-          : `Остановлено роботов: ${stopped}.`,
-      );
+      setDone(formatKillSummary(body.items ?? []));
     } catch {
       setError({
         isError: true,
