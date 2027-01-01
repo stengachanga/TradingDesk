@@ -17,6 +17,10 @@ describe("W-broker helpers (R-5)", () => {
       "недоступен на этой ОС",
     );
     assert.equal(formatBrokerStatus({ available: false }), "недоступен");
+    assert.equal(
+      formatBrokerStatus({ available: false, reason: "нет DLL" }),
+      "нет DLL",
+    );
   });
 });
 

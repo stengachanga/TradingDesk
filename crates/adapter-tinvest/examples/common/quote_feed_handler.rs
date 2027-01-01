@@ -268,6 +268,7 @@ pub(crate) async fn handle(
                 "brokerEnv": "sandbox",
                 "product": "Desk Terminal",
                 "tokenConfigured": load_sandbox_token().is_ok(),
+                "adapterNotice": backend.adapter_notice(),
             });
             write_status(
                 &mut socket,

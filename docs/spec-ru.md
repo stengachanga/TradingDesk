@@ -1,8 +1,8 @@
 # TradingDesk — спецификация
 
-**Версия документа:** 2.6.0  
+**Версия документа:** 2.7.0  
 
-**Дата:** 31 декабря 2026 (Europe/Moscow)  
+**Дата:** 1 января 2027 (JST)  
 **Продукт в UI:** Desk Terminal  
 **Публичный репозиторий:** [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk)  
 **Лицензия:** Apache-2.0 (`LICENSE`, `NOTICE`)  
@@ -73,6 +73,8 @@
 **Версия 1.7.0 (27 декабря 2026).** Реализован этап V2-6 «Локальное хранилище SQLite WAL и движок аналитики портфеля». Новый крейт `desk-analytics` хранит историю в общем файле `desk.sqlite` (WAL, `busy_timeout` 5 с, `foreign_keys=ON`) в таблицах `operations_ledger` (ключ `(account_key, operation_id)`), `daily_nav_snapshots`, `position_snapshots`, `cash_snapshots`, `fx_rates`, `benchmark_series`, `sync_state`; миграции нумеруются в `analytics_migrations`, база более новой версии не открывается на запись. История операций песочницы T-Invest загружается через `GetSandboxOperationsByCursor` с курсорной пагинацией и инкрементальной догрузкой (перекрытие 7 дней, дедупликация по ключу). Движок считает TWR, MWR/XIRR, реализованный P&L по FIFO и нереализованный P&L, дивиденды, купоны, комиссии и налоги, кривую капитала и максимальную просадку, волатильность, Sharpe и Sortino, аллокацию по классу, сектору, валюте, счёту, брокеру и тикеру, HHI и вес top-N, сравнение с бенчмарком. Read-only маршруты `GET /api/analytics/summary`, `/api/analytics/equity-curve`, `/api/analytics/allocation`, `/api/analytics/pnl`; `POST /api/analytics/sync` и `POST /api/analytics/fx-rates` пишут только в локальную историю. Определения и контракт — раздел «Аналитика портфеля (V2-6)» ниже и [local-feed-api-ru.md](local-feed-api-ru.md) §8.
 
 **Версия 1.8.0 (27 декабря 2026).** Реализован этап V2-7 «Виджеты аналитики портфеля и read-only инструменты MCP». В реестр рабочих столов добавлены пять виджетов: `W-analytics-summary` («Сводка аналитики»), `W-allocation` («Аллокация»), `W-equity-curve` («Кривая капитала»), `W-pnl-attribution` («Атрибуция P&L») и `W-risk` («Риск»). Они читают `/api/analytics/summary`, `/equity-curve`, `/allocation` и `/pnl`, следуют активному `accountKey` или «Все счета», общему периоду `1М`/`3М`/`6М`/`YTD`/`1Г`/`Всё` и базовой валюте; «Синхронизировать» вызывает `POST /api/analytics/sync` и обновляет все виджеты аналитики. Недоступные метрики показываются как «—» с причиной, отсутствующий курс — уведомлением `missingFx`, пустая история — предложением синхронизации; числа не подставляются. Кривая капитала и просадка рисуются на `lightweight-charts`, аллокация — собственным SVG. Пресет «Портфель и аналитика» содержит все пять виджетов и портфель. `desk-mcp` получил четыре read-only инструмента: `get_portfolio_analytics`, `get_allocation`, `get_equity_curve`, `get_operations_summary` (подробности — §27.4 и [mcp-ru.md](mcp-ru.md) §8).
+
+**Версия 2.7.0 (1 января 2027).** Сделан P5-4. Сборка без `TXmlConnector.dll` или `TRANS2QUIK.DLL` возвращает `AdapterUnavailable`. Каталог `W-broker` показывает причину «нет DLL» на Windows и «недоступен на этой ОС» вне Windows. `W-status` показывает тот же отказ. T-Invest, Финам и Алор остаются доступны. Подключение без файла DLL отклоняется тем же кодом. Live по умолчанию выключен.
 
 **Версия 2.6.0 (1 января 2027).** Сделан P5-3. Крейт `desk-adapter-quik` на Windows подключается к уже запущенному QUIK через `TRANS2QUIK.DLL` из установки пользователя. DLL в репозиторий не входит. Заявки уходят транзакциями `NEW_ORDER` и `KILL_ORDER`. Статусы Trans2QUIK отображаются в состояния OMS §14.1: активна, частично исполнена, снята, исполнена. Публичный ключ — `ticker`+`venue` (`TQBR` → `MOEX`). На macOS и Linux — `AdapterUnavailable`. Live по умолчанию выключен. Котировки Trans2QUIK не отдаёт: этот канал для заявок.
 
@@ -314,7 +316,7 @@ MCP tool с ошибкой обязан выставить MCP `isError` (не 2
 | `InvalidFilter` | нет | Противоречивый фильтр (regex не компилируется, venue+isin не стыкуются). Пустой результат фильтра — **не** этот код, а пустой `items`. |
 | `Timeout` | да | Брокер/сеть не ответили вовремя. Не маскировать им `NotFound`. |
 | `Unavailable` | да | Адаптер или брокер недоступны, реконнект. |
-| `AdapterUnavailable` | нет | Адаптер нет в этой сборке (TRANSAQ на macOS). |
+| `AdapterUnavailable` | нет | Адаптер нет в этой сборке (TRANSAQ на macOS) или нет DLL пользователя. |
 | `Unauthenticated` | нет | Нет токена / токен отклонён. |
 | `PermissionDenied` | нет | Токен есть, операции нет (read-only, нет квал. статуса). |
 | `LiveDisabled` | нет | `dryRun: false`, а `liveTrading` выключен. |
@@ -1121,11 +1123,12 @@ KLineChart подключаем только если на канве нужны
 | P5-1 | Выбор адаптера | Сделано: каталог `tinvest`, `finam`, `alor`, `transaq`, `quik`. Недоступный на этой ОС не выбирается | `W-broker` |
 | P5-2 | TRANSAQ Windows | Сделано: `cfg(windows)`, DLL не в исходниках репозитория. Маппинг `seccode`+`board` в `ticker`+`venue` | `W-broker` |
 | P5-3 | QUIK-клиент | Сделано: заявки уходят в установленный QUIK. OMS хранит состояния §14.1 | `W-broker` |
-| P5-4 | Честный отказ | Сборка без DLL: `AdapterUnavailable`, остальные адаптеры работают | `W-broker`, `W-status` |
+| P5-4 | Честный отказ | Сделано: сборка без DLL даёт `AdapterUnavailable`, остальные адаптеры работают; отказ виден в `W-broker` и `W-status` | `W-broker`, `W-status` |
 
 | ID | Виджет | Поведение |
 | --- | --- | --- |
-| W-broker | `BrokerPicker` | Список адаптеров, подпись «недоступен на этой ОС», без серой кнопки которая молча ничего не делает |
+| W-broker | `BrokerPicker` | Список адаптеров, подпись «недоступен на этой ОС» или «нет DLL», без серой кнопки которая молча ничего не делает |
+| W-status | `StatusBar` | `LIVE OFF`, dry-run default, метка engine; при отказе адаптера — `AdapterUnavailable` и причина |
 
 Новых торговых панелей фаза не добавляет: `W-watch`, `W-chart`, `W-ticket`, `W-blotter`, `W-portfolio` работают с тем же контрактом.
 

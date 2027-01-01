@@ -45,6 +45,7 @@ export default function App() {
   const [feedError, setFeedError] = useState<ApiErrorEnvelope | null>(null);
   const [liveTrading, setLiveTrading] = useState(false);
   const [tokenConfigured, setTokenConfigured] = useState<boolean | null>(null);
+  const [adapterNotice, setAdapterNotice] = useState<string | null>(null);
   const [ordersRefresh, setOrdersRefresh] = useState(0);
   const [workspace, setWorkspace] = useState<WorkspaceStatus>({
     presetId: DEFAULT_PRESET_ID,
@@ -121,18 +122,20 @@ export default function App() {
     const pull = () => {
       fetch("/api/status")
         .then((response) => response.json())
-        .then((body: { liveTrading?: boolean; tokenConfigured?: boolean }) => {
+        .then((body: { liveTrading?: boolean; tokenConfigured?: boolean; adapterNotice?: string | null }) => {
           if (!cancelled) {
             setLiveTrading(Boolean(body.liveTrading));
             if (typeof body.tokenConfigured === "boolean") {
               setTokenConfigured(body.tokenConfigured);
             }
+            setAdapterNotice(typeof body.adapterNotice === "string" ? body.adapterNotice : null);
           }
         })
         .catch(() => {
           if (!cancelled) {
             setLiveTrading(false);
             setTokenConfigured(null);
+            setAdapterNotice(null);
           }
         });
     };
@@ -325,7 +328,7 @@ export default function App() {
       />
       )}
       {contextReady && <MarketDataNotice windowLabel={windowContext.label} />}
-      <StatusBar status={{ ...status, liveTrading }} feed={feed} />
+      <StatusBar status={{ ...status, liveTrading }} feed={feed} adapterNotice={adapterNotice} />
     </div>
   );
 }

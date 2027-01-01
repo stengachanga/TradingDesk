@@ -84,6 +84,11 @@ async fn local_api_status_brokers_cross_site_and_not_found() {
     let (status, body) = http_req(&addr, "GET", "/api/status", &[], None).await;
     assert_eq!(status, 200);
     assert_eq!(body["liveTrading"], false);
+    let notice = body["adapterNotice"].as_str().unwrap_or("");
+    assert!(
+        notice.contains("AdapterUnavailable"),
+        "status must show the adapter refusal: {body}"
+    );
 
     let (status, brokers) = http_req(&addr, "GET", "/api/brokers", &[], None).await;
     assert_eq!(status, 200);

@@ -63,7 +63,23 @@ fn transaq_connection_respects_os_availability_and_never_leaks_password() {
     .to_string();
 
     if cfg!(windows) {
-        let view = b.add_connection(&payload).unwrap();
+        let err = b.add_connection(&payload).unwrap_err();
+        assert_eq!(err.code, ErrorCode::AdapterUnavailable);
+        assert!(err.message.contains("нет DLL"), "{}", err.message);
+        let dll = std::env::temp_dir().join("desk-p54-txmlconnector.dll");
+        std::fs::write(&dll, b"not-a-real-dll").unwrap();
+        let with_dll = json!({
+            "connectionId": "tx-real",
+            "brokerId": "transaq",
+            "mode": "sandbox",
+            "label": "TRANSAQ",
+            "clientId": "tx-login",
+            "token": "tx-secret-password",
+            "endpoint": "127.0.0.1:3900",
+            "dllPath": dll.to_string_lossy(),
+        })
+        .to_string();
+        let view = b.add_connection(&with_dll).unwrap();
         assert_eq!(view["connection"]["brokerId"], "transaq");
         assert_eq!(view["connection"]["liveEnabled"], false);
         assert_eq!(view["connection"]["tokenConfigured"], true);
@@ -71,6 +87,7 @@ fn transaq_connection_respects_os_availability_and_never_leaks_password() {
             .connections_json()
             .to_string()
             .contains("tx-secret-password"));
+        let _ = std::fs::remove_file(&dll);
     } else {
         let err = b.add_connection(&payload).unwrap_err();
         assert_eq!(err.code, ErrorCode::AdapterUnavailable);

@@ -4,9 +4,10 @@ import type { AppStatus } from "@/lib/status";
 type StatusBarProps = {
   status: AppStatus;
   feed: "loading" | "live" | "offline";
+  adapterNotice?: string | null;
 };
 
-export function StatusBar({ status, feed }: StatusBarProps) {
+export function StatusBar({ status, feed, adapterNotice }: StatusBarProps) {
   const accounts = useAccountState();
   const liveTrading = accounts.loaded
     ? activeLiveTrading(accounts, status.liveTrading)
@@ -20,6 +21,7 @@ export function StatusBar({ status, feed }: StatusBarProps) {
         <span className="hidden sm:inline">dry-run default</span>
         <span className="truncate">{status.engine}</span>
         <span>{feed === "live" ? "sandbox stream" : feed}</span>
+        {adapterNotice ? <span className="truncate text-[var(--color-ask)]">{adapterNotice}</span> : null}
       </div>
       <span className="hidden shrink-0 md:inline">no broker · no secrets in repo</span>
     </footer>
