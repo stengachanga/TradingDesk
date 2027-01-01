@@ -2,6 +2,8 @@
 
 Open-source desktop trading terminal for Windows, macOS, and Linux. Apache-2.0.
 
+Одна из главных целей — **удобный универсальный агрегатор брокерских счетов пользователя**: все счета у любых российских и зарубежных брокеров в одном терминале, с единым портфелем, позициями, заявками, сделками, аналитикой и одинаковыми защитными механизмами. Брокеры подключаются через общий `BrokerAdapter` и проходят общий набор тестов соответствия; см. [план, фаза 9](docs/plan-ru.md#фаза-9--универсальный-агрегатор-брокерских-счетов-и-новые-брокеры--не-начато).
+
 Public repository: [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk).
 
 This is **our** UI and product shell (watchlist, candle chart, Buy/Sell order ticket, order book and trade tape, blotter, accounts & portfolio, and an MCP server).
