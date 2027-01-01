@@ -246,4 +246,31 @@ async fn local_api_connections_crud_live_isolation_and_error_envelopes() {
     let (status, sync_body) = http_req(&addr, "POST", "/api/trades/sync", &[], Some("{}")).await;
     assert_eq!(status, 200);
     assert!(sync_body["syncedAccounts"].is_number());
+
+    // Modify preview without orderId -> 400 InvalidArgument
+    let (status, err) = http_req(
+        &addr,
+        "POST",
+        "/api/orders/modify/preview",
+        &[],
+        Some(
+            &json!({ "ticker": "SBER", "side": "buy", "qtyLots": 1, "price": "100.00" })
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(err["code"], "InvalidArgument");
+
+    // Modify without accountKey -> 400 InvalidArgument
+    let (status, err) = http_req(
+        &addr,
+        "POST",
+        "/api/orders/modify",
+        &[],
+        Some(&json!({ "orderId": "ORD-1", "ticker": "SBER", "side": "buy", "qtyLots": 1, "price": "100.00" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(err["code"], "InvalidArgument");
 }

@@ -3,7 +3,8 @@
 
 use desk_core::{
     allow_sandbox_place, decimal_from_units_nano, decimal_to_units_nano,
-    preview_limit_order_with_side, venue_from_class_code, PlaceBlock, PreviewOutcome, Side,
+    preview_limit_order_with_side, preview_modify_limit_order, venue_from_class_code, PlaceBlock,
+    PreviewOutcome, Side,
 };
 use serde::{Deserialize, Serialize};
 use tonic::Request;
@@ -11,7 +12,7 @@ use tonic::Request;
 use crate::api::sandbox_service_client::SandboxServiceClient;
 use crate::api::{
     CancelOrderRequest, GetAccountsRequest, GetOrdersRequest, OrderDirection, OrderState,
-    OrderType, PostOrderRequest, Quotation, TimeInForceType,
+    OrderType, PostOrderRequest, PriceType, Quotation, ReplaceOrderRequest, TimeInForceType,
 };
 use crate::history::load_share;
 use crate::{sandbox_channel, InvestHeaders};
@@ -551,6 +552,94 @@ pub async fn place_sandbox_limit_on_account(
                 )));
             }
             return Err(format!("place {message}"));
+        }
+    };
+    Ok(Ok(PlacedOrder {
+        dry_run: false,
+        order_id: response.order_id,
+        side,
+        status: execution_status_name(response.execution_report_status).to_string(),
+        lots_requested: response.lots_requested,
+        lots_executed: response.lots_executed,
+    }))
+}
+
+/// Replace (modify price and/or total qty in lots) a working sandbox limit order on an explicit
+/// account via native `SandboxService/ReplaceSandboxOrder`.
+#[allow(clippy::too_many_arguments)]
+pub async fn replace_sandbox_order_on_account(
+    account_id: &str,
+    order_id: &str,
+    ticker: &str,
+    side: Side,
+    qty_lots: u32,
+    filled_qty_lots: u32,
+    price: &str,
+    idempotency_key: Option<&str>,
+    live_opt_in: bool,
+) -> Result<Result<PlacedOrder, PreviewOutcome>, String> {
+    if let Err(block) = allow_sandbox_place(live_opt_in, false) {
+        return Ok(Err(blocked(block)));
+    }
+    let account_id = account_id.trim();
+    let order_id = order_id.trim();
+    if account_id.is_empty() || order_id.is_empty() {
+        return Err("InvalidArgument".to_string());
+    }
+    let share = load_share(ticker).await?;
+    let lot = u32::try_from(share.lot).unwrap_or(0);
+    let preview = preview_modify_limit_order(
+        side,
+        qty_lots,
+        filled_qty_lots,
+        price,
+        &share.price_step,
+        lot,
+    );
+    if !preview.ok {
+        return Ok(Err(preview));
+    }
+    let (units, nano) = decimal_to_units_nano(price).map_err(|_| "InvalidArgument".to_string())?;
+    if units < 0 || nano < 0 {
+        return Ok(Err(blocked_message(
+            "InvalidArgument",
+            "Цена лимитной заявки должна быть положительной.",
+        )));
+    }
+    let key = idempotency_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(36).collect::<String>())
+        .unwrap_or_else(new_client_order_id);
+    let token = crate::load_sandbox_token()?;
+    let channel = sandbox_channel()
+        .await
+        .map_err(|err| format!("channel: {err}"))?;
+    let mut sandbox =
+        SandboxServiceClient::with_interceptor(channel, InvestHeaders::sandbox(token));
+    let replaced = sandbox
+        .replace_sandbox_order(Request::new(ReplaceOrderRequest {
+            account_id: account_id.to_string(),
+            order_id: order_id.to_string(),
+            idempotency_key: key,
+            quantity: i64::from(qty_lots),
+            price: Some(Quotation { units, nano }),
+            price_type: Some(PriceType::Currency as i32),
+            confirm_margin_trade: false,
+            order_id_type: None,
+        }))
+        .await;
+    let response = match replaced {
+        Ok(response) => response.into_inner(),
+        Err(status) => {
+            let message = brief(status.message());
+            if message.contains("30099") {
+                return Ok(Err(blocked_message(
+                    "Rejected",
+                    "Цена вне допустимого диапазона инструмента. Заявка не изменена.",
+                )));
+            }
+            return Err(format!("modify {message}"));
         }
     };
     Ok(Ok(PlacedOrder {

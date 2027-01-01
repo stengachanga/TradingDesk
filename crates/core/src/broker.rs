@@ -574,6 +574,8 @@ pub struct AdapterCapabilities {
     pub accounts: bool,
     pub portfolio: bool,
     pub orders: bool,
+    #[serde(default)]
+    pub modify_orders: bool,
     pub sandbox: bool,
     pub live_trading: bool,
     pub operations_history: bool,
@@ -979,6 +981,34 @@ pub struct PlacedOrderRef {
     pub status: OrderStatus,
 }
 
+/// Request to modify price and/or total quantity (in lots) of a working limit order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifyOrderRequest {
+    pub account: AccountKey,
+    pub order_id: String,
+    pub instrument: BrokerInstrumentRef,
+    pub side: Side,
+    /// New total quantity in lots (must be > 0 and >= filled_qty_lots).
+    pub qty_lots: u32,
+    /// Already filled quantity in lots when known (used for local partial-fill guard).
+    pub filled_qty_lots: u32,
+    pub price: DecimalString,
+    pub client_order_id: Option<String>,
+}
+
+/// Result of modifying a working limit order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModifiedOrderRef {
+    /// Active order id after modification (may differ from previous_order_id on replace APIs).
+    pub order_id: String,
+    pub previous_order_id: String,
+    pub account_key: AccountKey,
+    pub status: OrderStatus,
+    pub qty_lots: u32,
+    pub price: DecimalString,
+}
+
 /// Trading calls always name the account explicitly.
 pub trait TradingProvider: Send + Sync {
     fn list_orders<'a>(
@@ -996,6 +1026,23 @@ pub trait TradingProvider: Send + Sync {
         account: &'a AccountKey,
         order_id: &'a str,
     ) -> AdapterFuture<'a, Result<(), ApiError>>;
+
+    /// Modify price and/or quantity of a working limit order.
+    /// Brokers without a native replace/modify endpoint default to `Unsupported`.
+    fn modify_limit_order(
+        &self,
+        request: ModifyOrderRequest,
+    ) -> AdapterFuture<'_, Result<ModifiedOrderRef, ApiError>> {
+        let broker = request.account.broker_id().as_str().to_string();
+        Box::pin(async move {
+            Err(ApiError::new(
+                ErrorCode::Unsupported,
+                "Изменение выставленной заявки не поддерживается этим брокером.",
+            )
+            .with_detail("brokerId", broker)
+            .with_detail("operation", "modify_order"))
+        })
+    }
 }
 
 /// One broker operation for analytics (V2-6).

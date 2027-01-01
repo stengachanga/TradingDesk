@@ -285,6 +285,14 @@ pub(crate) async fn handle(
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
             write_place(&mut socket, &backend, body).await
         }
+        FeedRoute::PreviewModify => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            write_preview_modify(&mut socket, &backend, body).await
+        }
+        FeedRoute::Modify => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            write_modify(&mut socket, &backend, body).await
+        }
         FeedRoute::Cancel => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
             write_cancel(&mut socket, &backend, body, &blotter).await
@@ -661,6 +669,30 @@ async fn write_place(
 ) -> Result<(), std::io::Error> {
     let result = match parse_body(body, "place_order") {
         Ok(value) => backend.place(&value).await,
+        Err(err) => Err(err),
+    };
+    respond(socket, result).await
+}
+
+async fn write_preview_modify(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    body: &str,
+) -> Result<(), std::io::Error> {
+    let result = match parse_body(body, "preview_modify") {
+        Ok(value) => backend.preview_modify(&value).await,
+        Err(err) => Err(err),
+    };
+    respond(socket, result).await
+}
+
+async fn write_modify(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    body: &str,
+) -> Result<(), std::io::Error> {
+    let result = match parse_body(body, "modify_order") {
+        Ok(value) => backend.modify(&value).await,
         Err(err) => Err(err),
     };
     respond(socket, result).await

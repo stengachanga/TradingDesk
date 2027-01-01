@@ -8,8 +8,8 @@ use tonic::Request;
 
 use crate::api::market_data_service_client::MarketDataServiceClient;
 use crate::api::{
-    GetOrderBookRequest, GetOrderBookResponse, Order as ProtoBookLevel, OrderBook as StreamOrderBook,
-    Quotation, Trade as StreamTrade, TradeDirection,
+    GetOrderBookRequest, GetOrderBookResponse, Order as ProtoBookLevel,
+    OrderBook as StreamOrderBook, Quotation, Trade as StreamTrade, TradeDirection,
 };
 use crate::errors::{classify_adapter_error, map_tonic_status};
 use crate::instruments::class_code_for_venue;
@@ -417,8 +417,16 @@ mod tests {
     #[test]
     fn snapshot_sorts_numerically_across_digit_boundary_before_the_cap() {
         let raw = GetOrderBookResponse {
-            bids: vec![level(99, 980_000_000), level(100, 10_000_000), level(99, 990_000_000)],
-            asks: vec![level(101, 0), level(99, 995_000_000), level(100, 20_000_000)],
+            bids: vec![
+                level(99, 980_000_000),
+                level(100, 10_000_000),
+                level(99, 990_000_000),
+            ],
+            asks: vec![
+                level(101, 0),
+                level(99, 995_000_000),
+                level(100, 20_000_000),
+            ],
             ..Default::default()
         };
         let book = map_orderbook_snapshot(&raw, "TEST", "TQBR", 2);

@@ -26,9 +26,9 @@ use desk_core::{
     AccountProvider, AccountStatus, AccountSummary, AdapterCapabilities, AdapterFuture, ApiError,
     BrokerAdapter, BrokerEnv, BrokerId, BrokerInstrumentRef, BrokerOperation, BrokerOrder, Candle,
     CandleInterval, CanonicalInstrumentKey, ConnectionId, DecimalString, ErrorCode, Instrument,
-    InstrumentKind, MarketDataProvider, OperationsProvider, OrderBookLevel, OrderBookSnapshot,
-    OrderStatus, PlaceOrderRequest, PlacedOrderRef, PortfolioPosition, PortfolioView, QtyUnit,
-    Quote, Side, TradingProvider, TradingStatus,
+    InstrumentKind, MarketDataProvider, ModifiedOrderRef, ModifyOrderRequest, OperationsProvider,
+    OrderBookLevel, OrderBookSnapshot, OrderStatus, PlaceOrderRequest, PlacedOrderRef,
+    PortfolioPosition, PortfolioView, QtyUnit, Quote, Side, TradingProvider, TradingStatus,
 };
 use serde_json::{json, Value};
 
@@ -988,6 +988,7 @@ pub const fn alor_capabilities() -> AdapterCapabilities {
         accounts: true,
         portfolio: true,
         orders: true,
+        modify_orders: true,
         sandbox: true,
         live_trading: false,
         operations_history: false,
@@ -1608,6 +1609,119 @@ impl AlorAdapter {
         })
     }
 
+    /// Modify a working limit order via native Alor OpenAPI
+    /// `PUT /commandapi/warptrans/TRADE/v2/client/orders/actions/limit/{orderId}`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn modify_limit(
+        &self,
+        account: &AccountKey,
+        order_id: &str,
+        instrument: &AlorInstrument,
+        side: Side,
+        qty_lots: u32,
+        filled_qty_lots: u32,
+        price: &str,
+        client_order_id: Option<&str>,
+    ) -> Result<ModifiedOrderRef, ApiError> {
+        self.check_account(account, "modify_order")?;
+        self.require_live("modify_order")?;
+        if instrument.reference.broker_id != BrokerId::Alor {
+            return Err(ApiError::new(
+                ErrorCode::AccountMismatch,
+                "Инструмент задан правилами другого брокера.",
+            )
+            .with_detail("operation", "modify_order"));
+        }
+        let order_id = order_id.trim();
+        if order_id.is_empty() {
+            return Err(alor_error(
+                ErrorCode::InvalidArgument,
+                "Не указан orderId.",
+                "modify_order",
+            ));
+        }
+        if qty_lots == 0 {
+            return Err(alor_error(
+                ErrorCode::LotSize,
+                "Количество лотов должно быть больше нуля.",
+                "modify_order",
+            ));
+        }
+        if qty_lots < filled_qty_lots {
+            return Err(alor_error(
+                ErrorCode::InvalidArgument,
+                "Новое количество лотов меньше уже исполненного объёма.",
+                "modify_order",
+            ));
+        }
+        let price_dec = DecimalString::parse(price).map_err(|_| {
+            alor_error(
+                ErrorCode::InvalidArgument,
+                "Некорректная цена.",
+                "modify_order",
+            )
+        })?;
+        if price.trim().starts_with('-') || parse_f64(price).map(|v| v <= 0.0).unwrap_or(true) {
+            return Err(alor_error(
+                ErrorCode::InvalidArgument,
+                "Цена лимитной заявки должна быть положительной.",
+                "modify_order",
+            ));
+        }
+        if let Some(step) = instrument.reference.price_step.as_ref() {
+            if !price_matches_step(&price_dec, step).unwrap_or(false) {
+                return Err(alor_error(
+                    ErrorCode::PriceStep,
+                    "Цена не кратна шагу цены инструмента у Алора.",
+                    "modify_order",
+                )
+                .with_detail("priceStep", step.as_str()));
+            }
+        }
+        let (exchange, portfolio) = split_account_id(account.account_id());
+        let exchange = if instrument.exchange.is_empty() {
+            exchange
+        } else {
+            instrument.exchange.clone()
+        };
+        let price_value = parse_f64(price).unwrap_or(0.0);
+        let body = json!({
+            "side": match side { Side::Buy => "buy", Side::Sell => "sell" },
+            "quantity": qty_lots,
+            "price": price_value,
+            "instrument": { "symbol": instrument.instrument.ticker, "exchange": exchange },
+            "user": { "portfolio": portfolio },
+            "timeInForce": "oneday",
+        });
+        let headers = Self::idempotency_headers(&portfolio, client_order_id);
+        let response = self
+            .client
+            .call(
+                http::Method::PUT,
+                &format!(
+                    "/commandapi/warptrans/TRADE/v2/client/orders/actions/limit/{}",
+                    percent_encode(order_id)
+                ),
+                Some(body),
+                &headers,
+                "modify_order",
+            )
+            .await?;
+        let new_id = Self::placed_id(&response);
+        Ok(ModifiedOrderRef {
+            order_id: if new_id.is_empty() {
+                order_id.to_string()
+            } else {
+                new_id
+            },
+            previous_order_id: order_id.to_string(),
+            account_key: account.clone(),
+            status: OrderStatus::New,
+            qty_lots,
+            price: price_dec,
+        })
+    }
+
     pub async fn cancel(&self, account: &AccountKey, order_id: &str) -> Result<(), ApiError> {
         self.check_account(account, "cancel_order")?;
         self.require_live("cancel_order")?;
@@ -1926,6 +2040,37 @@ impl TradingProvider for AlorAdapter {
         order_id: &'a str,
     ) -> AdapterFuture<'a, Result<(), ApiError>> {
         Box::pin(self.cancel(account, order_id))
+    }
+
+    fn modify_limit_order(
+        &self,
+        request: ModifyOrderRequest,
+    ) -> AdapterFuture<'_, Result<ModifiedOrderRef, ApiError>> {
+        Box::pin(async move {
+            self.check_account(&request.account, "modify_order")?;
+            self.require_live("modify_order")?;
+            if request.instrument.broker_id != BrokerId::Alor {
+                return Err(ApiError::new(
+                    ErrorCode::AccountMismatch,
+                    "Инструмент задан правилами другого брокера.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            let facts = self
+                .resolve_instrument(&request.instrument.broker_symbol, None)
+                .await?;
+            self.modify_limit(
+                &request.account,
+                &request.order_id,
+                &facts,
+                request.side,
+                request.qty_lots,
+                request.filled_qty_lots,
+                request.price.as_str(),
+                request.client_order_id.as_deref(),
+            )
+            .await
+        })
     }
 }
 

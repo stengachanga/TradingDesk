@@ -37,8 +37,15 @@ fn attach_transaq(b: &DeskBackend, id: &str) -> Value {
         )
         .with_transport(Box::new(MockConnector::new())),
     );
-    b.attach_mock_transaq(id, "tx-login", "tx-secret-password", "127.0.0.1", 3900, adapter)
-        .unwrap()
+    b.attach_mock_transaq(
+        id,
+        "tx-login",
+        "tx-secret-password",
+        "127.0.0.1",
+        3900,
+        adapter,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -60,7 +67,10 @@ fn transaq_connection_respects_os_availability_and_never_leaks_password() {
         assert_eq!(view["connection"]["brokerId"], "transaq");
         assert_eq!(view["connection"]["liveEnabled"], false);
         assert_eq!(view["connection"]["tokenConfigured"], true);
-        assert!(!b.connections_json().to_string().contains("tx-secret-password"));
+        assert!(!b
+            .connections_json()
+            .to_string()
+            .contains("tx-secret-password"));
     } else {
         let err = b.add_connection(&payload).unwrap_err();
         assert_eq!(err.code, ErrorCode::AdapterUnavailable);
@@ -70,7 +80,10 @@ fn transaq_connection_respects_os_availability_and_never_leaks_password() {
     let view = attach_transaq(&b_mock, "tx-mock");
     assert_eq!(view["connection"]["brokerId"], "transaq");
     assert_eq!(view["connection"]["liveEnabled"], false);
-    assert!(!b_mock.connections_json().to_string().contains("tx-secret-password"));
+    assert!(!b_mock
+        .connections_json()
+        .to_string()
+        .contains("tx-secret-password"));
 }
 
 #[tokio::test]
@@ -123,10 +136,8 @@ async fn transaq_accounts_portfolio_preview_place_and_cancel_route_through_backe
     assert_eq!(err.code, ErrorCode::LiveDisabled);
 
     // Enable live on this connection -> place -> list -> cancel
-    b.set_connection_live(
-        &json!({ "connectionId": "tx-mock", "liveEnabled": true }).to_string(),
-    )
-    .unwrap();
+    b.set_connection_live(&json!({ "connectionId": "tx-mock", "liveEnabled": true }).to_string())
+        .unwrap();
 
     let placed = b
         .place(&json!({

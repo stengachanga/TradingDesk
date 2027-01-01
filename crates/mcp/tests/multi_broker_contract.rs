@@ -38,7 +38,7 @@ async fn mcp_call(ctx: &McpContext, name: &str, arguments: Value) -> (bool, Valu
 #[test]
 fn all_18_mcp_tools_have_valid_object_schemas_and_safe_defaults() {
     let defs = tool_definitions();
-    assert_eq!(defs.len(), 19);
+    assert_eq!(defs.len(), 20);
 
     let expected = [
         "get_status",
@@ -251,12 +251,63 @@ async fn mcp_matches_backend_http_for_finam_alor_and_transaq() {
             .iter()
             .any(|o| o["orderId"] == order_id));
 
+        // Dry-run modify_order preview (never mutates)
+        let (is_err, mod_preview) = mcp_call(
+            &ctx,
+            "modify_order",
+            json!({
+                "accountKey": account_key,
+                "orderId": order_id,
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "side": "buy",
+                "qtyLots": 2,
+                "price": "101.00",
+                "dryRun": true,
+            }),
+        )
+        .await;
+        assert!(!is_err, "{broker_id} modify preview: {mod_preview}");
+        if broker_id == "finam" {
+            assert_eq!(mod_preview["ok"], false);
+            assert_eq!(mod_preview["modifySupported"], false);
+        } else {
+            assert_eq!(mod_preview["ok"], true);
+            assert_eq!(mod_preview["modifySupported"], true);
+        }
+
+        // Live modify_order: Finam returns Unsupported; Alor & TRANSAQ succeed
+        let (is_err, mod_res) = mcp_call(
+            &ctx,
+            "modify_order",
+            json!({
+                "accountKey": account_key,
+                "orderId": order_id,
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "side": "buy",
+                "qtyLots": 2,
+                "price": "101.00",
+                "dryRun": false,
+            }),
+        )
+        .await;
+        let active_id = if broker_id == "finam" {
+            assert!(is_err, "finam modify must return Unsupported: {mod_res}");
+            assert_eq!(mod_res["code"], "Unsupported");
+            order_id.clone()
+        } else {
+            assert!(!is_err, "{broker_id} modify: {mod_res}");
+            assert_eq!(mod_res["ok"], true);
+            mod_res["orderId"].as_str().unwrap().to_string()
+        };
+
         let (is_err, cancelled) = mcp_call(
             &ctx,
             "cancel_order",
             json!({
                 "accountKey": account_key,
-                "orderId": order_id,
+                "orderId": active_id,
                 "dryRun": false,
             }),
         )

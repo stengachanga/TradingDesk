@@ -18,7 +18,7 @@ use crate::api::market_data_stream_service_client::MarketDataStreamServiceClient
 use crate::api::{
     FindInstrumentRequest, LastPriceInstrument, MarketDataServerSideStreamRequest,
     OrderBookInstrument, OrderBookType, SubscribeLastPriceRequest, SubscribeOrderBookRequest,
-    SubscribeTradesRequest, TradeInstrument, TradeSourceType, SubscriptionAction,
+    SubscribeTradesRequest, SubscriptionAction, TradeInstrument, TradeSourceType,
 };
 use crate::bbo::best_bbo;
 use crate::market::{map_stream_orderbook, map_stream_trade, OrderBookSnapshot, TapePrint};

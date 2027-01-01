@@ -12,8 +12,9 @@ use desk_core::{
     AccountKey, AccountMode, AccountProvider, AccountSummary, AdapterCapabilities, AdapterFuture,
     ApiError, BrokerAdapter, BrokerId, BrokerInstrumentRef, BrokerOperation, BrokerOrder,
     CandleInterval, ConnectionId, DecimalString, ErrorCode, Instrument, MarketDataProvider,
-    OperationsProvider, OrderBookLevel, OrderBookSnapshot, OrderStatus, PlaceOrderRequest,
-    PlacedOrderRef, PortfolioPosition, PortfolioView, Quote, Side, TradingProvider,
+    ModifiedOrderRef, ModifyOrderRequest, OperationsProvider, OrderBookLevel, OrderBookSnapshot,
+    OrderStatus, PlaceOrderRequest, PlacedOrderRef, PortfolioPosition, PortfolioView, Quote, Side,
+    TradingProvider,
 };
 use tonic::Request;
 
@@ -33,6 +34,7 @@ pub const fn tinvest_capabilities() -> AdapterCapabilities {
         accounts: true,
         portfolio: true,
         orders: true,
+        modify_orders: true,
         sandbox: true,
         live_trading: false,
         operations_history: true,
@@ -446,6 +448,81 @@ impl TradingProvider for TInvestAdapter {
                 .await
                 .map_err(|status| crate::map_tonic_status(&status, "cancel_order"))?;
             Ok(())
+        })
+    }
+
+    fn modify_limit_order(
+        &self,
+        request: ModifyOrderRequest,
+    ) -> AdapterFuture<'_, Result<ModifiedOrderRef, ApiError>> {
+        Box::pin(async move {
+            self.check_account(&request.account, "modify_order")?;
+            self.require_live("modify_order")?;
+            if request.instrument.broker_id != BrokerId::TInvest {
+                return Err(ApiError::new(
+                    ErrorCode::AccountMismatch,
+                    "Инструмент задан правилами другого брокера.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            if request.order_id.trim().is_empty() {
+                return Err(
+                    ApiError::new(ErrorCode::InvalidArgument, "Не указан orderId.")
+                        .with_detail("operation", "modify_order"),
+                );
+            }
+            if request.qty_lots == 0 {
+                return Err(ApiError::new(
+                    ErrorCode::LotSize,
+                    "Количество лотов должно быть больше нуля.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            if request.qty_lots < request.filled_qty_lots {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "Новое количество лотов меньше уже исполненного объёма.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            ensure_account_exists(request.account.account_id(), "modify_order").await?;
+            let result = crate::replace_sandbox_order_on_account(
+                request.account.account_id(),
+                &request.order_id,
+                &request.instrument.ticker,
+                request.side,
+                request.qty_lots,
+                request.filled_qty_lots,
+                request.price.as_str(),
+                request.client_order_id.as_deref(),
+                self.live_opt_in,
+            )
+            .await
+            .map_err(|err| crate::classify_adapter_error(&err, "modify_order"))?;
+            match result {
+                Ok(placed) => Ok(ModifiedOrderRef {
+                    order_id: placed.order_id,
+                    previous_order_id: request.order_id,
+                    account_key: request.account,
+                    status: order_status(&placed.status),
+                    qty_lots: request.qty_lots,
+                    price: request.price,
+                }),
+                Err(preview) => {
+                    let issue = preview.issues.first();
+                    let code = match issue.map(|i| i.code.as_str()) {
+                        Some("PriceStep") => ErrorCode::PriceStep,
+                        Some("LotSize") => ErrorCode::LotSize,
+                        Some("LiveDisabled") => ErrorCode::LiveDisabled,
+                        Some("Rejected") => ErrorCode::Rejected,
+                        _ => ErrorCode::InvalidArgument,
+                    };
+                    let msg = issue
+                        .map(|i| i.message.clone())
+                        .unwrap_or_else(|| "Изменение заявки не прошло проверку.".into());
+                    Err(ApiError::new(code, msg).with_detail("operation", "modify_order"))
+                }
+            }
         })
     }
 }

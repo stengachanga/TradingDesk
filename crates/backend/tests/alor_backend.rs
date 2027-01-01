@@ -260,8 +260,7 @@ async fn all_accounts_merge_covers_three_brokers() {
 
     for id in ["alor-dev", "finam-demo"] {
         let enable = json!({"connectionId": id, "liveEnabled": true, "demoAccountId": "A12345"});
-        b.set_connection_live(&enable.to_string())
-            .unwrap();
+        b.set_connection_live(&enable.to_string()).unwrap();
     }
     b.place(&json!({"ticker": "SBER", "qtyLots": 1, "price": "273.97", "accountKey": "alor-dev:alor:MOEX.D12345"}))
         .await

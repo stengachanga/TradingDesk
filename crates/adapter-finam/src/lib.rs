@@ -18,9 +18,9 @@ use desk_core::{
     AccountProvider, AccountStatus, AccountSummary, AdapterCapabilities, AdapterFuture, ApiError,
     BrokerAdapter, BrokerEnv, BrokerId, BrokerInstrumentRef, BrokerOperation, BrokerOrder, Candle,
     CandleInterval, CanonicalInstrumentKey, ConnectionId, DecimalString, ErrorCode, Instrument,
-    InstrumentKind, MarketDataProvider, OperationsProvider, OrderBookLevel, OrderBookSnapshot,
-    OrderStatus, PlaceOrderRequest, PlacedOrderRef, PortfolioPosition, PortfolioView, QtyUnit,
-    Quote, Side, TradingProvider, TradingStatus,
+    InstrumentKind, MarketDataProvider, ModifiedOrderRef, ModifyOrderRequest, OperationsProvider,
+    OrderBookLevel, OrderBookSnapshot, OrderStatus, PlaceOrderRequest, PlacedOrderRef,
+    PortfolioPosition, PortfolioView, QtyUnit, Quote, Side, TradingProvider, TradingStatus,
 };
 use serde_json::{json, Value};
 
@@ -1053,6 +1053,7 @@ pub const fn finam_capabilities() -> AdapterCapabilities {
         accounts: true,
         portfolio: true,
         orders: true,
+        modify_orders: false,
         sandbox: true,
         live_trading: false,
         operations_history: false,
@@ -1922,6 +1923,20 @@ impl TradingProvider for FinamAdapter {
         order_id: &'a str,
     ) -> AdapterFuture<'a, Result<(), ApiError>> {
         Box::pin(self.cancel(account, order_id))
+    }
+
+    fn modify_limit_order(
+        &self,
+        request: ModifyOrderRequest,
+    ) -> AdapterFuture<'_, Result<ModifiedOrderRef, ApiError>> {
+        Box::pin(async move {
+            self.check_account(&request.account, "modify_order")?;
+            Err(finam_error(
+                ErrorCode::Unsupported,
+                "Finam Trade API v1 не поддерживает нативное изменение заявки; отмените заявку и выставьте новую.",
+                "modify_order",
+            ))
+        })
     }
 }
 

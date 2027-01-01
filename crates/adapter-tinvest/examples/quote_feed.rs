@@ -6,9 +6,7 @@ mod feed_handler {
 
 use std::sync::Arc;
 
-use desk_adapter_tinvest::{
-    new_session_blotter, run_quote_stream, BoardHandle, MarketStreamEvent,
-};
+use desk_adapter_tinvest::{new_session_blotter, run_quote_stream, BoardHandle, MarketStreamEvent};
 use desk_backend::DeskBackend;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
@@ -105,4 +103,3 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 }
-

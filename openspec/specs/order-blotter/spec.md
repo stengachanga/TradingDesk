@@ -33,3 +33,22 @@
 
 - **WHEN** пользователь нажимает «Отменить» при включённом live и песочница подтверждает снятие
 - **THEN** блоттер показывает подтверждение отмены и обновляет таблицу заявок
+
+### Requirement: Blotter modifies working limit orders through preview and live gate
+
+Блоттер SHALL предоставлять инлайн-изменение цены и количества лотов активной лимитной заявки (кнопка «Изменить» и `F2`) с обязательной проверкой (`POST /api/orders/modify/preview`) и применением (`POST /api/orders/modify`) только при включённом live и `modify_orders: true`. Брокеры без нативной замены SHALL возвращать `Unsupported`.
+
+#### Scenario: Apply stays disabled until preview passes and live is enabled
+
+- **WHEN** пользователь открывает инлайн-редактирование активной заявки и меняет цену или количество лотов
+- **THEN** кнопка «Применить» остаётся выключенной до успешного ответа `POST /api/orders/modify/preview` и включённого live-замка счёта
+
+#### Scenario: Partial fill lower bound is enforced
+
+- **WHEN** заявка частично исполнена и пользователь указывает новое количество лотов меньше `filledQtyLots`
+- **THEN** проверка отклоняет изменение и не отправляет запрос брокеру
+
+#### Scenario: Unsupported broker returns explicit error
+
+- **WHEN** клиент вызывает `POST /api/orders/modify` или MCP `modify_order` (`dryRun: false`) для счёта Финама
+- **THEN** сервер возвращает ошибку `Unsupported` (HTTP 501) без неатомарного снятия и повторного выставления

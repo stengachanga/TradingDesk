@@ -51,8 +51,8 @@ pub use operations::{
 };
 pub use orders::{
     cancel_sandbox_order, cancel_sandbox_order_on_account, list_sandbox_orders, map_order_state,
-    order_direction, place_sandbox_limit, place_sandbox_limit_on_account, PlacedOrder,
-    SandboxOrder,
+    order_direction, place_sandbox_limit, place_sandbox_limit_on_account,
+    replace_sandbox_order_on_account, PlacedOrder, SandboxOrder,
 };
 pub use portfolio::{
     list_sandbox_accounts, load_sandbox_portfolio, map_account, map_balances, map_portfolio,

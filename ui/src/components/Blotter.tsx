@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { brokerLabel, brokerOfAccountKey, orderLiveTrading, useAccountState } from "@/lib/accounts";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
+import {
+  matchModifyEditorHotkey,
+  modifyUnavailableReason,
+  validateModifyDraft,
+  type ModifyPreviewResponse,
+} from "@/lib/order-modify";
 import { formatPrice } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
 
@@ -129,6 +135,14 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
+  const modifyRowRef = useRef<HTMLTableRowElement | null>(null);
+  const [editPrice, setEditPrice] = useState("");
+  const [editQty, setEditQty] = useState("");
+  const [modifyPreview, setModifyPreview] = useState<ModifyPreviewResponse | null>(null);
+  const [modifyPreviewSig, setModifyPreviewSig] = useState<string | null>(null);
+  const [previewingModify, setPreviewingModify] = useState(false);
+  const [applyingModify, setApplyingModify] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
@@ -184,6 +198,12 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
   }, [loadOrders, refreshNonce]);
 
   useEffect(() => {
+    if (editingOrderId) {
+      modifyRowRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [editingOrderId, modifyPreview]);
+
+  useEffect(() => {
     if (feed !== "live") return;
     const timer = window.setInterval(() => {
       void loadOrders(true);
@@ -217,6 +237,157 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
     () => orders.find((o) => o.orderId === selectedOrderId) ?? null,
     [orders, selectedOrderId],
   );
+
+  function openModify(order: SandboxOrder) {
+    setEditingOrderId(order.orderId);
+    setSelectedOrderId(order.orderId);
+    setEditPrice(order.price ?? "");
+    setEditQty(String(order.qtyLots));
+    setModifyPreview(null);
+    setModifyPreviewSig(null);
+    setNotice(null);
+    setError(null);
+  }
+
+  function closeModify() {
+    setEditingOrderId(null);
+    setModifyPreview(null);
+    setModifyPreviewSig(null);
+  }
+
+  async function runModifyPreview(order: SandboxOrder) {
+    const draft = validateModifyDraft(order, editPrice, editQty);
+    if (!draft.ok || draft.qtyLots === null) {
+      setModifyPreview({
+        ok: false,
+        dryRun: true,
+        modifySupported: true,
+        issues: [{ code: "InvalidArgument", message: draft.error ?? "Проверьте параметры." }],
+      });
+      setModifyPreviewSig(null);
+      return;
+    }
+    const orderKey = order.accountKey ?? activeKey;
+    setPreviewingModify(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const response = await fetch("/api/orders/modify/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          orderId: order.orderId,
+          accountKey: orderKey ?? undefined,
+          ticker: order.ticker,
+          venue: order.venue,
+          side: order.side,
+          qtyLots: draft.qtyLots,
+          filledQtyLots: order.filledQtyLots,
+          price: draft.price,
+        }),
+      });
+      const body = (await response.json()) as ModifyPreviewResponse;
+      if (!response.ok || isApiErrorBody(body)) {
+        setModifyPreview(null);
+        setModifyPreviewSig(null);
+        setError(
+          extractApiError(
+            body,
+            "Unavailable",
+            `Не удалось проверить изменение заявки ${order.orderId}.`,
+          ),
+        );
+      } else {
+        setModifyPreview(body);
+        setModifyPreviewSig(body.ok ? `${order.orderId}|${draft.price}|${draft.qtyLots}` : null);
+      }
+    } catch {
+      setModifyPreview(null);
+      setModifyPreviewSig(null);
+      setError({
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает на /api/orders/modify/preview.",
+        retryable: true,
+      });
+    } finally {
+      setPreviewingModify(false);
+    }
+  }
+
+  async function applyModify(order: SandboxOrder) {
+    const orderKey = order.accountKey ?? activeKey;
+    const orderLive = orderLiveTrading(accountState.accounts, orderKey, liveTrading);
+    const draft = validateModifyDraft(order, editPrice, editQty);
+    const currentSig = draft.qtyLots !== null ? `${order.orderId}|${draft.price}|${draft.qtyLots}` : null;
+    if (
+      !orderLive ||
+      applyingModify ||
+      !draft.ok ||
+      draft.qtyLots === null ||
+      !modifyPreview?.ok ||
+      modifyPreviewSig !== currentSig
+    ) {
+      return;
+    }
+    setApplyingModify(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const response = await fetch("/api/orders/modify", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          orderId: order.orderId,
+          accountKey: orderKey ?? undefined,
+          previewAccountKey: modifyPreview.accountKey ?? orderKey ?? undefined,
+          previewBrokerId: modifyPreview.brokerId ?? orderBroker(order),
+          previewMode: modifyPreview.mode ?? "sandbox",
+          ticker: order.ticker,
+          venue: order.venue,
+          side: order.side,
+          qtyLots: draft.qtyLots,
+          filledQtyLots: order.filledQtyLots,
+          price: draft.price,
+        }),
+      });
+      const body = (await response.json()) as {
+        ok?: boolean;
+        orderId?: string;
+        issues?: Array<{ code: string; message: string }>;
+      };
+      if (response.ok && body.ok) {
+        const newId = body.orderId ?? order.orderId;
+        setNotice(
+          newId !== order.orderId
+            ? `Заявка ${order.orderId} заменена на ${newId} (${draft.qtyLots} лот. по ${draft.price}).`
+            : `Заявка ${order.orderId} изменена (${draft.qtyLots} лот. по ${draft.price}).`,
+        );
+        closeModify();
+        await loadOrders(true);
+      } else if (response.ok && body.issues && body.issues.length > 0) {
+        setModifyPreview({ ok: false, issues: body.issues });
+        setModifyPreviewSig(null);
+      } else {
+        setError(
+          extractApiError(
+            body,
+            "Unavailable",
+            `Заявка ${order.orderId} не изменена.`,
+          ),
+        );
+      }
+    } catch {
+      setError({
+        isError: true,
+        code: "Unavailable",
+        message: `Не удалось отправить изменение заявки ${order.orderId}.`,
+        retryable: true,
+      });
+    } finally {
+      setApplyingModify(false);
+    }
+  }
 
   async function cancelOrder(orderId: string) {
     const orderKey = orders.find((o) => o.orderId === orderId)?.accountKey ?? activeKey;
@@ -260,7 +431,19 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === "F2" && selectedOrder && editingOrderId !== selectedOrder.orderId) {
+          const reason = modifyUnavailableReason(selectedOrder, orderBroker(selectedOrder));
+          if (!reason) {
+            event.preventDefault();
+            openModify(selectedOrder);
+          }
+        }
+      }}
+    >
       <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-line)] px-3 text-[11px]">
         <div className="flex items-center gap-2">
           <span className="font-medium uppercase tracking-wider text-[var(--color-muted)]">
@@ -367,6 +550,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
             <tbody>
               {filteredOrders.map((order) => {
                 const isCancelling = cancellingId === order.orderId;
+                const isEditing = editingOrderId === order.orderId;
                 const orderLive = orderLiveTrading(
                   accountState.accounts,
                   order.accountKey ?? activeKey,
@@ -374,9 +558,23 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                 );
                 const badge = statusMeta(order.status);
                 const isSelected = selectedOrderId === order.orderId;
+                const brokerId = orderBroker(order);
+                const modifyReason = modifyUnavailableReason(order, brokerId);
+                const draft = isEditing ? validateModifyDraft(order, editPrice, editQty) : null;
+                const currentSig =
+                  isEditing && draft?.qtyLots !== null && draft?.qtyLots !== undefined
+                    ? `${order.orderId}|${draft.price}|${draft.qtyLots}`
+                    : null;
+                const canApply =
+                  isEditing &&
+                  orderLive &&
+                  !applyingModify &&
+                  Boolean(draft?.ok) &&
+                  Boolean(modifyPreview?.ok) &&
+                  modifyPreviewSig === currentSig;
                 return (
+                  <Fragment key={order.orderId}>
                   <tr
-                    key={order.orderId}
                     onClick={() =>
                       setSelectedOrderId(isSelected ? null : order.orderId)
                     }
@@ -440,24 +638,161 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                       onClick={(event) => event.stopPropagation()}
                     >
                       {order.cancellable ? (
-                        <button
-                          type="button"
-                          disabled={!orderLive || isCancelling}
-                          title={
-                            orderLive
-                              ? "Отменить заявку в песочнице"
-                              : "Снятие недоступно: live выключен для счёта этой заявки."
-                          }
-                          onClick={() => void cancelOrder(order.orderId)}
-                          className="rounded-sm border border-[var(--color-ask)]/50 px-2 py-0.5 font-sans text-[11px] text-[var(--color-ask)] hover:bg-[var(--color-ask)]/15 disabled:cursor-not-allowed disabled:border-[var(--color-line)] disabled:text-[var(--color-muted)] disabled:opacity-50"
-                        >
-                          {isCancelling ? "Снимаю…" : "Отменить"}
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid="modify-order-btn"
+                            disabled={Boolean(modifyReason) || isCancelling}
+                            title={
+                              modifyReason ??
+                              (orderLive
+                                ? "Изменить цену и/или количество лотов (F2)"
+                                : "Доступна только проверка (live выключен для счёта этой заявки).")
+                            }
+                            onClick={() => (isEditing ? closeModify() : openModify(order))}
+                            className="rounded-sm border border-[var(--color-accent)]/50 px-2 py-0.5 font-sans text-[11px] text-[var(--color-accent)] hover:bg-[var(--color-accent)]/15 disabled:cursor-not-allowed disabled:border-[var(--color-line)] disabled:text-[var(--color-muted)] disabled:opacity-50"
+                          >
+                            {isEditing ? "Скрыть" : "Изменить"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!orderLive || isCancelling}
+                            title={
+                              orderLive
+                                ? "Отменить заявку в песочнице"
+                                : "Снятие недоступно: live выключен для счёта этой заявки."
+                            }
+                            onClick={() => void cancelOrder(order.orderId)}
+                            className="rounded-sm border border-[var(--color-ask)]/50 px-2 py-0.5 font-sans text-[11px] text-[var(--color-ask)] hover:bg-[var(--color-ask)]/15 disabled:cursor-not-allowed disabled:border-[var(--color-line)] disabled:text-[var(--color-muted)] disabled:opacity-50"
+                          >
+                            {isCancelling ? "Снимаю…" : "Отменить"}
+                          </button>
+                        </div>
                       ) : (
                         <span className="text-[var(--color-muted)]">—</span>
                       )}
                     </td>
                   </tr>
+                  {isEditing && (
+                    <tr
+                      ref={modifyRowRef}
+                      data-testid="modify-order-row"
+                      className="border-b border-[var(--color-accent)]/40 bg-[var(--color-bg)]/90"
+                      onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        const action = matchModifyEditorHotkey(event);
+                        if (!action) return;
+                        event.preventDefault();
+                        if (action === "close") closeModify();
+                        if (action === "preview") void runModifyPreview(order);
+                        if (action === "apply" && canApply) void applyModify(order);
+                      }}
+                    >
+                      <td colSpan={10} className="px-3 py-2 font-sans text-[11px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--color-accent)]">
+                            Изменить {order.ticker} ({order.orderId.slice(0, 10)})
+                          </span>
+                          <label className="inline-flex items-center gap-1 text-[var(--color-muted)]">
+                            Цена
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              aria-label="Новая цена"
+                              data-testid="modify-price-input"
+                              value={editPrice}
+                              onChange={(event) => {
+                                setEditPrice(event.target.value);
+                                setModifyPreviewSig(null);
+                              }}
+                              className="w-24 rounded-sm border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-0.5 font-mono text-[11px] text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1 text-[var(--color-muted)]">
+                            Лоты
+                            <input
+                              type="number"
+                              min={Math.max(1, order.filledQtyLots)}
+                              step={1}
+                              aria-label="Новое количество лотов"
+                              data-testid="modify-qty-input"
+                              value={editQty}
+                              onChange={(event) => {
+                                setEditQty(event.target.value);
+                                setModifyPreviewSig(null);
+                              }}
+                              className="w-20 rounded-sm border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-0.5 font-mono text-[11px] text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none"
+                            />
+                          </label>
+                          {order.filledQtyLots > 0 && (
+                            <span className="font-mono text-[10px] text-[var(--color-muted)]">
+                              Исполнено: {order.filledQtyLots} из {order.qtyLots} (минимум {order.filledQtyLots})
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="modify-preview-btn"
+                            disabled={previewingModify || applyingModify}
+                            onClick={() => void runModifyPreview(order)}
+                            className="rounded-sm border border-[var(--color-line)] bg-[var(--color-panel-2)] px-2.5 py-0.5 text-[11px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-50"
+                          >
+                            {previewingModify ? "Проверяю…" : "Проверить"}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="modify-apply-btn"
+                            disabled={!canApply}
+                            title={
+                              !orderLive
+                                ? "Применение недоступно: live выключен для счёта этой заявки."
+                                : !modifyPreview?.ok || modifyPreviewSig !== currentSig
+                                  ? "Сначала нажмите «Проверить» для новых параметров."
+                                  : "Применить изменение заявки (Ctrl/⌘+Enter)"
+                            }
+                            onClick={() => void applyModify(order)}
+                            className="rounded-sm border border-[var(--color-bid)]/60 bg-[var(--color-bid)]/15 px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-bid)] hover:bg-[var(--color-bid)]/25 disabled:cursor-not-allowed disabled:border-[var(--color-line)] disabled:bg-transparent disabled:text-[var(--color-muted)] disabled:opacity-50"
+                          >
+                            {applyingModify ? "Применяю…" : "Применить"}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="modify-cancel-btn"
+                            onClick={closeModify}
+                            className="rounded-sm border border-[var(--color-line)] px-2 py-0.5 text-[11px] text-[var(--color-muted)] hover:text-[var(--color-text)]"
+                          >
+                            Отмена
+                          </button>
+                        </div>
+                        {modifyPreview && (
+                          <div
+                            data-testid="modify-preview-result"
+                            className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[10px]"
+                          >
+                            {modifyPreview.ok ? (
+                              <span className="text-[var(--color-bid)]">
+                                Проверка OK
+                                {modifyPreview.notional
+                                  ? ` · сумма ${modifyPreview.notional} ${modifyPreview.currency ?? ""}`
+                                  : ""}
+                                {modifyPreview.priceStep
+                                  ? ` · шаг ${modifyPreview.priceStep}`
+                                  : ""}
+                                {modifyPreview.lot ? ` · лот ${modifyPreview.lot}` : ""}
+                                {!orderLive ? " · live выключен (только проверка)" : ""}
+                              </span>
+                            ) : (
+                              <span className="text-[var(--color-ask)]">
+                                {(modifyPreview.issues ?? [])
+                                  .map((issue) => issue.message)
+                                  .join(" ") || "Проверка не пройдена."}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })}
             </tbody>

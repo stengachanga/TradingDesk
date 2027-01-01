@@ -22,12 +22,13 @@ use desk_adapter_quik::QuikAdapter;
 use desk_adapter_tinvest::{
     cancel_sandbox_order_on_account, classify_adapter_error, list_sandbox_accounts,
     list_sandbox_orders, load_sandbox_portfolio, load_sandbox_token, load_share,
-    place_sandbox_limit_on_account, with_sandbox_token, SandboxOrder,
+    place_sandbox_limit_on_account, replace_sandbox_order_on_account, with_sandbox_token,
+    SandboxOrder,
 };
 use desk_adapter_transaq::TransaqAdapter;
 use desk_core::{
-    preview_limit_order_with_side, verify_preview_binding, AccountKey, AccountMode, ApiError,
-    BrokerId, DecimalString, ErrorCode, PreviewBinding, Side,
+    preview_limit_order_with_side, preview_modify_limit_order, verify_preview_binding, AccountKey,
+    AccountMode, ApiError, BrokerId, DecimalString, ErrorCode, PreviewBinding, Side,
 };
 use desk_engine::{
     connections_path, journal_path, ConnectionManager, EnvSecretStore, LayeredSecretStore,
@@ -1553,6 +1554,389 @@ impl DeskBackend {
         }))
     }
 
+    /// Preview modifying price and/or total quantity of a working limit order against
+    /// the executing broker's rules (lot, price step, partial-fill guard, capability).
+    /// Nothing is sent to the exchange.
+    pub async fn preview_modify(&self, body: &Value) -> Result<Value, ApiError> {
+        let order_id = body
+            .get("orderId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if order_id.is_empty() {
+            return Err(
+                ApiError::new(ErrorCode::InvalidArgument, "Не указан orderId.")
+                    .with_detail("field", "orderId"),
+            );
+        }
+        let ticker = body
+            .get("ticker")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if ticker.is_empty() {
+            return Err(
+                ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер инструмента.")
+                    .with_detail("field", "ticker"),
+            );
+        }
+        let side = parse_side(body.get("side"))?;
+        let qty_lots = parse_qty(body.get("qtyLots"))?;
+        let filled_qty_lots = parse_filled_qty(body.get("filledQtyLots"))?;
+        let price = body
+            .get("price")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let key = parse_account_key_value(body.get("accountKey"))?;
+        let (account_key, token) = self.preview_account(key.as_ref()).await?;
+        let binding = self.manager.binding(&account_key)?;
+
+        if account_key.broker_id() == BrokerId::Finam {
+            return Ok(json!({
+                "ok": false,
+                "dryRun": true,
+                "modifySupported": false,
+                "orderId": order_id,
+                "side": side,
+                "qtyLots": qty_lots,
+                "filledQtyLots": filled_qty_lots,
+                "price": price,
+                "notional": Option::<String>::None,
+                "issues": [{
+                    "code": "Unsupported",
+                    "message": "Finam Trade API v1 не поддерживает нативное изменение заявки; отмените заявку и выставьте новую."
+                }],
+                "accountKey": account_key.to_canonical_string(),
+                "brokerId": binding.broker_id,
+                "mode": binding.mode,
+                "liveTrading": self.manager.live_allowed(&account_key),
+            }));
+        }
+        if account_key.broker_id() == BrokerId::Transaq {
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self
+                .transaq_preview_modify(
+                    &account_key,
+                    &order_id,
+                    &ticker,
+                    venue,
+                    side,
+                    qty_lots,
+                    filled_qty_lots,
+                    &price,
+                )
+                .await;
+        }
+        if account_key.broker_id() == BrokerId::Alor {
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            let connection_id = account_key.connection_id().as_str().to_string();
+            let adapter = self.alor_adapter(&connection_id)?;
+            let facts = adapter
+                .resolve_instrument(&ticker, venue)
+                .await
+                .map_err(|e| {
+                    e.with_detail("ticker", &ticker)
+                        .with_detail("connectionId", &connection_id)
+                })?;
+            let lot = u32::try_from(facts.instrument.lot.max(1)).unwrap_or(1);
+            let step = facts
+                .instrument
+                .price_step
+                .as_ref()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_default();
+            let outcome =
+                preview_modify_limit_order(side, qty_lots, filled_qty_lots, &price, &step, lot);
+            return Ok(json!({
+                "ok": outcome.ok,
+                "dryRun": outcome.dry_run,
+                "modifySupported": true,
+                "orderId": order_id,
+                "side": side,
+                "qtyLots": qty_lots,
+                "filledQtyLots": filled_qty_lots,
+                "price": price,
+                "notional": outcome.notional.as_ref().map(|v| v.as_str()),
+                "issues": outcome.issues,
+                "lot": facts.instrument.lot,
+                "priceStep": step,
+                "currency": facts.instrument.currency,
+                "commission": Option::<String>::None,
+                "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
+                "accountKey": account_key.to_canonical_string(),
+                "brokerId": binding.broker_id,
+                "mode": binding.mode,
+                "liveTrading": self.manager.live_allowed(&account_key),
+                "brokerSymbol": facts.reference.broker_symbol,
+                "canonicalKey": facts.reference.canonical.to_canonical_string(),
+            }));
+        }
+        let share = with_sandbox_token(token, load_share(&ticker))
+            .await
+            .map_err(|err| {
+                classify_adapter_error(&err, "preview_modify").with_detail("ticker", &ticker)
+            })?;
+        let lot = u32::try_from(share.lot).unwrap_or(0);
+        let outcome = preview_modify_limit_order(
+            side,
+            qty_lots,
+            filled_qty_lots,
+            &price,
+            &share.price_step,
+            lot,
+        );
+        Ok(json!({
+            "ok": outcome.ok,
+            "dryRun": outcome.dry_run,
+            "modifySupported": true,
+            "orderId": order_id,
+            "side": side,
+            "qtyLots": qty_lots,
+            "filledQtyLots": filled_qty_lots,
+            "price": price,
+            "notional": outcome.notional.as_ref().map(|v| v.as_str()),
+            "issues": outcome.issues,
+            "lot": share.lot,
+            "priceStep": share.price_step,
+            "currency": share.currency,
+            "commission": Option::<String>::None,
+            "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
+            "accountKey": account_key.to_canonical_string(),
+            "brokerId": binding.broker_id,
+            "mode": binding.mode,
+            "liveTrading": self.manager.live_allowed(&account_key),
+        }))
+    }
+
+    /// Modify price and/or total quantity of a working limit order on the explicit accountKey.
+    /// Uses the same safety path as `place`: accountKey required, preview binding check,
+    /// live opt-in gate, executing-broker validation, and partial-fill / race guards.
+    pub async fn modify(&self, body: &Value) -> Result<Value, ApiError> {
+        let (key, token, live) = self.check_trade(body, "modify_order", true)?;
+        if !live {
+            self.manager.require_trade(Some(&key))?;
+        }
+        let order_id = body
+            .get("orderId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if order_id.is_empty() {
+            return Err(
+                ApiError::new(ErrorCode::InvalidArgument, "Не указан orderId.")
+                    .with_detail("field", "orderId"),
+            );
+        }
+        let ticker = body
+            .get("ticker")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if ticker.is_empty() {
+            return Err(
+                ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер инструмента.")
+                    .with_detail("field", "ticker"),
+            );
+        }
+        let side = parse_side(body.get("side"))?;
+        let qty_lots = parse_qty(body.get("qtyLots"))?;
+        let filled_qty_lots = parse_filled_qty(body.get("filledQtyLots"))?;
+        let price = body
+            .get("price")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let venue = body.get("venue").and_then(|v| v.as_str());
+        let client_order_id = body.get("clientOrderId").and_then(|v| v.as_str());
+
+        if key.broker_id() == BrokerId::Finam {
+            return Err(ApiError::new(
+                ErrorCode::Unsupported,
+                "Finam Trade API v1 не поддерживает нативное изменение заявки; отмените заявку и выставьте новую.",
+            )
+            .with_detail("brokerId", "finam")
+            .with_detail("operation", "modify_order")
+            .with_detail("accountKey", &key.to_canonical_string()));
+        }
+        if key.broker_id() == BrokerId::Transaq {
+            let _ = token;
+            return self
+                .transaq_modify(
+                    &key,
+                    &order_id,
+                    &ticker,
+                    venue,
+                    side,
+                    qty_lots,
+                    filled_qty_lots,
+                    &price,
+                )
+                .await;
+        }
+        if key.broker_id() == BrokerId::Alor {
+            let _ = token;
+            return self
+                .alor_modify(
+                    &key,
+                    &order_id,
+                    &ticker,
+                    venue,
+                    side,
+                    qty_lots,
+                    filled_qty_lots,
+                    &price,
+                    client_order_id,
+                )
+                .await;
+        }
+        let account_id = key.account_id().to_string();
+        let oid = order_id.clone();
+        let cid = client_order_id.map(str::to_string);
+        let result = with_sandbox_token(token, async move {
+            replace_sandbox_order_on_account(
+                &account_id,
+                &oid,
+                &ticker,
+                side,
+                qty_lots,
+                filled_qty_lots,
+                &price,
+                cid.as_deref(),
+                live,
+            )
+            .await
+        })
+        .await;
+        match result {
+            Ok(Ok(order)) => Ok(json!({
+                "ok": true,
+                "dryRun": false,
+                "orderId": order.order_id,
+                "previousOrderId": order_id,
+                "side": order.side,
+                "status": order.status,
+                "lotsRequested": order.lots_requested,
+                "lotsExecuted": order.lots_executed,
+                "accountKey": key.to_canonical_string(),
+                "brokerId": "tinvest",
+            })),
+            Ok(Err(preview)) => {
+                let mut v = serde_json::to_value(&preview).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("orderId".into(), json!(order_id));
+                    obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+                    obj.insert("brokerId".into(), json!("tinvest"));
+                }
+                Ok(v)
+            }
+            Err(err) => Err(classify_adapter_error(&err, "modify_order")
+                .with_detail("orderId", &order_id)
+                .with_detail("accountKey", &key.to_canonical_string())),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn alor_modify(
+        &self,
+        key: &AccountKey,
+        order_id: &str,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        qty_lots: u32,
+        filled_qty_lots: u32,
+        price: &str,
+        client_order_id: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let connection_id = key.connection_id().as_str().to_string();
+        let adapter = self.alor_adapter(&connection_id)?;
+        adapter.set_live_opt_in(self.manager.live_allowed(key));
+        let facts = adapter
+            .resolve_instrument(ticker, venue)
+            .await
+            .map_err(|e| e.with_detail("accountKey", &key.to_canonical_string()))?;
+        let mut effective_filled = filled_qty_lots;
+        if let Ok(rows) = adapter.order_rows(key).await {
+            if let Some(existing) = rows.iter().find(|r| r.order_id == order_id) {
+                match existing.status.as_str() {
+                    "filled" => {
+                        return Err(ApiError::new(
+                            ErrorCode::AlreadyFilled,
+                            "Заявка уже исполнена и не может быть изменена.",
+                        )
+                        .with_detail("orderId", order_id)
+                        .with_detail("accountKey", &key.to_canonical_string()));
+                    }
+                    "cancelled" | "rejected" | "expired" => {
+                        return Err(ApiError::new(
+                            ErrorCode::Rejected,
+                            "Заявка уже закрыта и не может быть изменена.",
+                        )
+                        .with_detail("orderId", order_id)
+                        .with_detail("accountKey", &key.to_canonical_string()));
+                    }
+                    _ => {}
+                }
+                let live_filled = u32::try_from(existing.filled_qty_lots.max(0)).unwrap_or(0);
+                if live_filled > effective_filled {
+                    effective_filled = live_filled;
+                }
+            }
+        }
+        let lot = u32::try_from(facts.instrument.lot.max(1)).unwrap_or(1);
+        let step = facts
+            .instrument
+            .price_step
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default();
+        let preview =
+            preview_modify_limit_order(side, qty_lots, effective_filled, price, &step, lot);
+        if !preview.ok {
+            let mut v = serde_json::to_value(&preview).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("orderId".into(), json!(order_id));
+                obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+                obj.insert("brokerId".into(), json!("alor"));
+            }
+            return Ok(v);
+        }
+        let modified = adapter
+            .modify_limit(
+                key,
+                order_id,
+                &facts,
+                side,
+                qty_lots,
+                effective_filled,
+                price,
+                client_order_id,
+            )
+            .await
+            .map_err(|e| {
+                e.with_detail("orderId", order_id)
+                    .with_detail("accountKey", &key.to_canonical_string())
+            })?;
+        Ok(json!({
+            "ok": true,
+            "dryRun": false,
+            "orderId": modified.order_id,
+            "previousOrderId": modified.previous_order_id,
+            "side": side,
+            "status": desk_adapter_alor::order_status_label(modified.status),
+            "lotsRequested": modified.qty_lots,
+            "lotsExecuted": effective_filled,
+            "price": modified.price.as_str(),
+            "accountKey": key.to_canonical_string(),
+            "brokerId": "alor",
+        }))
+    }
+
     /// Cancel on the explicit accountKey and journal the cancelled row.
     pub async fn cancel(
         &self,
@@ -1744,7 +2128,35 @@ pub fn parse_side(value: Option<&Value>) -> Result<Side, ApiError> {
     }
 }
 
-pub fn parse_qty(value: Option<&Value>) -> Result<u32, ApiError> {
+pub fn parse_filled_qty(value: Option<&Value>) -> Result<u32, ApiError> {
+    match value {
+        None | Some(Value::Null) => Ok(0),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "filledQtyLots должен быть неотрицательным целым числом.",
+                )
+                .with_detail("field", "filledQtyLots")
+            }),
+        Some(Value::String(s)) => s.trim().parse::<u32>().map_err(|_| {
+            ApiError::new(
+                ErrorCode::InvalidArgument,
+                "filledQtyLots должен быть неотрицательным целым числом.",
+            )
+            .with_detail("field", "filledQtyLots")
+        }),
+        _ => Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            "filledQtyLots должен быть неотрицательным целым числом.",
+        )
+        .with_detail("field", "filledQtyLots")),
+    }
+}
+
+fn parse_qty(value: Option<&Value>) -> Result<u32, ApiError> {
     match value {
         Some(Value::Number(n)) => n
             .as_u64()
