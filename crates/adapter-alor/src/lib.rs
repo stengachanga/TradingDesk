@@ -1420,13 +1420,16 @@ impl AlorAdapter {
                 .to_ascii_uppercase();
             let order_exchange =
                 field_str(&order, &["exchange"]).unwrap_or_else(|| exchange.clone());
-            let status = map_order_status(&field_str(&order, &["status"]).unwrap_or_default());
             let qty = field_dec(&order, &["qty", "quantity"])
                 .and_then(|s| parse_f64(&s))
                 .unwrap_or(0.0);
             let filled = field_dec(&order, &["filledQtyBatch", "filled", "filledQty"])
                 .and_then(|s| parse_f64(&s))
                 .unwrap_or(0.0);
+            let mut status = map_order_status(&field_str(&order, &["status"]).unwrap_or_default());
+            if status == OrderStatus::New && filled > 0.0 && filled < qty {
+                status = OrderStatus::PartiallyFilled;
+            }
             let lot = if symbol.is_empty() {
                 1
             } else {

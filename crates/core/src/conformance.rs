@@ -814,4 +814,54 @@ mod tests {
         };
         block_on(assert_adapter_conformance(&locked, None, &cfg));
     }
+
+    #[test]
+    fn mock_partial_fill_cancel_remainder_and_close_position_lifecycle() {
+        let conn = ConnectionId::parse("mock-r8").unwrap();
+        let live = MockBrokerAdapter::new(conn, BrokerId::TInvest, "sec");
+        live.set_live_opt_in(true);
+        let key = live.own_account_key();
+
+        // Start with 10 units (1 lot), buy 3 lots at 100.00
+        let placed = block_on(live.place_limit_order(PlaceOrderRequest {
+            account: key.clone(),
+            instrument: live.sample_instrument_ref(),
+            side: Side::Buy,
+            qty_lots: 3,
+            price: DecimalString::parse("100.00").unwrap(),
+            client_order_id: Some("r8-buy".to_string()),
+        }))
+        .unwrap();
+        assert_eq!(placed.status, OrderStatus::New);
+
+        // Partial fill of 1 lot -> PartiallyFilled, position grows to 20 units (2 lots)
+        let st = live.simulate_fill(&placed.order_id, 1).unwrap();
+        assert_eq!(st, OrderStatus::PartiallyFilled);
+        let orders = block_on(live.list_orders(&key)).unwrap();
+        assert_eq!(orders[0].filled_qty_lots, 1);
+        assert_eq!(orders[0].qty_lots, 3);
+        let portfolio = block_on(live.get_portfolio(&key)).unwrap();
+        assert_eq!(portfolio.positions[0].qty, "20");
+
+        // Cancel remaining 2 lots -> Cancelled with filled_qty_lots = 1
+        block_on(live.cancel_order(&key, &placed.order_id)).unwrap();
+        let orders = block_on(live.list_orders(&key)).unwrap();
+        assert_eq!(orders[0].status, OrderStatus::Cancelled);
+        assert_eq!(orders[0].filled_qty_lots, 1);
+
+        // Close entire 2-lot position with opposite sell limit -> Filled, position gone
+        let close = block_on(live.place_limit_order(PlaceOrderRequest {
+            account: key.clone(),
+            instrument: live.sample_instrument_ref(),
+            side: Side::Sell,
+            qty_lots: 2,
+            price: DecimalString::parse("100.50").unwrap(),
+            client_order_id: Some("r8-close".to_string()),
+        }))
+        .unwrap();
+        let st = live.simulate_fill(&close.order_id, 2).unwrap();
+        assert_eq!(st, OrderStatus::Filled);
+        let portfolio = block_on(live.get_portfolio(&key)).unwrap();
+        assert!(portfolio.positions.is_empty(), "position must be closed");
+    }
 }
