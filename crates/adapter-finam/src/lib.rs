@@ -1056,6 +1056,7 @@ pub const fn finam_capabilities() -> AdapterCapabilities {
         sandbox: true,
         live_trading: false,
         operations_history: false,
+        trades_history: true,
     }
 }
 
@@ -1924,6 +1925,110 @@ impl TradingProvider for FinamAdapter {
     }
 }
 
+impl FinamAdapter {
+    /// Fetch executed trades/fills from Finam `GET /v1/accounts/{account_id}/trades` (R-11).
+    pub async fn trade_rows(
+        &self,
+        account: &AccountKey,
+    ) -> Result<Vec<desk_core::BrokerTrade>, ApiError> {
+        self.check_account(account, "list_trades")?;
+        let account_id = account.account_id();
+        let body = self
+            .client
+            .call(
+                http::Method::GET,
+                &format!("/v1/accounts/{}/trades", percent_encode(account_id)),
+                None,
+                "list_trades",
+            )
+            .await?;
+        let mut out = Vec::new();
+        for item in body
+            .get("trades")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
+            let trade_id = item
+                .get("trade_id")
+                .or_else(|| item.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if trade_id.is_empty() {
+                continue;
+            }
+            let symbol = item
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let (ticker, mic) = split_symbol(&symbol);
+            if ticker.is_empty() {
+                continue;
+            }
+            let venue = venue_from_mic(&mic);
+            let side = match side_label(item.get("side").and_then(|v| v.as_str()).unwrap_or("")) {
+                "sell" => Side::Sell,
+                _ => Side::Buy,
+            };
+            let qty = item
+                .get("size")
+                .or_else(|| item.get("quantity"))
+                .and_then(dec)
+                .unwrap_or_else(|| "0".into());
+            let price = item
+                .get("price")
+                .and_then(dec)
+                .unwrap_or_else(|| "0".into());
+            let fee = item
+                .get("commission")
+                .or_else(|| item.get("fee"))
+                .and_then(dec)
+                .map(|s| s.trim_start_matches('-').to_string())
+                .filter(|s| !s.is_empty() && s != "0");
+            let currency = item
+                .get("currency")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("RUB")
+                .to_ascii_uppercase();
+            let executed_at = item
+                .get("timestamp")
+                .or_else(|| item.get("executed_at"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("1970-01-01T00:00:00Z")
+                .to_string();
+            let order_id = item
+                .get("order_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let canonical = desk_core::CanonicalInstrumentKey::ticker_venue(&ticker, &venue)
+                .map(|k| k.to_canonical_string())
+                .unwrap_or_else(|_| format!("tv:{ticker}@{venue}"));
+            out.push(desk_core::BrokerTrade {
+                trade_id,
+                account_key: account.clone(),
+                order_id,
+                canonical_instrument: canonical,
+                ticker,
+                venue,
+                side,
+                qty,
+                price,
+                currency,
+                fee,
+                executed_at,
+                source: "finam:trades".to_string(),
+            });
+        }
+        Ok(out)
+    }
+}
+
 impl OperationsProvider for FinamAdapter {
     fn list_operations<'a>(
         &'a self,
@@ -1936,6 +2041,13 @@ impl OperationsProvider for FinamAdapter {
                 "list_operations",
             ))
         })
+    }
+
+    fn list_trades<'a>(
+        &'a self,
+        account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<desk_core::BrokerTrade>, ApiError>> {
+        Box::pin(self.trade_rows(account))
     }
 }
 

@@ -577,6 +577,8 @@ pub struct AdapterCapabilities {
     pub sandbox: bool,
     pub live_trading: bool,
     pub operations_history: bool,
+    #[serde(default)]
+    pub trades_history: bool,
 }
 
 /// Alias used by the V2-1 task description.
@@ -1032,11 +1034,54 @@ pub struct BrokerOperation {
     pub figi: String,
 }
 
+/// One executed trade / fill for the local trade journal (R-11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerTrade {
+    /// Broker-assigned execution/trade id (deduped with accountKey).
+    pub trade_id: String,
+    pub account_key: AccountKey,
+    /// Originating order id when reported by the broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
+    /// Canonical instrument key string (e.g. `isin:RU0009029540@MOEX` or `tv:SBER@MOEX`).
+    pub canonical_instrument: String,
+    pub ticker: String,
+    pub venue: String,
+    pub side: Side,
+    /// Executed quantity (decimal string).
+    pub qty: String,
+    /// Execution price (decimal string).
+    pub price: String,
+    pub currency: String,
+    /// Commission/fee if reported by the broker (decimal string).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<String>,
+    /// ISO-8601 UTC timestamp.
+    pub executed_at: String,
+    /// Source tag identifying where the fill came from (e.g. `tinvest:operations`, `finam:trades`, `alor:trades`, `orders:snapshot`, `mock:trades`).
+    pub source: String,
+}
+
 pub trait OperationsProvider: Send + Sync {
     fn list_operations<'a>(
         &'a self,
         account: &'a AccountKey,
     ) -> AdapterFuture<'a, Result<Vec<BrokerOperation>, ApiError>>;
+
+    /// Executions/fills for the trade journal (R-11).
+    /// Adapters without a fills endpoint return `AdapterUnavailable` explicitly.
+    fn list_trades<'a>(
+        &'a self,
+        _account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<BrokerTrade>, ApiError>> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorCode::AdapterUnavailable,
+                "Адаптер не предоставляет историю исполненных сделок.",
+            ))
+        })
+    }
 }
 
 /// One broker connection behind a common boundary.

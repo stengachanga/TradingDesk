@@ -50,6 +50,7 @@ pub fn transaq_capabilities() -> AdapterCapabilities {
         sandbox: true,
         live_trading: false,
         operations_history: false,
+        trades_history: false,
     }
 }
 
@@ -527,6 +528,20 @@ impl OperationsProvider for TransaqAdapter {
                 ErrorCode::AdapterUnavailable,
                 "История операций TRANSAQ не загружается.",
                 "list_operations",
+            ))
+        })
+    }
+
+    fn list_trades<'a>(
+        &'a self,
+        account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<desk_core::BrokerTrade>, ApiError>> {
+        Box::pin(async move {
+            self.check_account(account, "list_trades")?;
+            Err(transaq_error(
+                ErrorCode::AdapterUnavailable,
+                "История сделок TRANSAQ не загружается; исполненные заявки фиксируются из снимка заявок.",
+                "list_trades",
             ))
         })
     }
