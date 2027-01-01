@@ -39,6 +39,7 @@ pub fn quik_capabilities() -> AdapterCapabilities {
         sandbox: false,
         live_trading: false,
         operations_history: false,
+        trades_history: false,
     }
 }
 
