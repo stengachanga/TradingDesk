@@ -168,6 +168,33 @@ impl TransaqTransport for MockConnector {
                 self.events.push_back(self.orders_xml());
                 Ok(r#"<result success="true"/>"#.into())
             }
+            "moveorder" => {
+                let id = tag_text(xml, "transactionid").unwrap_or_default();
+                let new_price = tag_text(xml, "price").unwrap_or_default();
+                let new_qty = tag_text(xml, "quantity").unwrap_or_default();
+                let moveflag = tag_text(xml, "moveflag").unwrap_or_else(|| "1".into());
+                let Some(order) = self.orders.iter_mut().find(|o| o.transaction_id == id) else {
+                    return Ok(
+                        r#"<result success="false"><message>Заявка не найдена.</message></result>"#
+                            .into(),
+                    );
+                };
+                if order.status != "active" {
+                    return Ok(
+                        r#"<result success="false"><message>Заявка не активна.</message></result>"#
+                            .into(),
+                    );
+                }
+                if !new_price.is_empty() {
+                    order.price = new_price;
+                }
+                if moveflag == "1" && !new_qty.is_empty() {
+                    order.quantity = new_qty;
+                }
+                let tid = order.transaction_id.clone();
+                self.events.push_back(self.orders_xml());
+                Ok(format!(r#"<result success="true" transactionid="{tid}"/>"#))
+            }
             _ => Ok(r#"<result success="true"/>"#.into()),
         }
     }

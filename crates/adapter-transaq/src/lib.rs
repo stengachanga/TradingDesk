@@ -18,12 +18,12 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use desk_core::{
-    AccountKey, AccountKind, AccountMode, AccountProvider, AccountStatus, AccountSummary,
-    AdapterCapabilities, AdapterFuture, ApiError, BrokerAdapter, BrokerId, BrokerInstrumentRef,
-    BrokerOperation, BrokerOrder, Candle, CandleInterval, CanonicalInstrumentKey, ConnectionId,
-    DecimalString, ErrorCode, Instrument, MarketDataProvider, OperationsProvider, OrderStatus,
-    PlaceOrderRequest, PlacedOrderRef, PortfolioPosition, PortfolioView, Quote, Side,
-    TradingProvider,
+    price_matches_step, AccountKey, AccountKind, AccountMode, AccountProvider, AccountStatus,
+    AccountSummary, AdapterCapabilities, AdapterFuture, ApiError, BrokerAdapter, BrokerId,
+    BrokerInstrumentRef, BrokerOperation, BrokerOrder, Candle, CandleInterval,
+    CanonicalInstrumentKey, ConnectionId, DecimalString, ErrorCode, Instrument, MarketDataProvider,
+    ModifiedOrderRef, ModifyOrderRequest, OperationsProvider, OrderStatus, PlaceOrderRequest,
+    PlacedOrderRef, PortfolioPosition, PortfolioView, Quote, Side, TradingProvider,
 };
 
 pub use dll::DLL_ENV;
@@ -47,9 +47,11 @@ pub fn transaq_capabilities() -> AdapterCapabilities {
         accounts: true,
         portfolio: true,
         orders: true,
+        modify_orders: true,
         sandbox: true,
         live_trading: false,
         operations_history: false,
+        trades_history: false,
     }
 }
 
@@ -327,6 +329,65 @@ impl TransaqAdapter {
         self.with_session(|session| session.cancel(order_id))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn modify_limit(
+        &self,
+        account: &AccountKey,
+        order_id: &str,
+        ticker: &str,
+        venue: Option<&str>,
+        qty_lots: u32,
+        filled_qty_lots: u32,
+        price: &str,
+    ) -> Result<ModifiedOrderRef, ApiError> {
+        self.check_account(account, "modify_order")?;
+        self.require_live("modify_order")?;
+        let price_dec = DecimalString::parse(price).map_err(|_| {
+            transaq_error(
+                ErrorCode::InvalidArgument,
+                "Цена должна быть десятичной строкой.",
+                "modify_order",
+            )
+        })?;
+        if price.trim().starts_with('-')
+            || price
+                .trim()
+                .parse::<f64>()
+                .map(|v| v <= 0.0)
+                .unwrap_or(true)
+        {
+            return Err(transaq_error(
+                ErrorCode::InvalidArgument,
+                "Цена лимитной заявки должна быть положительной.",
+                "modify_order",
+            ));
+        }
+        if !ticker.trim().is_empty() {
+            if let Ok((inst, _)) = self.resolve_instrument(ticker, venue) {
+                if let Some(step) = inst.price_step.as_ref() {
+                    if !price_matches_step(&price_dec, step).unwrap_or(false) {
+                        return Err(transaq_error(
+                            ErrorCode::PriceStep,
+                            "Цена не кратна шагу цены инструмента в TRANSAQ.",
+                            "modify_order",
+                        )
+                        .with_detail("priceStep", step.as_str()));
+                    }
+                }
+            }
+        }
+        let new_id = self
+            .with_session(|session| session.modify(order_id, qty_lots, filled_qty_lots, price))?;
+        Ok(ModifiedOrderRef {
+            order_id: new_id,
+            previous_order_id: order_id.trim().to_string(),
+            account_key: account.clone(),
+            status: OrderStatus::New,
+            qty_lots,
+            price: price_dec,
+        })
+    }
+
     pub async fn portfolio_json(&self, account_id: &str) -> Result<serde_json::Value, ApiError> {
         let (valuation, positions) = self.with_session(|session| session.portfolio(account_id))?;
         let positions: Vec<serde_json::Value> = positions
@@ -514,6 +575,31 @@ impl TradingProvider for TransaqAdapter {
     ) -> AdapterFuture<'a, Result<(), ApiError>> {
         Box::pin(self.cancel(account, order_id))
     }
+
+    fn modify_limit_order(
+        &self,
+        request: ModifyOrderRequest,
+    ) -> AdapterFuture<'_, Result<ModifiedOrderRef, ApiError>> {
+        Box::pin(async move {
+            if request.instrument.broker_id != BrokerId::Transaq {
+                return Err(ApiError::new(
+                    ErrorCode::AccountMismatch,
+                    "Инструмент задан правилами другого брокера.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            self.modify_limit(
+                &request.account,
+                &request.order_id,
+                &request.instrument.ticker,
+                Some(&request.instrument.venue),
+                request.qty_lots,
+                request.filled_qty_lots,
+                request.price.as_str(),
+            )
+            .await
+        })
+    }
 }
 
 impl OperationsProvider for TransaqAdapter {
@@ -527,6 +613,20 @@ impl OperationsProvider for TransaqAdapter {
                 ErrorCode::AdapterUnavailable,
                 "История операций TRANSAQ не загружается.",
                 "list_operations",
+            ))
+        })
+    }
+
+    fn list_trades<'a>(
+        &'a self,
+        account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<desk_core::BrokerTrade>, ApiError>> {
+        Box::pin(async move {
+            self.check_account(account, "list_trades")?;
+            Err(transaq_error(
+                ErrorCode::AdapterUnavailable,
+                "История сделок TRANSAQ не загружается; исполненные заявки фиксируются из снимка заявок.",
+                "list_trades",
             ))
         })
     }

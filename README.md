@@ -2,6 +2,8 @@
 
 Open-source desktop trading terminal for Windows, macOS, and Linux. Apache-2.0.
 
+Одна из главных целей — **удобный универсальный агрегатор брокерских счетов пользователя**: все счета у любых российских и зарубежных брокеров в одном терминале, с единым портфелем, позициями, заявками, сделками, аналитикой и одинаковыми защитными механизмами. Брокеры подключаются через общий `BrokerAdapter` и проходят общий набор тестов соответствия; см. [план, фаза 9](docs/plan-ru.md#фаза-9--универсальный-агрегатор-брокерских-счетов-и-новые-брокеры--не-начато).
+
 Public repository: [github.com/stengachanga/TradingDesk](https://github.com/stengachanga/TradingDesk).
 
 This is **our** UI and product shell (watchlist, candle chart, Buy/Sell order ticket, order book and trade tape, blotter, accounts & portfolio, and an MCP server).
@@ -24,7 +26,7 @@ token is not used in this MVP and is refused before opening a socket. A sandbox 
 - **Полная спецификация (домен, UI, MCP, режимы live/dry-run, прогресс MVP):** [docs/spec-ru.md](docs/spec-ru.md) (MVP M1–M12, план v2 V2-1…V2-8, фаза 2: хоткеи, SMA/RSI, слот плагина, `firstCandleAt`; фаза 3: стакан и лента)
 - **План проекта (статусы по фазам, что дальше, границы, риски, обоснования решений):** [docs/plan-ru.md](docs/plan-ru.md)
 - **Справочник локального HTTP-feed и модели безопасности (`/api/*`, схемы JSON, `curl`):** [docs/local-feed-api-ru.md](docs/local-feed-api-ru.md)
-- **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 18 tools: 14 основных + 4 аналитических, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
+- **Руководство по MCP v1 серверу (`desk-mcp`, stdio JSON-RPC 2.0, 20 tools: 15 основных (включая `modify_order`) + 4 аналитических + журнал сделок, конфиги клиентов):** [docs/mcp-ru.md](docs/mcp-ru.md)
 - **Заметка о старте и сравнении площадок:** [docs/start-gap-ru.md](docs/start-gap-ru.md)
 - **Рыночные данные (условия бирж и брокеров, проверка репозитория, черновики оговорок для пользователя):** [docs/market-data-ru.md](docs/market-data-ru.md)
 - **План регресса и модель поведения трейдера (персоны, сквозной путь от первого запуска до аналитики, матрица регресса, чеклист нового брокера):** [docs/regression-plan-ru.md](docs/regression-plan-ru.md)

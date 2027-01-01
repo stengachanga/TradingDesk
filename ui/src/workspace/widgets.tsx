@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { Blotter } from "@/components/Blotter";
+import { TradeJournal } from "@/components/TradeJournal";
 import { BrokerPicker } from "@/components/BrokerPicker";
 import { Connections } from "@/components/Connections";
 import { Allocation } from "@/components/analytics/Allocation";
@@ -264,7 +265,7 @@ export function PortfolioWidget() {
   const ws = useWorkspace();
   return (
     <Frame>
-      <Portfolio feed={ws.feed} refreshNonce={ws.ordersRefresh} />
+      <Portfolio feed={ws.feed} refreshNonce={ws.ordersRefresh} onOrderPlaced={ws.bumpOrders} />
     </Frame>
   );
 }
@@ -353,6 +354,15 @@ export function RobotLogWidget() {
   return (
     <Frame scroll>
       <RobotLog />
+    </Frame>
+  );
+}
+
+export function TradeJournalWidget() {
+  const ws = useWorkspace();
+  return (
+    <Frame>
+      <TradeJournal feed={ws.feed} refreshNonce={ws.ordersRefresh} />
     </Frame>
   );
 }

@@ -574,9 +574,13 @@ pub struct AdapterCapabilities {
     pub accounts: bool,
     pub portfolio: bool,
     pub orders: bool,
+    #[serde(default)]
+    pub modify_orders: bool,
     pub sandbox: bool,
     pub live_trading: bool,
     pub operations_history: bool,
+    #[serde(default)]
+    pub trades_history: bool,
 }
 
 /// Alias used by the V2-1 task description.
@@ -977,6 +981,34 @@ pub struct PlacedOrderRef {
     pub status: OrderStatus,
 }
 
+/// Request to modify price and/or total quantity (in lots) of a working limit order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifyOrderRequest {
+    pub account: AccountKey,
+    pub order_id: String,
+    pub instrument: BrokerInstrumentRef,
+    pub side: Side,
+    /// New total quantity in lots (must be > 0 and >= filled_qty_lots).
+    pub qty_lots: u32,
+    /// Already filled quantity in lots when known (used for local partial-fill guard).
+    pub filled_qty_lots: u32,
+    pub price: DecimalString,
+    pub client_order_id: Option<String>,
+}
+
+/// Result of modifying a working limit order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModifiedOrderRef {
+    /// Active order id after modification (may differ from previous_order_id on replace APIs).
+    pub order_id: String,
+    pub previous_order_id: String,
+    pub account_key: AccountKey,
+    pub status: OrderStatus,
+    pub qty_lots: u32,
+    pub price: DecimalString,
+}
+
 /// Trading calls always name the account explicitly.
 pub trait TradingProvider: Send + Sync {
     fn list_orders<'a>(
@@ -994,6 +1026,23 @@ pub trait TradingProvider: Send + Sync {
         account: &'a AccountKey,
         order_id: &'a str,
     ) -> AdapterFuture<'a, Result<(), ApiError>>;
+
+    /// Modify price and/or quantity of a working limit order.
+    /// Brokers without a native replace/modify endpoint default to `Unsupported`.
+    fn modify_limit_order(
+        &self,
+        request: ModifyOrderRequest,
+    ) -> AdapterFuture<'_, Result<ModifiedOrderRef, ApiError>> {
+        let broker = request.account.broker_id().as_str().to_string();
+        Box::pin(async move {
+            Err(ApiError::new(
+                ErrorCode::Unsupported,
+                "Изменение выставленной заявки не поддерживается этим брокером.",
+            )
+            .with_detail("brokerId", broker)
+            .with_detail("operation", "modify_order"))
+        })
+    }
 }
 
 /// One broker operation for analytics (V2-6).
@@ -1032,11 +1081,54 @@ pub struct BrokerOperation {
     pub figi: String,
 }
 
+/// One executed trade / fill for the local trade journal (R-11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerTrade {
+    /// Broker-assigned execution/trade id (deduped with accountKey).
+    pub trade_id: String,
+    pub account_key: AccountKey,
+    /// Originating order id when reported by the broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
+    /// Canonical instrument key string (e.g. `isin:RU0009029540@MOEX` or `tv:SBER@MOEX`).
+    pub canonical_instrument: String,
+    pub ticker: String,
+    pub venue: String,
+    pub side: Side,
+    /// Executed quantity (decimal string).
+    pub qty: String,
+    /// Execution price (decimal string).
+    pub price: String,
+    pub currency: String,
+    /// Commission/fee if reported by the broker (decimal string).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<String>,
+    /// ISO-8601 UTC timestamp.
+    pub executed_at: String,
+    /// Source tag identifying where the fill came from (e.g. `tinvest:operations`, `finam:trades`, `alor:trades`, `orders:snapshot`, `mock:trades`).
+    pub source: String,
+}
+
 pub trait OperationsProvider: Send + Sync {
     fn list_operations<'a>(
         &'a self,
         account: &'a AccountKey,
     ) -> AdapterFuture<'a, Result<Vec<BrokerOperation>, ApiError>>;
+
+    /// Executions/fills for the trade journal (R-11).
+    /// Adapters without a fills endpoint return `AdapterUnavailable` explicitly.
+    fn list_trades<'a>(
+        &'a self,
+        _account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<BrokerTrade>, ApiError>> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorCode::AdapterUnavailable,
+                "Адаптер не предоставляет историю исполненных сделок.",
+            ))
+        })
+    }
 }
 
 /// One broker connection behind a common boundary.

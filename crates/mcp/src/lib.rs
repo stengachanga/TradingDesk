@@ -78,8 +78,8 @@ mod tests {
         let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string();
         let resp = handle_line(&req, &test_ctx(false, false)).await.unwrap();
         let tools = resp.result.unwrap()["tools"].as_array().unwrap().clone();
-        assert_eq!(tools.len(), 18);
-        assert_eq!(tool_definitions().len(), 18);
+        assert_eq!(tools.len(), 20);
+        assert_eq!(tool_definitions().len(), 20);
 
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         for expected in [

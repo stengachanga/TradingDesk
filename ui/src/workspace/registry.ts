@@ -15,6 +15,7 @@ export const WIDGET_IDS = [
   "W-tape",
   "W-hotkeys",
   "W-blotter",
+  "W-trade-journal",
   "W-portfolio",
   "W-connections",
   "W-broker",
@@ -143,6 +144,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     allowMultiple: true,
     minWidth: 260,
     minHeight: 120,
+  },
+  "W-trade-journal": {
+    id: "W-trade-journal",
+    title: "Журнал сделок",
+    description: "Исполненные сделки по счетам с фильтрами и реализованным P&L (FIFO)",
+    symbolAware: false,
+    allowMultiple: true,
+    minWidth: 320,
+    minHeight: 160,
   },
   "W-connections": {
     id: "W-connections",

@@ -8,9 +8,9 @@
 use serde::{Deserialize, Serialize};
 
 mod broker;
+pub mod conformance;
 mod error;
 mod model;
-pub mod conformance;
 mod preview;
 
 pub use broker::*;
@@ -19,7 +19,8 @@ pub use error::{ApiError, ErrorCode};
 
 pub use preview::{
     allow_sandbox_place, format_money_min_2, preview_limit_order, preview_limit_order_with_side,
-    PlaceBlock, PreviewIssue, PreviewOutcome, COMMISSION_UNAVAILABLE_NOTE,
+    preview_modify_limit_order, PlaceBlock, PreviewIssue, PreviewOutcome,
+    COMMISSION_UNAVAILABLE_NOTE,
 };
 
 pub use model::{

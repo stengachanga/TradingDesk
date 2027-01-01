@@ -72,7 +72,8 @@ async fn http_req(
         .unwrap()
         .parse()
         .unwrap();
-    let json_body: Value = serde_json::from_str(body_part).unwrap_or_else(|_| json!({ "raw": body_part }));
+    let json_body: Value =
+        serde_json::from_str(body_part).unwrap_or_else(|_| json!({ "raw": body_part }));
     (status, json_body)
 }
 
@@ -241,4 +242,40 @@ async fn local_api_connections_crud_live_isolation_and_error_envelopes() {
     .await;
     assert!(status >= 400);
     assert_eq!(err["isError"], true);
+
+    // R-11: trade journal HTTP endpoints (GET /api/trades, POST /api/trades/sync)
+    let (status, trades_body) = http_req(&addr, "GET", "/api/trades", &[], None).await;
+    assert_eq!(status, 200);
+    assert!(trades_body["items"].is_array());
+    assert!(trades_body["summary"]["totalTrades"].is_number());
+    let (status, sync_body) = http_req(&addr, "POST", "/api/trades/sync", &[], Some("{}")).await;
+    assert_eq!(status, 200);
+    assert!(sync_body["syncedAccounts"].is_number());
+
+    // Modify preview without orderId -> 400 InvalidArgument
+    let (status, err) = http_req(
+        &addr,
+        "POST",
+        "/api/orders/modify/preview",
+        &[],
+        Some(
+            &json!({ "ticker": "SBER", "side": "buy", "qtyLots": 1, "price": "100.00" })
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(err["code"], "InvalidArgument");
+
+    // Modify without accountKey -> 400 InvalidArgument
+    let (status, err) = http_req(
+        &addr,
+        "POST",
+        "/api/orders/modify",
+        &[],
+        Some(&json!({ "orderId": "ORD-1", "ticker": "SBER", "side": "buy", "qtyLots": 1, "price": "100.00" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(err["code"], "InvalidArgument");
 }

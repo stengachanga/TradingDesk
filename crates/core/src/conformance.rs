@@ -12,11 +12,11 @@ use std::sync::Mutex;
 use crate::{
     broker_catalog, price_matches_step, AccountKey, AccountKind, AccountMode, AccountProvider,
     AccountStatus, AccountSummary, AdapterCapabilities, AdapterFuture, ApiError, BrokerAdapter,
-    BrokerId, BrokerInstrumentRef, BrokerOperation, BrokerOrder, Candle, CandleInterval,
-    CanonicalInstrumentKey, ConnectionId, DecimalString, ErrorCode, Instrument, InstrumentKind,
-    MarketDataProvider, OperationsProvider, OrderBookLevel, OrderBookSnapshot, OrderStatus,
-    PlaceOrderRequest, PlacedOrderRef, PortfolioPosition, PortfolioView, QtyUnit, Quote, Side,
-    TradingProvider, TradingStatus,
+    BrokerId, BrokerInstrumentRef, BrokerOperation, BrokerOrder, BrokerTrade, Candle,
+    CandleInterval, CanonicalInstrumentKey, ConnectionId, DecimalString, ErrorCode, Instrument,
+    InstrumentKind, MarketDataProvider, ModifiedOrderRef, ModifyOrderRequest, OperationsProvider,
+    OrderBookLevel, OrderBookSnapshot, OrderStatus, PlaceOrderRequest, PlacedOrderRef,
+    PortfolioPosition, PortfolioView, QtyUnit, Quote, Side, TradingProvider, TradingStatus,
 };
 
 /// Expectations for running [`assert_adapter_conformance`] against one adapter.
@@ -76,7 +76,9 @@ pub async fn assert_adapter_conformance(
 
     let catalog = broker_catalog(std::env::consts::OS);
     assert!(
-        catalog.iter().any(|entry| entry.broker_id == cfg.expected_broker),
+        catalog
+            .iter()
+            .any(|entry| entry.broker_id == cfg.expected_broker),
         "broker {:?} must be present in broker_catalog()",
         cfg.expected_broker
     );
@@ -86,8 +88,14 @@ pub async fn assert_adapter_conformance(
     // 2. Foreign accountKey isolation (before network / before live)
     let foreign = foreign_account_key(cfg);
     for (op, res) in [
-        ("get_portfolio", locked.get_portfolio(&foreign).await.map(|_| ())),
-        ("list_orders", locked.list_orders(&foreign).await.map(|_| ())),
+        (
+            "get_portfolio",
+            locked.get_portfolio(&foreign).await.map(|_| ()),
+        ),
+        (
+            "list_orders",
+            locked.list_orders(&foreign).await.map(|_| ()),
+        ),
         (
             "cancel_order",
             locked.cancel_order(&foreign, "ord-foreign").await,
@@ -142,7 +150,10 @@ pub async fn assert_adapter_conformance(
                 .list_accounts()
                 .await
                 .expect("list_accounts should succeed on mock");
-            assert!(!accounts.is_empty(), "mock must return at least one account");
+            assert!(
+                !accounts.is_empty(),
+                "mock must return at least one account"
+            );
             for acc in &accounts {
                 assert_eq!(acc.account_key.broker_id(), cfg.expected_broker);
                 assert_eq!(acc.account_key.connection_id(), &cfg.expected_connection);
@@ -226,6 +237,32 @@ pub async fn assert_adapter_conformance(
                 .expect_err("adapter without operations_history must return AdapterUnavailable");
             assert_eq!(err.code, ErrorCode::AdapterUnavailable);
         }
+
+        // Trade journal fills capability honesty + foreign-account isolation (R-11)
+        let foreign_trades_err = locked
+            .list_trades(&foreign)
+            .await
+            .expect_err("list_trades with foreign accountKey must fail");
+        assert!(
+            matches!(
+                foreign_trades_err.code,
+                ErrorCode::AccountMismatch | ErrorCode::NotFound | ErrorCode::AdapterUnavailable
+            ),
+            "list_trades(foreign) returned {:?}",
+            foreign_trades_err.code
+        );
+        if caps.trades_history {
+            let _trades = locked
+                .list_trades(&cfg.own_account)
+                .await
+                .expect("adapter with trades_history=true must succeed on list_trades");
+        } else {
+            let err = locked
+                .list_trades(&cfg.own_account)
+                .await
+                .expect_err("adapter without trades_history must return AdapterUnavailable");
+            assert_eq!(err.code, ErrorCode::AdapterUnavailable);
+        }
     }
 
     // 5. Live trading path on mock (price step, foreign instrument ref, place -> cancel)
@@ -265,8 +302,67 @@ pub async fn assert_adapter_conformance(
         assert!(!placed.order_id.is_empty());
         assert_eq!(placed.account_key, cfg.own_account);
 
+        let active_order_id = if caps.modify_orders {
+            if let Some(off_step) = &cfg.off_step_price {
+                let err = live_adapter
+                    .modify_limit_order(ModifyOrderRequest {
+                        account: cfg.own_account.clone(),
+                        order_id: placed.order_id.clone(),
+                        instrument: cfg.instrument_ref.clone(),
+                        side: Side::Buy,
+                        qty_lots: 2,
+                        filled_qty_lots: 0,
+                        price: off_step.clone(),
+                        client_order_id: None,
+                    })
+                    .await
+                    .expect_err("off-step modify price must be rejected");
+                assert!(
+                    matches!(err.code, ErrorCode::PriceStep | ErrorCode::InvalidArgument),
+                    "off-step modify price returned {:?}, expected PriceStep or InvalidArgument",
+                    err.code
+                );
+            }
+
+            let modified = live_adapter
+                .modify_limit_order(ModifyOrderRequest {
+                    account: cfg.own_account.clone(),
+                    order_id: placed.order_id.clone(),
+                    instrument: cfg.instrument_ref.clone(),
+                    side: Side::Buy,
+                    qty_lots: 2,
+                    filled_qty_lots: 0,
+                    price: cfg.valid_price.clone(),
+                    client_order_id: Some("conformance-mod-1".to_string()),
+                })
+                .await
+                .expect(
+                    "live modify_limit_order should succeed on mock when modify_orders is true",
+                );
+            assert!(!modified.order_id.is_empty());
+            assert_eq!(modified.account_key, cfg.own_account);
+            assert_eq!(modified.qty_lots, 2);
+            modified.order_id
+        } else {
+            let err = live_adapter
+                .modify_limit_order(ModifyOrderRequest {
+                    account: cfg.own_account.clone(),
+                    order_id: placed.order_id.clone(),
+                    instrument: cfg.instrument_ref.clone(),
+                    side: Side::Buy,
+                    qty_lots: 2,
+                    filled_qty_lots: 0,
+                    price: cfg.valid_price.clone(),
+                    client_order_id: None,
+                })
+                .await
+                .expect_err("adapter with modify_orders=false must return Unsupported");
+            assert_eq!(err.code, ErrorCode::Unsupported);
+            placed.order_id.clone()
+        };
+
         live_adapter
-            .cancel_order(&cfg.own_account, &placed.order_id)
+            .cancel_order(&cfg.own_account, &active_order_id)
             .await
             .expect("live cancel_order should succeed on mock");
     }
@@ -282,9 +378,12 @@ pub struct MockBrokerAdapter {
     live_opt_in: AtomicBool,
     next_id: AtomicU64,
     orders: Mutex<Vec<BrokerOrder>>,
+    trades: Mutex<Vec<BrokerTrade>>,
     positions: Mutex<Vec<PortfolioPosition>>,
     idempotency: Mutex<Vec<(String, PlacedOrderRef)>>,
+    modify_idempotency: Mutex<Vec<(String, ModifiedOrderRef)>>,
     supports_operations: bool,
+    supports_modify: bool,
 }
 
 impl fmt::Debug for MockBrokerAdapter {
@@ -300,7 +399,11 @@ impl fmt::Debug for MockBrokerAdapter {
 }
 
 impl MockBrokerAdapter {
-    pub fn new(connection_id: ConnectionId, broker_id: BrokerId, secret: impl Into<String>) -> Self {
+    pub fn new(
+        connection_id: ConnectionId,
+        broker_id: BrokerId,
+        secret: impl Into<String>,
+    ) -> Self {
         Self {
             connection_id,
             broker_id,
@@ -309,6 +412,7 @@ impl MockBrokerAdapter {
             live_opt_in: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             orders: Mutex::new(Vec::new()),
+            trades: Mutex::new(Vec::new()),
             positions: Mutex::new(vec![PortfolioPosition {
                 ticker: "DEMO".to_string(),
                 venue: "MOEX".to_string(),
@@ -316,12 +420,19 @@ impl MockBrokerAdapter {
                 currency: "RUB".to_string(),
             }]),
             idempotency: Mutex::new(Vec::new()),
+            modify_idempotency: Mutex::new(Vec::new()),
             supports_operations: true,
+            supports_modify: true,
         }
     }
 
     pub fn with_operations_history(mut self, supported: bool) -> Self {
         self.supports_operations = supported;
+        self
+    }
+
+    pub fn with_modify_orders(mut self, supported: bool) -> Self {
+        self.supports_modify = supported;
         self
     }
 
@@ -398,9 +509,31 @@ impl MockBrokerAdapter {
         let ticker = order.ticker.clone();
         let venue = order.venue.clone();
         let side = order.side;
+        let fill_price = order.price.clone().unwrap_or_else(|| "100.00".to_string());
+        let account_key = order.account_key.clone();
+        let order_id_owned = order.order_id.clone();
         drop(orders);
 
         if delta_lots > 0 {
+            let trade_seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let canonical = CanonicalInstrumentKey::ticker_venue(&ticker, &venue)
+                .map(|k| k.to_canonical_string())
+                .unwrap_or_else(|_| format!("tv:{ticker}@{venue}"));
+            self.trades.lock().unwrap().push(BrokerTrade {
+                trade_id: format!("MOCK-TRD-{trade_seq}"),
+                account_key,
+                order_id: Some(order_id_owned),
+                canonical_instrument: canonical,
+                ticker: ticker.clone(),
+                venue: venue.clone(),
+                side,
+                qty: (delta_lots * 10).to_string(),
+                price: fill_price,
+                currency: "RUB".to_string(),
+                fee: Some("0.50".to_string()),
+                executed_at: format!("2027-01-01T10:00:{:02}Z", trade_seq % 60),
+                source: "mock:trades".to_string(),
+            });
             let signed_units = match side {
                 Side::Buy => delta_lots * 10,
                 Side::Sell => -(delta_lots * 10),
@@ -467,7 +600,9 @@ impl MarketDataProvider for MockBrokerAdapter {
         let inst = self.sample_instrument();
         let q = query.trim().to_ascii_uppercase();
         Box::pin(async move {
-            if q.is_empty() || inst.ticker.contains(&q) || inst.name.to_ascii_uppercase().contains(&q)
+            if q.is_empty()
+                || inst.ticker.contains(&q)
+                || inst.name.to_ascii_uppercase().contains(&q)
             {
                 Ok(vec![inst])
             } else {
@@ -677,6 +812,109 @@ impl TradingProvider for MockBrokerAdapter {
         Box::pin(async move { res })
     }
 
+    fn modify_limit_order(
+        &self,
+        request: ModifyOrderRequest,
+    ) -> AdapterFuture<'_, Result<ModifiedOrderRef, ApiError>> {
+        let res = (|| {
+            self.check_account(&request.account)?;
+            if !self.supports_modify {
+                return Err(ApiError::new(
+                    ErrorCode::Unsupported,
+                    "Изменение выставленной заявки не поддерживается этим брокером.",
+                )
+                .with_detail("brokerId", self.broker_id.as_str())
+                .with_detail("operation", "modify_order"));
+            }
+            self.require_live()?;
+            if request.instrument.broker_id != self.broker_id {
+                return Err(ApiError::new(
+                    ErrorCode::AccountMismatch,
+                    "Инструмент принадлежит другому брокеру.",
+                ));
+            }
+            if request.qty_lots == 0 {
+                return Err(ApiError::new(
+                    ErrorCode::LotSize,
+                    "Количество лотов должно быть больше нуля.",
+                ));
+            }
+            if request.qty_lots < request.filled_qty_lots {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "Новое количество лотов меньше уже исполненного объёма.",
+                ));
+            }
+            if let Some(step) = &request.instrument.price_step {
+                if !price_matches_step(&request.price, step).unwrap_or(false) {
+                    return Err(ApiError::new(
+                        ErrorCode::PriceStep,
+                        "Цена не кратна шагу цены.",
+                    ));
+                }
+            }
+            if let Some(cid) = &request.client_order_id {
+                let idem = self.modify_idempotency.lock().unwrap();
+                if let Some((_, existing)) = idem.iter().find(|(k, _)| k == cid) {
+                    return Ok(existing.clone());
+                }
+            }
+            let mut orders = self.orders.lock().unwrap();
+            let Some(order) = orders.iter_mut().find(|o| o.order_id == request.order_id) else {
+                return Err(ApiError::new(ErrorCode::NotFound, "Заявка не найдена."));
+            };
+            match order.status {
+                OrderStatus::Filled => {
+                    return Err(ApiError::new(
+                        ErrorCode::AlreadyFilled,
+                        "Заявка уже исполнена и не может быть изменена.",
+                    ));
+                }
+                OrderStatus::Cancelled | OrderStatus::Rejected | OrderStatus::Expired => {
+                    return Err(ApiError::new(
+                        ErrorCode::Rejected,
+                        "Заявка уже закрыта и не может быть изменена.",
+                    ));
+                }
+                _ => {}
+            }
+            if i64::from(request.qty_lots) < order.filled_qty_lots {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "Новое количество лотов меньше уже исполненного объёма.",
+                ));
+            }
+            let previous_order_id = order.order_id.clone();
+            let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let new_order_id = format!("MOCK-ORD-{seq}");
+            order.order_id = new_order_id.clone();
+            order.qty_lots = i64::from(request.qty_lots);
+            order.price = Some(request.price.as_str().to_string());
+            let new_status = if i64::from(request.qty_lots) == order.filled_qty_lots {
+                order.status = OrderStatus::Filled;
+                OrderStatus::Filled
+            } else {
+                order.status
+            };
+            let modified = ModifiedOrderRef {
+                order_id: new_order_id,
+                previous_order_id,
+                account_key: request.account,
+                status: new_status,
+                qty_lots: request.qty_lots,
+                price: request.price,
+            };
+            if let Some(cid) = request.client_order_id {
+                self.modify_idempotency
+                    .lock()
+                    .unwrap()
+                    .push((cid, modified.clone()));
+            }
+            Ok(modified)
+        })();
+        Box::pin(async move { res })
+    }
+
     fn cancel_order<'a>(
         &'a self,
         account: &'a AccountKey,
@@ -715,6 +953,25 @@ impl OperationsProvider for MockBrokerAdapter {
             Ok(Vec::new())
         })
     }
+
+    fn list_trades<'a>(
+        &'a self,
+        account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<BrokerTrade>, ApiError>> {
+        let check = self.check_account(account);
+        let supported = self.supports_operations;
+        let rows = self.trades.lock().unwrap().clone();
+        Box::pin(async move {
+            check?;
+            if !supported {
+                return Err(ApiError::new(
+                    ErrorCode::AdapterUnavailable,
+                    "История сделок не поддерживается.",
+                ));
+            }
+            Ok(rows)
+        })
+    }
 }
 
 impl BrokerAdapter for MockBrokerAdapter {
@@ -738,9 +995,11 @@ impl BrokerAdapter for MockBrokerAdapter {
             accounts: true,
             portfolio: true,
             orders: true,
+            modify_orders: self.supports_modify,
             sandbox: true,
             live_trading: false,
             operations_history: self.supports_operations,
+            trades_history: self.supports_operations,
         }
     }
 }
@@ -863,5 +1122,95 @@ mod tests {
         assert_eq!(st, OrderStatus::Filled);
         let portfolio = block_on(live.get_portfolio(&key)).unwrap();
         assert!(portfolio.positions.is_empty(), "position must be closed");
+    }
+
+    #[test]
+    fn mock_modify_order_scenarios_ok_unsupported_race_and_partial_fill() {
+        let conn = ConnectionId::parse("mock-mod").unwrap();
+        let live = MockBrokerAdapter::new(conn.clone(), BrokerId::TInvest, "sec");
+        live.set_live_opt_in(true);
+        let key = live.own_account_key();
+
+        // 1. Place 4 lots at 100.00, partially fill 2 lots
+        let placed = block_on(live.place_limit_order(PlaceOrderRequest {
+            account: key.clone(),
+            instrument: live.sample_instrument_ref(),
+            side: Side::Buy,
+            qty_lots: 4,
+            price: DecimalString::parse("100.00").unwrap(),
+            client_order_id: Some("mod-place-1".to_string()),
+        }))
+        .unwrap();
+        assert_eq!(
+            live.simulate_fill(&placed.order_id, 2).unwrap(),
+            OrderStatus::PartiallyFilled
+        );
+
+        // 2. Qty below filled (1 < 2) must be rejected
+        let err = block_on(live.modify_limit_order(ModifyOrderRequest {
+            account: key.clone(),
+            order_id: placed.order_id.clone(),
+            instrument: live.sample_instrument_ref(),
+            side: Side::Buy,
+            qty_lots: 1,
+            filled_qty_lots: 2,
+            price: DecimalString::parse("100.50").unwrap(),
+            client_order_id: None,
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+
+        // 3. Valid modify (3 lots >= 2 filled, price 100.50) succeeds & is idempotent
+        let mod_req = ModifyOrderRequest {
+            account: key.clone(),
+            order_id: placed.order_id.clone(),
+            instrument: live.sample_instrument_ref(),
+            side: Side::Buy,
+            qty_lots: 3,
+            filled_qty_lots: 2,
+            price: DecimalString::parse("100.50").unwrap(),
+            client_order_id: Some("mod-idem-1".to_string()),
+        };
+        let modified = block_on(live.modify_limit_order(mod_req.clone())).unwrap();
+        assert_eq!(modified.previous_order_id, placed.order_id);
+        assert_eq!(modified.qty_lots, 3);
+        assert_eq!(modified.price.as_str(), "100.50");
+        let replay = block_on(live.modify_limit_order(mod_req)).unwrap();
+        assert_eq!(replay, modified);
+
+        // 4. Race: fill remaining lot, then modify must return AlreadyFilled
+        assert_eq!(
+            live.simulate_fill(&modified.order_id, 1).unwrap(),
+            OrderStatus::Filled
+        );
+        let race_err = block_on(live.modify_limit_order(ModifyOrderRequest {
+            account: key.clone(),
+            order_id: modified.order_id.clone(),
+            instrument: live.sample_instrument_ref(),
+            side: Side::Buy,
+            qty_lots: 3,
+            filled_qty_lots: 2,
+            price: DecimalString::parse("101.00").unwrap(),
+            client_order_id: None,
+        }))
+        .unwrap_err();
+        assert_eq!(race_err.code, ErrorCode::AlreadyFilled);
+
+        // 5. Unsupported broker returns ErrorCode::Unsupported
+        let unsupported =
+            MockBrokerAdapter::new(conn, BrokerId::Finam, "sec").with_modify_orders(false);
+        unsupported.set_live_opt_in(true);
+        let unsup_err = block_on(unsupported.modify_limit_order(ModifyOrderRequest {
+            account: unsupported.own_account_key(),
+            order_id: "ORD-1".to_string(),
+            instrument: unsupported.sample_instrument_ref(),
+            side: Side::Buy,
+            qty_lots: 2,
+            filled_qty_lots: 0,
+            price: DecimalString::parse("100.00").unwrap(),
+            client_order_id: None,
+        }))
+        .unwrap_err();
+        assert_eq!(unsup_err.code, ErrorCode::Unsupported);
     }
 }

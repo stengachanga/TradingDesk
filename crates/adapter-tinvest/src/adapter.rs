@@ -12,8 +12,9 @@ use desk_core::{
     AccountKey, AccountMode, AccountProvider, AccountSummary, AdapterCapabilities, AdapterFuture,
     ApiError, BrokerAdapter, BrokerId, BrokerInstrumentRef, BrokerOperation, BrokerOrder,
     CandleInterval, ConnectionId, DecimalString, ErrorCode, Instrument, MarketDataProvider,
-    OperationsProvider, OrderBookLevel, OrderBookSnapshot, OrderStatus, PlaceOrderRequest,
-    PlacedOrderRef, PortfolioPosition, PortfolioView, Quote, Side, TradingProvider,
+    ModifiedOrderRef, ModifyOrderRequest, OperationsProvider, OrderBookLevel, OrderBookSnapshot,
+    OrderStatus, PlaceOrderRequest, PlacedOrderRef, PortfolioPosition, PortfolioView, Quote, Side,
+    TradingProvider,
 };
 use tonic::Request;
 
@@ -33,9 +34,11 @@ pub const fn tinvest_capabilities() -> AdapterCapabilities {
         accounts: true,
         portfolio: true,
         orders: true,
+        modify_orders: true,
         sandbox: true,
         live_trading: false,
         operations_history: true,
+        trades_history: true,
     }
 }
 
@@ -447,6 +450,81 @@ impl TradingProvider for TInvestAdapter {
             Ok(())
         })
     }
+
+    fn modify_limit_order(
+        &self,
+        request: ModifyOrderRequest,
+    ) -> AdapterFuture<'_, Result<ModifiedOrderRef, ApiError>> {
+        Box::pin(async move {
+            self.check_account(&request.account, "modify_order")?;
+            self.require_live("modify_order")?;
+            if request.instrument.broker_id != BrokerId::TInvest {
+                return Err(ApiError::new(
+                    ErrorCode::AccountMismatch,
+                    "Инструмент задан правилами другого брокера.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            if request.order_id.trim().is_empty() {
+                return Err(
+                    ApiError::new(ErrorCode::InvalidArgument, "Не указан orderId.")
+                        .with_detail("operation", "modify_order"),
+                );
+            }
+            if request.qty_lots == 0 {
+                return Err(ApiError::new(
+                    ErrorCode::LotSize,
+                    "Количество лотов должно быть больше нуля.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            if request.qty_lots < request.filled_qty_lots {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "Новое количество лотов меньше уже исполненного объёма.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            ensure_account_exists(request.account.account_id(), "modify_order").await?;
+            let result = crate::replace_sandbox_order_on_account(
+                request.account.account_id(),
+                &request.order_id,
+                &request.instrument.ticker,
+                request.side,
+                request.qty_lots,
+                request.filled_qty_lots,
+                request.price.as_str(),
+                request.client_order_id.as_deref(),
+                self.live_opt_in,
+            )
+            .await
+            .map_err(|err| crate::classify_adapter_error(&err, "modify_order"))?;
+            match result {
+                Ok(placed) => Ok(ModifiedOrderRef {
+                    order_id: placed.order_id,
+                    previous_order_id: request.order_id,
+                    account_key: request.account,
+                    status: order_status(&placed.status),
+                    qty_lots: request.qty_lots,
+                    price: request.price,
+                }),
+                Err(preview) => {
+                    let issue = preview.issues.first();
+                    let code = match issue.map(|i| i.code.as_str()) {
+                        Some("PriceStep") => ErrorCode::PriceStep,
+                        Some("LotSize") => ErrorCode::LotSize,
+                        Some("LiveDisabled") => ErrorCode::LiveDisabled,
+                        Some("Rejected") => ErrorCode::Rejected,
+                        _ => ErrorCode::InvalidArgument,
+                    };
+                    let msg = issue
+                        .map(|i| i.message.clone())
+                        .unwrap_or_else(|| "Изменение заявки не прошло проверку.".into());
+                    Err(ApiError::new(code, msg).with_detail("operation", "modify_order"))
+                }
+            }
+        })
+    }
 }
 
 impl OperationsProvider for TInvestAdapter {
@@ -460,6 +538,73 @@ impl OperationsProvider for TInvestAdapter {
             crate::load_sandbox_operations(account, None).await
         })
     }
+
+    fn list_trades<'a>(
+        &'a self,
+        account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<desk_core::BrokerTrade>, ApiError>> {
+        Box::pin(async move {
+            self.check_account(account, "list_trades")?;
+            let ops = crate::load_sandbox_operations(account, None).await?;
+            Ok(operations_to_trades(&ops))
+        })
+    }
+}
+
+/// Convert executed buy/sell `BrokerOperation` rows into `BrokerTrade` fills (R-11).
+pub fn operations_to_trades(ops: &[BrokerOperation]) -> Vec<desk_core::BrokerTrade> {
+    let mut out = Vec::new();
+    for op in ops {
+        let side = match op.kind.as_str() {
+            "buy" => Side::Buy,
+            "sell" => Side::Sell,
+            _ => continue,
+        };
+        let ticker = op.ticker.trim().to_ascii_uppercase();
+        if ticker.is_empty() {
+            continue;
+        }
+        let venue = if op.venue.trim().is_empty() {
+            "MOEX".to_string()
+        } else {
+            op.venue.trim().to_ascii_uppercase()
+        };
+        let price = match op.price.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => p.to_string(),
+            None => continue,
+        };
+        let qty = op.quantity.trim();
+        if qty.is_empty() || qty == "0" {
+            continue;
+        }
+        let canonical = desk_core::CanonicalInstrumentKey::ticker_venue(&ticker, &venue)
+            .map(|k| k.to_canonical_string())
+            .unwrap_or_else(|_| format!("tv:{ticker}@{venue}"));
+        out.push(desk_core::BrokerTrade {
+            trade_id: op.operation_id.clone(),
+            account_key: op.account_key.clone(),
+            order_id: None,
+            canonical_instrument: canonical,
+            ticker,
+            venue,
+            side,
+            qty: qty.trim_start_matches('-').to_string(),
+            price,
+            currency: if op.currency.trim().is_empty() {
+                "RUB".to_string()
+            } else {
+                op.currency.trim().to_ascii_uppercase()
+            },
+            fee: op
+                .commission
+                .as_deref()
+                .map(|c| c.trim().trim_start_matches('-').to_string())
+                .filter(|c| !c.is_empty() && c != "0"),
+            executed_at: op.time.clone(),
+            source: "tinvest:operations".to_string(),
+        });
+    }
+    out
 }
 
 impl BrokerAdapter for TInvestAdapter {

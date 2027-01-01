@@ -31,15 +31,14 @@ async fn mcp_call(ctx: &McpContext, name: &str, arguments: Value) -> (bool, Valu
     let resp = handle_line(&req, ctx).await.unwrap();
     let res = resp.result.unwrap();
     let is_error = res["isError"].as_bool().unwrap_or(false);
-    let body: Value =
-        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
+    let body: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
     (is_error, body)
 }
 
 #[test]
 fn all_18_mcp_tools_have_valid_object_schemas_and_safe_defaults() {
     let defs = tool_definitions();
-    assert_eq!(defs.len(), 18);
+    assert_eq!(defs.len(), 20);
 
     let expected = [
         "get_status",
@@ -79,9 +78,15 @@ fn all_18_mcp_tools_have_valid_object_schemas_and_safe_defaults() {
     }
 
     let place = defs.iter().find(|d| d["name"] == "place_order").unwrap();
-    assert_eq!(place["inputSchema"]["properties"]["dryRun"]["default"], true);
+    assert_eq!(
+        place["inputSchema"]["properties"]["dryRun"]["default"],
+        true
+    );
     let cancel = defs.iter().find(|d| d["name"] == "cancel_order").unwrap();
-    assert_eq!(cancel["inputSchema"]["properties"]["dryRun"]["default"], true);
+    assert_eq!(
+        cancel["inputSchema"]["properties"]["dryRun"]["default"],
+        true
+    );
 }
 
 #[tokio::test]
@@ -215,7 +220,9 @@ async fn mcp_matches_backend_http_for_finam_alor_and_transaq() {
         if let Some(demo) = demo_id {
             live_req["demoAccountId"] = json!(demo);
         }
-        ctx.backend.set_connection_live(&live_req.to_string()).unwrap();
+        ctx.backend
+            .set_connection_live(&live_req.to_string())
+            .unwrap();
 
         let (is_err, placed) = mcp_call(
             &ctx,
@@ -244,12 +251,63 @@ async fn mcp_matches_backend_http_for_finam_alor_and_transaq() {
             .iter()
             .any(|o| o["orderId"] == order_id));
 
+        // Dry-run modify_order preview (never mutates)
+        let (is_err, mod_preview) = mcp_call(
+            &ctx,
+            "modify_order",
+            json!({
+                "accountKey": account_key,
+                "orderId": order_id,
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "side": "buy",
+                "qtyLots": 2,
+                "price": "101.00",
+                "dryRun": true,
+            }),
+        )
+        .await;
+        assert!(!is_err, "{broker_id} modify preview: {mod_preview}");
+        if broker_id == "finam" {
+            assert_eq!(mod_preview["ok"], false);
+            assert_eq!(mod_preview["modifySupported"], false);
+        } else {
+            assert_eq!(mod_preview["ok"], true);
+            assert_eq!(mod_preview["modifySupported"], true);
+        }
+
+        // Live modify_order: Finam returns Unsupported; Alor & TRANSAQ succeed
+        let (is_err, mod_res) = mcp_call(
+            &ctx,
+            "modify_order",
+            json!({
+                "accountKey": account_key,
+                "orderId": order_id,
+                "ticker": "SBER",
+                "venue": "MOEX",
+                "side": "buy",
+                "qtyLots": 2,
+                "price": "101.00",
+                "dryRun": false,
+            }),
+        )
+        .await;
+        let active_id = if broker_id == "finam" {
+            assert!(is_err, "finam modify must return Unsupported: {mod_res}");
+            assert_eq!(mod_res["code"], "Unsupported");
+            order_id.clone()
+        } else {
+            assert!(!is_err, "{broker_id} modify: {mod_res}");
+            assert_eq!(mod_res["ok"], true);
+            mod_res["orderId"].as_str().unwrap().to_string()
+        };
+
         let (is_err, cancelled) = mcp_call(
             &ctx,
             "cancel_order",
             json!({
                 "accountKey": account_key,
-                "orderId": order_id,
+                "orderId": active_id,
                 "dryRun": false,
             }),
         )
@@ -257,4 +315,16 @@ async fn mcp_matches_backend_http_for_finam_alor_and_transaq() {
         assert!(!is_err, "{broker_id} cancel: {cancelled}");
         assert_eq!(cancelled["ok"], true);
     }
+
+    // R-11: get_trade_journal via MCP syncs Finam mock fills and matches backend
+    let (is_err, tj) = mcp_call(
+        &ctx,
+        "get_trade_journal",
+        json!({ "accountKey": "finam-m:finam:A12345", "sync": true }),
+    )
+    .await;
+    assert!(!is_err, "get_trade_journal failed: {tj}");
+    assert_eq!(tj["items"].as_array().unwrap().len(), 2);
+    assert_eq!(tj["summary"]["closedRoundTrips"], 1);
+    assert_eq!(tj["summary"]["realizedPnlByCurrency"]["RUB"], "49.40");
 }

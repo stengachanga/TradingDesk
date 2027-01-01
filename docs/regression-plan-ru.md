@@ -77,12 +77,12 @@ flowchart TD
 | 10 | Preview | `W-ticket` «Проверить» (Enter), `POST /api/preview`, MCP `preview_order` | Сумма, лот, шаг цены, `dryRun: true` | Цена вне шага → `PriceStep`; 0 лотов → ошибка; чужой счёт → `AccountMismatch` | Preview ничего не отправляет |
 | 11 | Включение live | `W-connections`, `POST /api/connections/live` | Бейдж live только у этого подключения | Финам → форма «Номер демо-счёта»: live только для введённого счёта, если он есть среди счетов подключения | Live по подключению; opt-in одного не открывает другое |
 | 12 | Place | «Выставить покупку/продажу» (Ctrl/Cmd+Enter), `POST /api/place`, MCP `place_order` с `dryRun: false` | Заявка с `orderId`, статус `new` | Live выключен → `LiveDisabled`; поля изменены после проверки → «Проверить» ещё раз; рыночная заявка — только Алор через `orderType: "market"` | «Выставить» активна только после успешной проверки тех же полей |
-| 13 | Изменение заявки | — | — | Замены заявки в продукте нет: снять и выставить заново | — |
+| 13 | Изменение заявки | Инлайн «Изменить» в блоттере («Проверить» → «Применить», `F2`) | `POST /api/orders/modify/preview`, `POST /api/orders/modify`, MCP `modify_order` | T-Invest (`ReplaceSandboxOrder`), Алор (`PUT .../limit/{id}`), TRANSAQ (`moveorder`); Финам → явный `Unsupported` | `conformance`, `order_lifecycle_backend`, `local_api_contract`, `multi_broker_contract`, `order-modify.test.ts`, `ui-e2e.test.mjs` |
 | 14 | Отмена | `W-blotter` «Отменить», Ctrl+Shift+Backspace (последняя), Ctrl/Cmd+Alt+Backspace (все), `POST /api/cancel`, MCP `cancel_order` | Статус `cancelled`, заявка в фильтре «Снятые» и сохраняется после перезапуска | Live выключен → отмена заблокирована | Отмена идёт по счёту самой заявки |
 | 15 | Частичное и полное исполнение | `W-blotter` | `filledQtyLots/qtyLots`, статусы `partiallyFilled`, `filled` | Остаток частично исполненной заявки можно снять | — |
 | 16 | Позиция | `W-portfolio`, `GET /api/portfolio`, MCP `get_positions` | Позиция, средняя цена, деньги | — | — |
-| 17 | Закрытие позиции | `W-ticket` встречной заявкой | Позиция уменьшается или исчезает | Отдельной кнопки «Закрыть позицию» нет | Те же барьеры preview и live |
-| 18 | Журнал сделок | `W-blotter` (история заявок), операции в аналитике | Снятые заявки сохраняются; операции попадают в аналитику после синхронизации | Отдельного виджета журнала сделок нет; история операций Алора — `unsupported` | — |
+| 17 | Закрытие позиции | `W-portfolio` («Закрыть») и `W-ticket` | Встречная заявка через `preview → place` у того же брокера; позиция уменьшается или исчезает | Рыночная заявка только у Алора, у остальных явный отказ | Те же барьеры preview, live, allowlist Финама |
+| 18 | Журнал сделок | `W-trade-journal`, `GET /api/trades`, MCP `get_trade_journal` | Исполненные сделки в SQLite с метками источника, фильтрами и FIFO P&L | TRANSAQ без отдельного API сделок — fallback `orders:snapshot` | Read-only |
 | 19 | Аналитика портфеля | `W-analytics-summary`, `W-allocation`, `W-equity-curve`, `W-pnl-attribution`, `W-risk`; `/api/analytics/*` | TWR, MWR, XIRR, просадка, распределение, P&L FIFO; область: счёт, подключение, «Все счета» | Нет курса валют → сообщение, а не выдуманное значение; мало данных → `null` с причиной | Синхронизация не трогает заявки |
 | 20 | Выгрузка и MCP | Выгрузка раскладки; MCP `get_portfolio_analytics`, `get_allocation`, `get_equity_curve`, `get_operations_summary` | Файл без секретов; ответы MCP совпадают с HTTP | Выгрузка отчётов аналитики — фаза 8, не начата | Токены не выгружаются |
 | 21 | Робот (P4) | `W-robots`, `W-robot-config`, `W-kill`, `W-robot-log`; `/api/robots*`; `strategies/preview_once.py` | Робот остановлен до старта; журнал: старт, preview, place, отказ, остановка | Вне белого списка или больше `maxQty` → отказ; `maxLoss` → стоп и снятие заявок; падение sidecar не роняет хост | Робот ходит только через engine; live робота требует live счёта |
@@ -126,7 +126,7 @@ flowchart TD
 | 10 | Preview | core `preview` (8), `model::preview_does_not_submit`; backend `preview_binding_mismatch_is_account_mismatch`; core `preview_binding_rejects_account_broker_or_mode_switch`; finam_backend `finam_preview_accepts_decimal_price_when_finam_omits_price_step` | L1, L3 | P0 | — |
 | 11 | Включение live, демо-счёт Финама | engine `finam_live_covers_only_the_confirmed_demo_account`, `live_opt_in_is_isolated_between_connections`; backend `live_disabled_is_per_connection`; core `opt_in_on_one_account_does_not_unlock_another`; `accounts.test.ts` «shows live only on the confirmed demo account of a Finam connection» | L1, L5 | P0 | — |
 | 12 | Place лимит | tinvest `place_is_refused_before_network_when_live_off`; finam/alor `place_requires_opt_in…`; alor_backend `alor_market_order_succeeds_and_other_brokers_refuse_market_order`; mcp `place_order_with_dry_run_false_and_live_off_returns_mcp_is_error_live_disabled`; `hotkeys.test.ts` | L2, L3, L4, L5 | P0 | e2e тикета (рыночная заявка Алора закрыта R-7) |
-| 13 | Изменение заявки | — | — | — | Функции нет: снять и выставить заново |
+| 13 | Изменение заявки | Да (PR feat/order-modify) | Да (T-Invest, Алор, TRANSAQ; Финам `Unsupported`) | P0 | Закрыто: conformance, backend, HTTP/MCP контракты, UI unit + headless E2E |
 | 14 | Отмена | tinvest `cancel_is_refused_before_network_when_live_off`, `blotter` (снятые сохраняются); mcp `cancel_order_defaults_to_dry_run_and_blocks_live_when_disabled`; engine journal; `scalper.test.ts` (cancelAll) | L1, L2, L4, L5 | P0 | — |
 | 15 | Частичное и полное исполнение | engine `oms_state_transitions_follow_spec_section_14`; tinvest `status_mapping_covers_blotter_statuses`; core `mock_partial_fill_cancel_remainder_and_close_position_lifecycle`; backend `order_lifecycle_backend` | L1, L2, L3 | P1 | — (закрыто R-8) |
 | 16–17 | Позиция и закрытие | tinvest `portfolio`; finam/alor `portfolio_maps_positions_and_cash`; core `mock_partial_fill_cancel_remainder_and_close_position_lifecycle`; backend `order_lifecycle_backend` | L1, L2, L3 | P1 | — (закрыто R-8) |
@@ -244,14 +244,14 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | R-8 | ~~Сценарий частичного исполнения и закрытия позиции на mock~~ — **сделано** (`conformance.rs`, `order_lifecycle_backend.rs`) | Закрыто |
 | R-9 | ~~Nightly workflow~~ — **сделано** (`.github/workflows/nightly.yml`) | Закрыто |
 | R-10 | Решение: нужны ли MCP-инструменты управления подключениями для полного пути через MCP | Универсальность MCP |
-| R-11 | Решение: журнал сделок и кнопка закрытия позиции как отдельные поверхности | Шаги 17–18 |
+| R-11 | ~~Журнал сделок (`W-trade-journal`, SQLite, API, MCP) и кнопка «Закрыть позицию» в `W-portfolio`~~ — **сделано** | Закрыто |
 
 ## 15. Противоречия и расхождения
 
 1. MCP не умеет создавать подключения и управлять роботами: универсальное подключение есть в UI и локальном API, но не в MCP.
 2. Рыночные заявки: `POST /api/place` принимает `orderType: "market"` только для Алора; тикет UI и MCP (`type` enum `["limit"]`) — только лимит.
 3. Изменения заявки нет ни в API, ни в MCP, ни в UI.
-4. «Журнал сделок»: в коде есть журнал заявок (SQLite, снятые заявки) и журнал робота; отдельного журнала сделок нет.
+4. ~~«Журнал сделок»~~ — реализован (`trade_journal` в SQLite, `W-trade-journal`, `GET /api/trades`, MCP `get_trade_journal`, кнопка «Закрыть» в `W-portfolio`).
 5. ~~docs/local-feed-api-ru.md не описывал подключение TRANSAQ~~ — исправлено (раздел 10).
 6. ~~Интервалы свечей в спецификации и API~~ — согласовано с кодом (`1m`, `5m`, `1h`, `D` / `1d`).
 7. ~~docs/plan-ru.md: устаревший статус acd4105~~ — обновлено.

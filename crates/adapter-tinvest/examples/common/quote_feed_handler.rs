@@ -143,6 +143,25 @@ pub(crate) async fn handle(
         }
         FeedRoute::RobotsKill => respond(&mut socket, backend.kill_robots().await).await,
         FeedRoute::RobotsLog => write_json(&mut socket, 200, &backend.robot_log_json()).await,
+        FeedRoute::Trades { query } => {
+            let params = desk_backend::trades::TradeJournalQuery::from_query(&query, desk_adapter_tinvest::percent_decode);
+            respond(&mut socket, backend.trade_journal(&params).await).await
+        }
+        FeedRoute::TradesSync => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            let account_key = if body.trim().is_empty() {
+                None
+            } else {
+                serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("accountKey")
+                            .and_then(|a| a.as_str())
+                            .map(str::to_string)
+                    })
+            };
+            respond(&mut socket, backend.sync_trades(account_key.as_deref()).await).await
+        }
         FeedRoute::Brokers => write_json(&mut socket, 200, &backend.brokers_json()).await,
         FeedRoute::Connections => write_json(&mut socket, 200, &backend.connections_json()).await,
         FeedRoute::ConnectionsCreate => {
@@ -266,6 +285,14 @@ pub(crate) async fn handle(
         FeedRoute::Place => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
             write_place(&mut socket, &backend, body).await
+        }
+        FeedRoute::PreviewModify => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            write_preview_modify(&mut socket, &backend, body).await
+        }
+        FeedRoute::Modify => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            write_modify(&mut socket, &backend, body).await
         }
         FeedRoute::Cancel => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
@@ -643,6 +670,30 @@ async fn write_place(
 ) -> Result<(), std::io::Error> {
     let result = match parse_body(body, "place_order") {
         Ok(value) => backend.place(&value).await,
+        Err(err) => Err(err),
+    };
+    respond(socket, result).await
+}
+
+async fn write_preview_modify(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    body: &str,
+) -> Result<(), std::io::Error> {
+    let result = match parse_body(body, "preview_modify") {
+        Ok(value) => backend.preview_modify(&value).await,
+        Err(err) => Err(err),
+    };
+    respond(socket, result).await
+}
+
+async fn write_modify(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    body: &str,
+) -> Result<(), std::io::Error> {
+    let result = match parse_body(body, "modify_order") {
+        Ok(value) => backend.modify(&value).await,
         Err(err) => Err(err),
     };
     respond(socket, result).await

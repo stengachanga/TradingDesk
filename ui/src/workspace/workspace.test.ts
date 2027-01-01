@@ -60,6 +60,7 @@ describe("widget registry", () => {
       "W-tape",
       "W-hotkeys",
       "W-blotter",
+      "W-trade-journal",
       "W-portfolio",
       "W-connections",
       "W-broker",
@@ -73,7 +74,7 @@ describe("widget registry", () => {
       "W-kill",
       "W-robot-log",
     ]);
-    assert.equal(WIDGET_LIST.length, 23);
+    assert.equal(WIDGET_LIST.length, 24);
     for (const meta of WIDGET_LIST) {
       assert.equal(meta.id, WIDGET_REGISTRY[meta.id].id);
       assert.match(meta.title, /[А-Яа-яЁё]/);
@@ -118,6 +119,7 @@ describe("presets", () => {
         w !== "W-robot-config" &&
         w !== "W-kill" &&
         w !== "W-robot-log" &&
+        w !== "W-trade-journal" &&
         !["W-allocation", "W-equity-curve", "W-pnl-attribution", "W-risk"].includes(w),
     ))
       assert.ok(widgets.includes(id), id);

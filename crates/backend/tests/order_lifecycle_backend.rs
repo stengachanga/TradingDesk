@@ -150,3 +150,171 @@ async fn partial_fill_cancel_remainder_and_close_position_through_backend() {
         "closed SBER position should not remain in portfolio: {portfolio}"
     );
 }
+
+#[tokio::test]
+async fn modify_order_safety_partial_fill_race_and_broker_support() {
+    let mock = start_mock().await;
+    let b = DeskBackend::in_memory(false);
+    b.add_connection(
+        &json!({
+            "connectionId": "alor-mod",
+            "brokerId": "alor",
+            "mode": "sandbox",
+            "label": "Алор Modify",
+            "token": "alor-refresh-XYZ",
+            "endpoint": mock.base_url,
+            "authEndpoint": mock.base_url,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    b.accounts().await.unwrap();
+
+    // Live OFF -> modify must fail with LiveDisabled
+    let err = b
+        .modify(&json!({
+            "accountKey": "alor-mod:alor:MOEX.D12345",
+            "orderId": "1001",
+            "ticker": "SBER",
+            "side": "buy",
+            "qtyLots": 2,
+            "price": "101.00",
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, desk_core::ErrorCode::LiveDisabled);
+
+    // Preview modify works while live is OFF
+    let prev = b
+        .preview_modify(&json!({
+            "accountKey": "alor-mod:alor:MOEX.D12345",
+            "orderId": "1001",
+            "ticker": "SBER",
+            "side": "buy",
+            "qtyLots": 2,
+            "filledQtyLots": 1,
+            "price": "101.00",
+        }))
+        .await
+        .unwrap();
+    assert_eq!(prev["ok"], true);
+    assert_eq!(prev["modifySupported"], true);
+
+    // Preview modify rejects qty < filledQtyLots
+    let prev_bad = b
+        .preview_modify(&json!({
+            "accountKey": "alor-mod:alor:MOEX.D12345",
+            "orderId": "1001",
+            "ticker": "SBER",
+            "side": "buy",
+            "qtyLots": 1,
+            "filledQtyLots": 2,
+            "price": "101.00",
+        }))
+        .await
+        .unwrap();
+    assert_eq!(prev_bad["ok"], false);
+
+    // Enable live, place 4 lots, partially fill 2 lots
+    b.set_connection_live(&json!({"connectionId": "alor-mod", "liveEnabled": true}).to_string())
+        .unwrap();
+    let placed = b
+        .place(&json!({
+            "ticker": "SBER",
+            "side": "buy",
+            "qtyLots": 4,
+            "price": "100.00",
+            "accountKey": "alor-mod:alor:MOEX.D12345",
+        }))
+        .await
+        .unwrap();
+    let order_id = placed["orderId"].as_str().unwrap().to_string();
+    {
+        let mut st = mock.state();
+        let row = st
+            .orders
+            .get_mut("MOEX.D12345")
+            .unwrap()
+            .iter_mut()
+            .find(|o| o["id"].as_str() == Some(order_id.as_str()))
+            .unwrap();
+        row["filledQtyBatch"] = json!(2);
+    }
+
+    // Modifying to qty=1 (< live filled 2) returns preview ok=false without calling broker
+    let rejected_qty = b
+        .modify(&json!({
+            "accountKey": "alor-mod:alor:MOEX.D12345",
+            "orderId": order_id,
+            "ticker": "SBER",
+            "side": "buy",
+            "qtyLots": 1,
+            "price": "101.00",
+        }))
+        .await
+        .unwrap();
+    assert_eq!(rejected_qty["ok"], false);
+
+    // Preview binding mismatch is rejected with AccountMismatch
+    let mismatch = b
+        .modify(&json!({
+            "accountKey": "alor-mod:alor:MOEX.D12345",
+            "previewAccountKey": "other:tinvest:acc-1",
+            "previewBrokerId": "tinvest",
+            "orderId": order_id,
+            "ticker": "SBER",
+            "side": "buy",
+            "qtyLots": 3,
+            "price": "101.00",
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code, desk_core::ErrorCode::AccountMismatch);
+
+    // Valid modify (qty 3 >= 2 filled, price 101.00) succeeds
+    let modified = b
+        .modify(&json!({
+            "accountKey": "alor-mod:alor:MOEX.D12345",
+            "previewAccountKey": "alor-mod:alor:MOEX.D12345",
+            "previewBrokerId": "alor",
+            "previewMode": "sandbox",
+            "orderId": order_id,
+            "ticker": "SBER",
+            "side": "buy",
+            "qtyLots": 3,
+            "filledQtyLots": 2,
+            "price": "101.00",
+            "clientOrderId": "mod-alor-1",
+        }))
+        .await
+        .unwrap();
+    assert_eq!(modified["ok"], true);
+    assert_eq!(modified["previousOrderId"], order_id);
+    let new_id = modified["orderId"].as_str().unwrap().to_string();
+    assert_ne!(new_id, order_id);
+
+    // Race: mark new_id filled on broker side -> modify returns AlreadyFilled
+    {
+        let mut st = mock.state();
+        let row = st
+            .orders
+            .get_mut("MOEX.D12345")
+            .unwrap()
+            .iter_mut()
+            .find(|o| o["id"].as_str() == Some(new_id.as_str()))
+            .unwrap();
+        row["status"] = json!("filled");
+    }
+    let race_err = b
+        .modify(&json!({
+            "accountKey": "alor-mod:alor:MOEX.D12345",
+            "orderId": new_id,
+            "ticker": "SBER",
+            "side": "buy",
+            "qtyLots": 3,
+            "price": "102.00",
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(race_err.code, desk_core::ErrorCode::AlreadyFilled);
+}

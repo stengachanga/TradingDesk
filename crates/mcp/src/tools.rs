@@ -239,6 +239,26 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "modify_order",
+            "description": "Modify price and/or total quantity (lots) of a working limit order. Defaults to dryRun=true (validates price step, lot, partial-fill guard and broker capability). Live modify requires dryRun=false AND account live opt-in.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "orderId": { "type": "string" },
+                    "ticker": { "type": "string" },
+                    "venue": { "type": "string" },
+                    "side": { "type": "string", "enum": ["buy", "sell"], "default": "buy" },
+                    "qtyLots": { "type": "integer", "minimum": 1 },
+                    "filledQtyLots": { "type": "integer", "minimum": 0, "default": 0 },
+                    "price": { "type": "string", "description": "New decimal limit price string." },
+                    "clientOrderId": { "type": "string" },
+                    "dryRun": { "type": "boolean", "default": true }
+                },
+                "required": ["orderId", "ticker", "qtyLots", "price"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "cancel_order",
             "description": "Cancel an active sandbox order. Defaults to dryRun=true. Live cancel requires dryRun=false AND TINVEST_SANDBOX_LIVE=1.",
             "inputSchema": {
@@ -317,6 +337,23 @@ pub fn tool_definitions() -> Vec<Value> {
                     "to": { "type": "string", "description": "End date YYYY-MM-DD." },
                     "period": { "type": "string", "enum": ["1m", "3m", "6m", "ytd", "1y", "all"], "description": "Used when from is omitted." },
                     "baseCurrency": { "type": "string", "description": "Three-letter base currency, default RUB." },
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_trade_journal",
+            "description": "Read-only trade journal of executed fills stored in local SQLite with source tags, UTC timestamps, canonical instrument, fees and FIFO realized P&L per closed round-trip. Never trades.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "accountKey": { "type": "string", "description": "connectionId:brokerId:accountId or \"all\". Omitted = all accounts." },
+                    "ticker": { "type": "string", "description": "Filter by ticker or canonical instrument substring." },
+                    "from": { "type": "string", "description": "Start date YYYY-MM-DD or ISO-8601 UTC." },
+                    "to": { "type": "string", "description": "End date YYYY-MM-DD or ISO-8601 UTC." },
+                    "side": { "type": "string", "enum": ["buy", "sell"], "description": "Optional side filter." },
+                    "sync": { "type": "boolean", "description": "If true, pull fresh fills from connected adapters before reading. Default false." },
                 },
                 "additionalProperties": false
             }
@@ -428,6 +465,27 @@ struct PlaceOrderArgs {
 #[serde(rename_all = "camelCase")]
 struct CancelOrderArgs {
     order_id: String,
+    #[serde(default = "default_true")]
+    dry_run: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct ModifyOrderArgs {
+    account_key: Option<String>,
+    preview_account_key: Option<String>,
+    preview_broker_id: Option<String>,
+    preview_mode: Option<String>,
+    order_id: String,
+    ticker: String,
+    venue: Option<String>,
+    side: Option<String>,
+    qty_lots: Value,
+    #[serde(default)]
+    filled_qty_lots: Option<Value>,
+    price: String,
+    client_order_id: Option<String>,
     #[serde(default = "default_true")]
     dry_run: bool,
 }
@@ -849,6 +907,34 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
             }
             ctx.backend.place(&args).await
         }
+        "modify_order" => {
+            let parsed: ModifyOrderArgs = parse_args(args.clone(), "modify_order")?;
+            if parsed.order_id.trim().is_empty() {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "Не указан orderId для изменения заявки.",
+                )
+                .with_detail("field", "orderId"));
+            }
+            let key = key_arg(&args)?;
+            if key.is_none() {
+                return Err(desk_backend::missing_account_key("modify_order"));
+            }
+            if parsed.dry_run {
+                return ctx.backend.preview_modify(&args).await;
+            }
+            let (_, _, live) = ctx.backend.check_trade(&args, "modify_order", true)?;
+            if !live {
+                return Err(ApiError::new(
+                    ErrorCode::LiveDisabled,
+                    "live trading is off for this account; retry with dryRun true or enable live for this connection",
+                )
+                .with_detail("dryRun", "false")
+                .with_detail("liveTrading", "false")
+                .with_detail("accountKey", &key.unwrap().to_canonical_string()));
+            }
+            ctx.backend.modify(&args).await
+        }
         "cancel_order" => {
             let parsed: CancelOrderArgs = parse_args(args.clone(), "cancel_order")?;
             if parsed.order_id.trim().is_empty() {
@@ -901,6 +987,29 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         "get_operations_summary" => {
             let p = analytics_params(args, "get_operations_summary", false, false)?;
             ctx.backend.analytics_operations_summary(&p).await
+        }
+        "get_trade_journal" => {
+            #[derive(Deserialize, Default)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct TradeJournalArgs {
+                account_key: Option<String>,
+                ticker: Option<String>,
+                from: Option<String>,
+                to: Option<String>,
+                side: Option<String>,
+                #[serde(default)]
+                sync: bool,
+            }
+            let parsed: TradeJournalArgs = parse_args(args, "get_trade_journal")?;
+            let q = desk_backend::trades::TradeJournalQuery {
+                account_key: parsed.account_key,
+                instrument: parsed.ticker,
+                from: parsed.from,
+                to: parsed.to,
+                side: parsed.side,
+                sync: parsed.sync,
+            };
+            ctx.backend.trade_journal(&q).await
         }
         _ => Err(ApiError::new(
             ErrorCode::NotFound,

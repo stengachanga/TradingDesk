@@ -24,6 +24,7 @@ pub enum ErrorCode {
     DuplicateClientOrderId,
     AlreadyFilled,
     AccountMismatch,
+    Unsupported,
     Internal,
 }
 
@@ -50,6 +51,7 @@ impl ErrorCode {
             | Self::AlreadyFilled => 409,
             Self::Timeout => 504,
             Self::Unavailable | Self::AdapterUnavailable => 503,
+            Self::Unsupported => 501,
             Self::Internal => 500,
         }
     }
@@ -74,6 +76,7 @@ impl ErrorCode {
             Self::DuplicateClientOrderId => "DuplicateClientOrderId",
             Self::AlreadyFilled => "AlreadyFilled",
             Self::AccountMismatch => "AccountMismatch",
+            Self::Unsupported => "Unsupported",
             Self::Internal => "Internal",
         }
     }
@@ -141,6 +144,7 @@ mod tests {
             ErrorCode::DuplicateClientOrderId,
             ErrorCode::AlreadyFilled,
             ErrorCode::AccountMismatch,
+            ErrorCode::Unsupported,
         ] {
             assert!(!non_retryable.is_retryable(), "{non_retryable:?}");
         }
