@@ -236,7 +236,7 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | --- | --- | --- |
 | R-1 | ~~Общий набор соответствия адаптеров на `BrokerAdapter` с mock-брокером; подключить T-Invest, Финам, Алор, TRANSAQ~~ — **сделано** (`desk_core::conformance`) | Закрыто |
 | R-2 | ~~Контрактные тесты локального API с поднятым `quote_feed`: подключения, live, удаление, ошибки~~ — **сделано** (`crates/adapter-tinvest/tests/local_api_contract.rs`) | Закрыто |
-| R-3 | Контрактный тест MCP: все 18 инструментов, схемы, совпадение с HTTP для Финама, Алора, TRANSAQ | MCP покрыт в основном для T-Invest |
+| R-3 | ~~Контрактный тест MCP: все 18 инструментов, схемы, совпадение с HTTP для Финама, Алора, TRANSAQ~~ — **сделано** (`crates/mcp/tests/multi_broker_contract.rs`) | Закрыто |
 | R-4 | UI e2e (например, Playwright против `quote_feed` с mock): путь П1 целиком | Нет e2e и рендеринга компонентов |
 | R-5 | ~~Тесты `W-broker`, формы `W-connections`, `W-tape`, `W-kill`, `W-robot-log`~~ — **сделано** (`tape.test.ts`, `widget-helpers.test.ts`) | Закрыто |
 | R-6 | ~~Backend-тесты TRANSAQ-подключения и его участия в «Все счета»~~ — **сделано** (`crates/backend/tests/transaq_backend.rs`) | Закрыто |

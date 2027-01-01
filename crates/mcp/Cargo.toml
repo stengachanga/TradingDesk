@@ -17,5 +17,6 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread"] }
 
 [dev-dependencies]
+desk-adapter-transaq = { path = "../adapter-transaq" }
 desk-analytics = { path = "../analytics" }
 rust_decimal = { version = "1.43", default-features = false, features = ["serde"] }
