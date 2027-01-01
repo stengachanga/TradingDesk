@@ -781,6 +781,7 @@ name = "desk-mcp"
 version = "0.1.0"
 dependencies = [
  "desk-adapter-tinvest",
+ "desk-adapter-transaq",
  "desk-analytics",
  "desk-backend",
  "desk-core",
