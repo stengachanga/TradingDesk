@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -43,7 +43,7 @@ function startMockAppServer() {
   const state = {
     liveTrading: false,
     orders: [],
-    calls: { preview: 0, place: 0, cancel: 0 },
+    calls: { preview: 0, place: 0, modifyPreview: 0, modify: 0, cancel: 0 },
   };
   const accountKey = "tinvest-sandbox-default:tinvest:mock-acc-1";
 
@@ -243,6 +243,43 @@ function startMockAppServer() {
         };
         state.orders = [order, ...state.orders];
         return sendJson(200, { ok: true, dryRun: false, ...order });
+      }
+      if (pathname === "/api/orders/modify/preview") {
+        state.calls.modifyPreview += 1;
+        const qty = Number(body.qtyLots ?? 1);
+        const price = Number(body.price ?? 100);
+        return sendJson(200, {
+          ok: true,
+          dryRun: true,
+          modifySupported: true,
+          orderId: body.orderId,
+          notional: (qty * price * 10).toFixed(2),
+          issues: [],
+          lot: 10,
+          priceStep: "0.01",
+          currency: "RUB",
+          accountKey,
+          brokerId: "tinvest",
+          mode: "sandbox",
+          liveTrading: state.liveTrading,
+        });
+      }
+      if (pathname === "/api/orders/modify") {
+        state.calls.modify += 1;
+        const newId = "E2E-ORD-2";
+        state.orders = state.orders.map((o) =>
+          o.orderId === body.orderId
+            ? { ...o, orderId: newId, price: String(body.price), qtyLots: Number(body.qtyLots) }
+            : o,
+        );
+        return sendJson(200, {
+          ok: true,
+          dryRun: false,
+          orderId: newId,
+          previousOrderId: body.orderId,
+          accountKey,
+          brokerId: "tinvest",
+        });
       }
       if (pathname === "/api/cancel") {
         state.calls.cancel += 1;
@@ -470,6 +507,51 @@ describe("R-4 UI headless E2E (Persona P1)", () => {
       })()`);
       await cdp.waitFor(`document.body.textContent.includes('E2E-ORD-1')`, "order appears in blotter");
       assert.equal(state.calls.place, 1, "POST /api/place called once");
+
+      // Modify order inline in blotter: Изменить -> Проверить -> Применить
+      await cdp.evalJs(`document.querySelector('[data-testid="modify-order-btn"]').click()`);
+      await cdp.waitFor(
+        `Boolean(document.querySelector('[data-testid="modify-order-row"]'))`,
+        "modify inline row opened",
+      );
+      const applyDisabledBeforePreview = await cdp.evalJs(
+        `document.querySelector('[data-testid="modify-apply-btn"]').disabled`,
+      );
+      assert.equal(applyDisabledBeforePreview, true, "Apply must stay disabled before Preview");
+
+      await cdp.evalJs(`(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        const p = document.querySelector('[data-testid="modify-price-input"]');
+        const q = document.querySelector('[data-testid="modify-qty-input"]');
+        setter.call(p, '101.50');
+        p.dispatchEvent(new Event('input', { bubbles: true }));
+        setter.call(q, '2');
+        q.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        `document.querySelector('[data-testid="modify-price-input"]')?.value === '101.50'`,
+        "modify inputs flushed",
+      );
+      await cdp.evalJs(`document.querySelector('[data-testid="modify-preview-btn"]').click()`);
+      await cdp.waitFor(
+        `Boolean(document.querySelector('[data-testid="modify-preview-result"]')?.textContent?.includes('Проверка OK') && !document.querySelector('[data-testid="modify-apply-btn"]')?.disabled)`,
+        "modify preview OK and Apply enabled",
+      );
+      assert.equal(state.calls.modifyPreview, 1, "POST /api/orders/modify/preview called once");
+
+      if (process.env.MODIFY_SHOT_PATH) {
+        await cdp.send("Page.enable");
+        const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+        mkdirSync(path.dirname(process.env.MODIFY_SHOT_PATH), { recursive: true });
+        writeFileSync(process.env.MODIFY_SHOT_PATH, Buffer.from(shot.data, "base64"));
+      }
+
+      await cdp.evalJs(`document.querySelector('[data-testid="modify-apply-btn"]').click()`);
+      await cdp.waitFor(
+        `document.body.textContent.includes('E2E-ORD-2')`,
+        "modified order E2E-ORD-2 appears in blotter",
+      );
+      assert.equal(state.calls.modify, 1, "POST /api/orders/modify called once");
 
       // Cancel order from blotter
       await cdp.evalJs(`(() => {

@@ -8,8 +8,8 @@ use desk_adapter_transaq::{
     TRANSAQ_PORT_ENV,
 };
 use desk_core::{
-    preview_limit_order_with_side, AccountKey, ApiError, BrokerId, ErrorCode, MarketDataProvider,
-    Side,
+    preview_limit_order_with_side, preview_modify_limit_order, AccountKey, ApiError, BrokerId,
+    ErrorCode, MarketDataProvider, Side,
 };
 use serde_json::{json, Value};
 
@@ -300,6 +300,116 @@ impl DeskBackend {
             "status": "new",
             "lotsRequested": qty_lots,
             "lotsExecuted": 0,
+            "accountKey": key.to_canonical_string(),
+            "brokerId": "transaq",
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn transaq_preview_modify(
+        &self,
+        account_key: &AccountKey,
+        order_id: &str,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        qty_lots: u32,
+        filled_qty_lots: u32,
+        price: &str,
+    ) -> Result<Value, ApiError> {
+        let adapter = self.transaq_adapter(account_key.connection_id().as_str())?;
+        let (instrument, reference) = adapter.resolve_instrument(ticker, venue)?;
+        let lot = u32::try_from(instrument.lot.max(1)).unwrap_or(1);
+        let step = instrument
+            .price_step
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default();
+        let outcome =
+            preview_modify_limit_order(side, qty_lots, filled_qty_lots, price, &step, lot);
+        let binding = self.manager.binding(account_key)?;
+        Ok(json!({
+            "ok": outcome.ok,
+            "dryRun": outcome.dry_run,
+            "modifySupported": true,
+            "orderId": order_id,
+            "side": side,
+            "qtyLots": qty_lots,
+            "filledQtyLots": filled_qty_lots,
+            "price": price,
+            "notional": outcome.notional.as_ref().map(|v| v.as_str()),
+            "issues": outcome.issues,
+            "lot": instrument.lot,
+            "priceStep": step,
+            "currency": instrument.currency,
+            "commission": Option::<String>::None,
+            "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
+            "accountKey": account_key.to_canonical_string(),
+            "brokerId": binding.broker_id,
+            "mode": binding.mode,
+            "liveTrading": self.manager.live_allowed(account_key),
+            "brokerSymbol": reference.broker_symbol,
+            "canonicalKey": reference.canonical.to_canonical_string(),
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn transaq_modify(
+        &self,
+        key: &AccountKey,
+        order_id: &str,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        qty_lots: u32,
+        filled_qty_lots: u32,
+        price: &str,
+    ) -> Result<Value, ApiError> {
+        let adapter = self.transaq_adapter(key.connection_id().as_str())?;
+        adapter.set_live_opt_in(self.manager.live_allowed(key));
+        let (instrument, _) = adapter.resolve_instrument(ticker, venue)?;
+        let lot = u32::try_from(instrument.lot.max(1)).unwrap_or(1);
+        let step = instrument
+            .price_step
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default();
+        let preview =
+            preview_modify_limit_order(side, qty_lots, filled_qty_lots, price, &step, lot);
+        if !preview.ok {
+            let mut v = serde_json::to_value(&preview).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("orderId".into(), json!(order_id));
+                obj.insert("accountKey".into(), json!(key.to_canonical_string()));
+                obj.insert("brokerId".into(), json!("transaq"));
+            }
+            return Ok(v);
+        }
+        let modified = adapter
+            .modify_limit(
+                key,
+                order_id,
+                ticker,
+                venue,
+                qty_lots,
+                filled_qty_lots,
+                price,
+            )
+            .await
+            .map_err(|e| {
+                e.with_detail("orderId", order_id)
+                    .with_detail("accountKey", &key.to_canonical_string())
+            })?;
+        Ok(json!({
+            "ok": true,
+            "dryRun": false,
+            "orderId": modified.order_id,
+            "previousOrderId": modified.previous_order_id,
+            "side": side,
+            "status": "new",
+            "lotsRequested": modified.qty_lots,
+            "lotsExecuted": filled_qty_lots,
+            "price": modified.price.as_str(),
             "accountKey": key.to_canonical_string(),
             "brokerId": "transaq",
         }))

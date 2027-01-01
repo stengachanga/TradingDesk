@@ -1,4 +1,5 @@
 import { TICKET_HOTKEYS, formatHotkeyKeys } from "@/lib/hotkeys";
+import { BLOTTER_MODIFY_HOTKEYS } from "@/lib/order-modify";
 import { SCALPER_HOTKEYS } from "@/lib/scalper";
 
 export function HotkeySheet() {
@@ -60,6 +61,23 @@ export function HotkeySheet() {
                 Пишет лоты уровня в связанный тикет. Заявку не отправляет.
               </td>
             </tr>
+            {BLOTTER_MODIFY_HOTKEYS.map((row) => (
+              <tr
+                key={row.action}
+                data-hotkey-action={row.action}
+                className="border-b border-[var(--color-line)]/60"
+              >
+                <td className="px-3 py-2 text-[var(--color-text)]">{row.label}</td>
+                <td className="px-3 py-2">
+                  <kbd className="rounded-sm border border-[var(--color-line)] bg-[var(--color-panel-2)] px-1.5 py-0.5 font-mono text-[11px]">
+                    {formatHotkeyKeys(row.keys)}
+                  </kbd>
+                </td>
+                <td className="px-3 py-2 text-[11px] leading-snug text-[var(--color-muted)]">
+                  {row.description}
+                </td>
+              </tr>
+            ))}
             {SCALPER_HOTKEYS.map((row) => (
               <tr
                 key={row.action}

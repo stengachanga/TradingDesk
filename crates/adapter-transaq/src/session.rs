@@ -416,6 +416,90 @@ impl TransaqSession {
         self.drain();
         Ok(())
     }
+
+    /// Modify price and/or quantity via native TRANSAQ `moveorder` XML command.
+    pub fn modify(
+        &mut self,
+        order_id: &str,
+        qty_lots: u32,
+        filled_qty_lots: u32,
+        price: &str,
+    ) -> Result<String, ApiError> {
+        self.ensure()?;
+        let order_id = order_id.trim();
+        if order_id.is_empty() {
+            return Err(
+                ApiError::new(ErrorCode::InvalidArgument, "Не указан orderId.")
+                    .with_detail("operation", "modify_order"),
+            );
+        }
+        if qty_lots == 0 {
+            return Err(ApiError::new(
+                ErrorCode::LotSize,
+                "Количество лотов должно быть больше нуля.",
+            )
+            .with_detail("operation", "modify_order"));
+        }
+        if qty_lots < filled_qty_lots {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Новое количество лотов меньше уже исполненного объёма.",
+            )
+            .with_detail("operation", "modify_order"));
+        }
+        let transaction_id = self
+            .cache
+            .orders
+            .get(order_id)
+            .map(|order| order.order_id.clone())
+            .or_else(|| self.cache.orderno_to_transaction.get(order_id).cloned())
+            .unwrap_or_else(|| order_id.to_string());
+        let mut moveflag = 1_u8;
+        if let Some(existing) = self.cache.orders.get(&transaction_id) {
+            match existing.status {
+                OrderStatus::Filled => {
+                    return Err(ApiError::new(
+                        ErrorCode::AlreadyFilled,
+                        "Заявка уже исполнена и не может быть изменена.",
+                    )
+                    .with_detail("operation", "modify_order"));
+                }
+                OrderStatus::Cancelled | OrderStatus::Rejected | OrderStatus::Expired => {
+                    return Err(ApiError::new(
+                        ErrorCode::Rejected,
+                        "Заявка уже закрыта и не может быть изменена.",
+                    )
+                    .with_detail("operation", "modify_order"));
+                }
+                _ => {}
+            }
+            if i64::from(qty_lots) < existing.filled_qty_lots {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "Новое количество лотов меньше уже исполненного объёма.",
+                )
+                .with_detail("operation", "modify_order"));
+            }
+            if i64::from(qty_lots) == existing.qty_lots {
+                moveflag = 0;
+            }
+        }
+        let reply = self.transport.send_command(&format!(
+            "<command id=\"moveorder\"><transactionid>{}</transactionid><price>{}</price><moveflag>{}</moveflag><quantity>{}</quantity></command>",
+            escape(&transaction_id),
+            escape(price),
+            moveflag,
+            qty_lots
+        ))?;
+        command_result_ok(&reply).map_err(|message| {
+            ApiError::new(ErrorCode::Rejected, message).with_detail("operation", "modify_order")
+        })?;
+        self.drain();
+        let new_id = attr(&reply, "transactionid")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(transaction_id);
+        Ok(new_id)
+    }
 }
 
 fn ingest(cache: &mut Cache, xml: &str) {

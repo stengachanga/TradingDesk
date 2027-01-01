@@ -301,6 +301,49 @@ fn route(
             }));
         return (200, json!({ "message": "success", "orderNumber": id.to_string() }));
     }
+    if let Some(old_id) = pure.strip_prefix("/commandapi/warptrans/TRADE/v2/client/orders/actions/limit/") {
+        if method == "PUT" {
+            let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let portfolio = parsed["user"]["portfolio"].as_str().unwrap_or("").to_string();
+            let exchange = parsed["instrument"]["exchange"]
+                .as_str()
+                .unwrap_or("MOEX")
+                .to_ascii_uppercase();
+            let key = format!("{exchange}.{portfolio}");
+            let mut found = false;
+            if let Some(list) = state.orders.get_mut(&key) {
+                if let Some(existing) = list.iter_mut().find(|o| o["id"].as_str() == Some(old_id)) {
+                    let st = existing["status"].as_str().unwrap_or("");
+                    if st == "filled" {
+                        return (409, json!({ "message": "Order already filled" }));
+                    }
+                    if st != "working" {
+                        return (409, json!({ "message": "Order is not working" }));
+                    }
+                    existing["status"] = json!("canceled");
+                    found = true;
+                }
+            }
+            if !found {
+                return (404, json!({ "message": "Order not found" }));
+            }
+            state.next_order += 1;
+            let new_id = 1000 + state.next_order;
+            state.orders.entry(key).or_default().push(json!({
+                "id": new_id.to_string(),
+                "symbol": parsed["instrument"]["symbol"],
+                "exchange": exchange,
+                "side": parsed["side"],
+                "type": "limit",
+                "status": "working",
+                "qty": parsed["quantity"],
+                "filledQtyBatch": 0,
+                "price": parsed["price"],
+                "transTime": "2026-12-27T00:00:01.0000000Z"
+            }));
+            return (200, json!({ "message": "success", "orderNumber": new_id.to_string() }));
+        }
+    }
     if pure == "/commandapi/warptrans/TRADE/v2/client/orders/actions/market" && method == "POST" {
         let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
         state.placed.push(parsed.clone());

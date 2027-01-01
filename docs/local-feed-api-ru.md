@@ -60,6 +60,8 @@
 | `GET` | `/api/orders` | Список активных/недавних заявок песочницы для блоттера | Нет |
 | `POST` | `/api/preview` | Локальная проверка лимитной заявки (Buy/Sell) без записи в книгу | Нет |
 | `POST` | `/api/place` | Выставление лимитной заявки (Buy/Sell) в песочницу | **Да** |
+| `POST` | `/api/orders/modify/preview` | Проверка изменения цены и/или лотов активной лимитной заявки (dry-run) | Нет |
+| `POST` | `/api/orders/modify` | Изменение цены и/или лотов активной лимитной заявки по `accountKey` | **Да** |
 | `POST` | `/api/cancel` | Снятие активной заявки в песочнице по `orderId` | **Да** |
 | `GET` | `/api/brokers` | Каталог адаптеров: `brokerId`, имя, `available`, причина недоступности | Нет |
 | `GET` | `/api/robots` | Список роботов: имя, `running`/`stopped`, счёт, `lossCheck`. Перед ответом проверяется `maxLoss` | Нет |
@@ -598,3 +600,12 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 
 - `GET /api/trades` — чтение исполненных сделок из локальной SQLite (`trade_journal`) с расчётом реализованного P&L по закрытым циклам (FIFO). Параметры запроса: `accountKey` (или `all` / не указан — «Все счета»), `instrument` / `ticker`, `from`, `to`, `side` (`buy` | `sell`), `sync` (`true` | `false`).
 - `POST /api/trades/sync` — загрузка исполненных сделок от подключённых брокеров (T-Invest из операций, Финам `GET /v1/accounts/{id}/trades`, Алор `GET /md/v2/clients/{exchange}/{portfolio}/trades`, для остальных — явный статус `unsupported` и fallback из снимка исполненных заявок `orders:snapshot`) с дедупликацией по `(accountKey, tradeId)`. Тело JSON: `{ "accountKey"?: "connectionId:brokerId:accountId" }`.
+
+---
+
+### `POST /api/orders/modify/preview` и `POST /api/orders/modify`
+
+Проверка и применение изменения цены и/или общего количества лотов активной лимитной заявки.
+
+- `POST /api/orders/modify/preview` — локальная проверка по правилам брокера-исполнителя (лот, шаг цены, `qtyLots >= filledQtyLots`, поддержка `modify_orders`). Ничего не отправляет на биржу; работает и при выключенном live. Для Финама возвращает `{ ok: false, modifySupported: false, issues: [{ code: "Unsupported", ... }] }`.
+- `POST /api/orders/modify` — требует `accountKey`, `orderId`, `ticker`, `side`, `qtyLots`, `price`, проверяет привязку `previewAccountKey`/`previewBrokerId`/`previewMode`, live-замок (`LiveDisabled` при выключенном live), гонки состояния (`AlreadyFilled` / `Rejected`) и частичное исполнение (`qtyLots < filledQtyLots`). Возвращает `{ ok: true, dryRun: false, orderId, previousOrderId, accountKey, brokerId, status, lotsRequested, lotsExecuted }`. Для Финама возвращает HTTP 501 `Unsupported`.

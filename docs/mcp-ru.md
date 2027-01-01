@@ -16,7 +16,7 @@
 - **Идентичность инструмента:** `ticker` + `venue` (`TQBR` → `MOEX`), не FIGI и не числовой ID брокера.
 - **Деньги и цены:** десятичные строки (`"273.97"`), не IEEE-754 float.
 - **Только песочница:** боевой хост T-Invest закрыт на уровне адаптера.
-- **Dry-run по умолчанию:** `place_order` и `cancel_order` по умолчанию работают с `dryRun: true` и не трогают книгу заявок.
+- **Dry-run по умолчанию:** `place_order`, `modify_order` и `cancel_order` по умолчанию работают с `dryRun: true` и не трогают книгу заявок.
 - **Двойной замок для sandbox-live:** реальная заявка или отмена в песочнице проходит только когда одновременно передано `dryRun: false` **и** процесс запущен с `TINVEST_SANDBOX_LIVE=1`. Иначе возвращается MCP-ошибка `isError: true` с кодом `LiveDisabled`.
 - **Единый конверт ошибок (§5.4 и §6):** при любой ошибке tool возвращает MCP `isError: true` и JSON `ApiError` (`{ isError: true, code, message, retryable, details? }`) без токенов и стектрейсов.
 
@@ -29,7 +29,7 @@
 | Переменная | Обязательность | Назначение |
 | --- | --- | --- |
 | `TINVEST_SANDBOX_TOKEN` | Для вызовов брокера | Токен **песочницы** T-Invest. Никогда не логируется и не возвращается в ответах. |
-| `TINVEST_SANDBOX_LIVE` | Опционально (по умолчанию выкл.) | Установите `1`, только если хотите разрешить `place_order`/`cancel_order` с `dryRun: false` в песочнице. |
+| `TINVEST_SANDBOX_LIVE` | Опционально (по умолчанию выкл.) | Установите `1`, только если хотите разрешить `place_order`/`modify_order`/`cancel_order` с `dryRun: false` в песочнице. |
 
 Сборка и запуск вручную:
 
@@ -221,3 +221,18 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 ## 9. Третий брокер Алор (V2-8)
 
 `desk-mcp` использует тот же `desk-backend`, что и HTTP feed, поэтому подключения Алора (`brokerId: "alor"`) видны в `get_accounts`, `get_portfolio`, `get_orders` и инструментах аналитики. `accountKey` счёта Алора имеет вид `connectionId:alor:EXCHANGE.PORTFOLIO` (например `alor-dev:alor:MOEX.D12345`). `accountKey: "all"` объединяет T-Invest, Финам и Алор. Для `place_order` и `cancel_order` на счёте Алора действуют те же правила C1: `accountKey` обязателен (включая dry-run), live opt-in подключения выключен по умолчанию, preview другого счёта даёт `AccountMismatch`. Refresh-токен Алора не возвращается ни одним инструментом.
+
+---
+
+## Изменение выставленной заявки (`modify_order`)
+
+Инструмент `modify_order` (20-й инструмент MCP) изменяет цену и/или общее количество лотов активной лимитной заявки.
+
+- **Параметры:** `accountKey` (обязателен), `orderId` (обязателен), `ticker` (обязателен), `qtyLots` (обязателен, ≥ `filledQtyLots`), `price` (обязателен, десятичная строка), `side` (`"buy"` / `"sell"`, по умолчанию `"buy"`), `filledQtyLots` (опц., по умолчанию `0`), `venue` (опц.), `clientOrderId` (опц., идемпотентность), `dryRun` (по умолчанию `true`), а также необязательные `previewAccountKey`, `previewBrokerId`, `previewMode`.
+- **Поведение при `dryRun: true`:** вызывает `preview_modify` по правилам брокера-исполнителя (лот, шаг цены, проверка `qtyLots >= filledQtyLots`, проверка поддержки брокером). Ничего не отправляет на биржу.
+- **Поведение при `dryRun: false`:** требует включённый live-замок для указанного `accountKey`. При выключенном live возвращает `LiveDisabled`.
+- **Поддержка по брокерам:**
+  - **T-Invest:** нативный `SandboxService/ReplaceSandboxOrder` (и `OrdersService/ReplaceOrder` в proto).
+  - **Алор:** нативный `PUT /commandapi/warptrans/TRADE/v2/client/orders/actions/limit/{orderId}` (сервер снимает старую заявку и создаёт новую).
+  - **TRANSAQ:** нативная XML-команда `<command id="moveorder">` (`transactionid`, `price`, `moveflag`, `quantity`).
+  - **Финам:** в Finam Trade API v1 (`OrdersService`) нет нативного метода изменения заявки — возвращается явная ошибка `Unsupported` (HTTP 501) без неатомарного cancel+replace.

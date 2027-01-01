@@ -188,6 +188,31 @@ fn format_scaled(value: i128, scale: u32) -> Option<String> {
     Some(owned)
 }
 
+/// Validate a proposed modification (new total qty in lots and new limit price)
+/// of a working limit order. Enforces `qty_lots >= filled_qty_lots` in addition
+/// to the standard lot, positive price, and price-step checks.
+pub fn preview_modify_limit_order(
+    side: Side,
+    qty_lots: u32,
+    filled_qty_lots: u32,
+    price: &str,
+    price_step: &str,
+    lot: u32,
+) -> PreviewOutcome {
+    let mut outcome = preview_limit_order_with_side(side, qty_lots, price, price_step, lot);
+    if qty_lots > 0 && qty_lots < filled_qty_lots {
+        outcome.ok = false;
+        outcome.notional = None;
+        outcome.issues.push(PreviewIssue {
+            code: "InvalidArgument".into(),
+            message: format!(
+                "Новое количество лотов ({qty_lots}) меньше уже исполненного объёма ({filled_qty_lots})."
+            ),
+        });
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
