@@ -81,11 +81,11 @@ impl BrokerId {
     }
 
     /// Brokers that already have a working adapter in this build.
-    /// TRANSAQ is ready on Windows; QUIK stays unconnected until P5-3.
+    /// TRANSAQ and QUIK are Windows clients.
     pub const fn adapter_ready(self) -> bool {
         matches!(
             self,
-            Self::TInvest | Self::Finam | Self::Alor | Self::Transaq
+            Self::TInvest | Self::Finam | Self::Alor | Self::Transaq | Self::Quik
         )
     }
 
@@ -1516,8 +1516,8 @@ mod tests {
             .iter()
             .find(|item| item.broker_id == BrokerId::Quik)
             .unwrap();
-        assert!(!quik.available);
-        assert_eq!(quik.reason, Some("адаптер ещё не подключён"));
+        assert!(quik.available);
+        assert_eq!(quik.reason, None);
         let err = refuse_unavailable_broker(BrokerId::Transaq, "macos").unwrap_err();
         assert_eq!(err.code, ErrorCode::AdapterUnavailable);
     }

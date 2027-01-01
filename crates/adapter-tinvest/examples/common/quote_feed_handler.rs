@@ -387,6 +387,17 @@ async fn write_candles(
             .with_detail("operation", "get_candles");
         return write_api_error(socket, &err).await;
     }
+    match backend.quik_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend.quik_candles(&adapter, ticker, venue, interval).await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match backend.transaq_market_route(account_key).await {
         Ok(Some(adapter)) => {
             return respond(
@@ -421,6 +432,19 @@ async fn write_orderbook(
     depth: i32,
     account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
+    match backend.quik_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend
+                    .quik_orderbook(&adapter, ticker, venue, depth)
+                    .await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match backend.transaq_market_route(account_key).await {
         Ok(Some(adapter)) => {
             return respond(
@@ -465,6 +489,17 @@ async fn write_instrument(
     venue: Option<&str>,
     account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
+    match backend.quik_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend.quik_instrument(&adapter, ticker, venue).await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match backend.transaq_market_route(account_key).await {
         Ok(Some(adapter)) => {
             return respond(
@@ -520,6 +555,14 @@ async fn write_instrument_search(
         account_key,
     } = request;
     let account_key = account_key.as_deref();
+    match backend.quik_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            let q = query.clone().or(ticker.clone()).unwrap_or_default();
+            return respond(socket, backend.quik_search(&adapter, &q, limit).await).await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match backend.transaq_market_route(account_key).await {
         Ok(Some(adapter)) => {
             let q = query.clone().or(ticker.clone()).unwrap_or_default();

@@ -6,6 +6,7 @@
 //! orders. Tokens never leave the SecretStore except to call the broker.
 
 pub mod analytics;
+mod quik;
 pub mod quote_hub;
 pub mod robots;
 mod transaq;
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use desk_adapter_alor::{AlorAdapter, AlorOrderRow};
 use desk_adapter_finam::{FinamAdapter, FinamOrderRow};
+use desk_adapter_quik::QuikAdapter;
 use desk_adapter_tinvest::{
     cancel_sandbox_order_on_account, classify_adapter_error, list_sandbox_accounts,
     list_sandbox_orders, load_sandbox_portfolio, load_sandbox_token, load_share,
@@ -46,6 +48,8 @@ pub struct DeskBackend {
     alor: Mutex<HashMap<String, (u64, String, Arc<AlorAdapter>)>>,
     /// TRANSAQ sessions per connection (P5-2).
     transaq: Mutex<HashMap<String, (u64, String, Arc<TransaqAdapter>)>>,
+    /// QUIK sessions per connection (P5-3).
+    quik: Mutex<HashMap<String, (String, Arc<QuikAdapter>)>>,
     /// Local SQLite WAL analytics history (V2-6), same desk.sqlite as the order journal.
     pub analytics: analytics::AnalyticsService,
     /// Isolated robot processes (P4-1). Shared by the feed after `bind_robot_engine`.
@@ -125,6 +129,7 @@ impl DeskBackend {
             finam: Mutex::new(HashMap::new()),
             alor: Mutex::new(HashMap::new()),
             transaq: Mutex::new(HashMap::new()),
+            quik: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::open_default(),
             robots: Arc::new(desk_robots::RobotHost::new()),
             robot_costs: Mutex::new(HashMap::new()),
@@ -141,6 +146,7 @@ impl DeskBackend {
             finam: Mutex::new(HashMap::new()),
             alor: Mutex::new(HashMap::new()),
             transaq: Mutex::new(HashMap::new()),
+            quik: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::memory(),
             robots: Arc::new(desk_robots::RobotHost::new()),
             robot_costs: Mutex::new(HashMap::new()),
@@ -255,6 +261,10 @@ impl DeskBackend {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(connection_id.trim());
+        self.quik
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(connection_id.trim());
         Ok(json!({ "ok": true }))
     }
 
@@ -285,6 +295,13 @@ impl DeskBackend {
                     return Ok(value.trim().to_string());
                 }
             }
+        }
+        if self
+            .manager
+            .get(connection_id)
+            .is_some_and(|c| c.broker_id == BrokerId::Quik)
+        {
+            return Ok(String::new());
         }
         if self
             .manager
@@ -442,6 +459,18 @@ impl DeskBackend {
                 }));
                 continue;
             };
+            if conn.broker_id == BrokerId::Quik {
+                match self.quik_accounts(&connection_id).await {
+                    Ok(rows) => items.extend(rows),
+                    Err(api) => errors.push(json!({
+                        "connectionId": connection_id,
+                        "brokerId": "quik",
+                        "code": api.code,
+                        "message": api.message,
+                    })),
+                }
+                continue;
+            }
             if conn.broker_id == BrokerId::Transaq {
                 match self.transaq_accounts(&connection_id).await {
                     Ok(rows) => items.extend(rows),
@@ -605,6 +634,11 @@ impl DeskBackend {
         legacy_account_id: Option<&str>,
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
+        if self.broker_of(&target.connection_id) == Some(BrokerId::Quik) {
+            return self
+                .quik_portfolio(&target.connection_id, target.account_id.as_deref())
+                .await;
+        }
         if self.broker_of(&target.connection_id) == Some(BrokerId::Transaq) {
             return self
                 .transaq_portfolio(&target.connection_id, target.account_id.as_deref())
@@ -803,6 +837,11 @@ impl DeskBackend {
         session: &(dyn Fn(Vec<SandboxOrder>, Option<&str>) -> Vec<SandboxOrder> + Sync),
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
+        if self.broker_of(&target.connection_id) == Some(BrokerId::Quik) {
+            return self
+                .quik_orders(&target.connection_id, target.account_id.as_deref())
+                .await;
+        }
         if self.broker_of(&target.connection_id) == Some(BrokerId::Transaq) {
             return self
                 .transaq_orders(&target.connection_id, target.account_id.as_deref())
@@ -1017,6 +1056,12 @@ impl DeskBackend {
             );
         }
         let (account_key, token) = self.preview_account(key.as_ref()).await?;
+        if account_key.broker_id() == BrokerId::Quik {
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self
+                .quik_preview(&account_key, &ticker, venue, side, qty_lots, &price)
+                .await;
+        }
         if account_key.broker_id() == BrokerId::Transaq {
             let venue = body.get("venue").and_then(|v| v.as_str());
             return self
@@ -1327,6 +1372,13 @@ impl DeskBackend {
             .with_detail("brokerId", key.broker_id().as_str()));
         }
         let account_id = key.account_id().to_string();
+        if key.broker_id() == BrokerId::Quik {
+            let _ = token;
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self
+                .quik_place(&key, &ticker, venue, side, qty_lots, &price)
+                .await;
+        }
         if key.broker_id() == BrokerId::Transaq {
             let _ = token;
             let venue = body.get("venue").and_then(|v| v.as_str());
@@ -1524,6 +1576,10 @@ impl DeskBackend {
             );
         }
         before(&order_id);
+        if key.broker_id() == BrokerId::Quik {
+            let _ = (token, live);
+            return self.quik_cancel(&key, &order_id).await;
+        }
         if key.broker_id() == BrokerId::Transaq {
             let _ = (token, live);
             return self.transaq_cancel(&key, &order_id).await;
