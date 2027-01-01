@@ -176,7 +176,7 @@ flowchart TD
 | Когда | Что запускать |
 | --- | --- |
 | Каждый PR (CI) | Licenses, `cargo test --workspace --locked`, `npm run build`, `npm run test:ui` на ubuntu, macos, windows — все P0–P2 автоматические |
-| Nightly (предлагается) | Полный набор + контрактные тесты локального API с поднятым `quote_feed` на mock-брокерах + будущий UI e2e |
+| Nightly (`.github/workflows/nightly.yml`, 05:00 JST) | Полный набор (`--all-targets`), лицензии, OpenSpec strict, контрактные тесты API/MCP, UI unit + headless E2E |
 | Перед релизом | Всё выше + `node scripts/live-check.mjs` на T-Invest sandbox и демо Финама + ручной проход пути П1–П3 по чеклисту |
 | Вручную в торговые часы | Живые проверки: основная сессия MOEX 10:00–18:50 МСК = 16:00–00:50 JST; утренняя с 06:50 МСК = 12:50 JST. Вне сессии стакан и лента пусты, заявки могут отклоняться |
 
@@ -242,7 +242,7 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | R-6 | ~~Backend-тесты TRANSAQ-подключения и его участия в «Все счета»~~ — **сделано** (`crates/backend/tests/transaq_backend.rs`) | Закрыто |
 | R-7 | ~~Тест рыночной заявки Алора через `orderType: "market"` и явный отказ для остальных брокеров~~ — **сделано** (`alor_backend.rs`) | Закрыто |
 | R-8 | ~~Сценарий частичного исполнения и закрытия позиции на mock~~ — **сделано** (`conformance.rs`, `order_lifecycle_backend.rs`) | Закрыто |
-| R-9 | Nightly workflow | Периодичность |
+| R-9 | ~~Nightly workflow~~ — **сделано** (`.github/workflows/nightly.yml`) | Закрыто |
 | R-10 | Решение: нужны ли MCP-инструменты управления подключениями для полного пути через MCP | Универсальность MCP |
 | R-11 | Решение: журнал сделок и кнопка закрытия позиции как отдельные поверхности | Шаги 17–18 |
 
