@@ -4,6 +4,18 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { formatPrice } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
+import {
+  buildClosePlacePayload,
+  buildClosePreviewPayload,
+  canSubmitCloseOrder,
+  computeCloseLimitPrice,
+  oppositeSide,
+  positionLots,
+  supportsMarketClose,
+  type CloseOrderType,
+  type ClosePositionTarget,
+  type ClosePreviewResult,
+} from "@/lib/close-position";
 
 type Account = {
   accountId: string;
@@ -65,6 +77,7 @@ type AccountsResponse = {
 type PortfolioProps = {
   feed: "loading" | "live" | "offline";
   refreshNonce: number;
+  onOrderPlaced?: () => void;
 };
 
 function yieldColor(value?: string | null): string {
@@ -82,14 +95,346 @@ function formatSigned(value?: string | null, suffix = ""): string {
   return `${sign}${value}${suffix}`;
 }
 
+function ClosePositionPanel({
+  target,
+  onClose,
+  onPlaced,
+}: {
+  target: ClosePositionTarget;
+  onClose: () => void;
+  onPlaced: () => void;
+}) {
+  const side = oppositeSide(target.qty) ?? "sell";
+  const marketAllowed = supportsMarketClose(target.brokerId);
+
+  const [lotSize, setLotSize] = useState(1);
+  const [priceStep, setPriceStep] = useState("0.01");
+  const [brokerBid, setBrokerBid] = useState<string | null>(null);
+  const [brokerAsk, setBrokerAsk] = useState<string | null>(null);
+  const [qtyLots, setQtyLots] = useState(() => String(Math.max(1, positionLots(target.qty, 1))));
+  const [orderType, setOrderType] = useState<CloseOrderType>("limit");
+  const [offsetTicks, setOffsetTicks] = useState("0");
+  const [price, setPrice] = useState(() => target.currentPrice ?? "");
+  const [preview, setPreview] = useState<ClosePreviewResult | null>(null);
+  const [busy, setBusy] = useState<"preview" | "place" | null>(null);
+  const [panelError, setPanelError] = useState<ApiErrorEnvelope | null>(null);
+  const [placedId, setPlacedId] = useState<string | null>(null);
+
+  // Load executing broker's own instrument rules & top-of-book quote (never cross-broker).
+  useEffect(() => {
+    let cancelled = false;
+    async function loadBrokerQuote() {
+      let step = "0.01";
+      let lot = 1;
+      let bid: string | null = null;
+      let ask: string | null = null;
+      try {
+        const instResp = await fetch(
+          `/api/instrument?ticker=${encodeURIComponent(target.ticker)}&venue=${encodeURIComponent(target.venue)}&accountKey=${encodeURIComponent(target.accountKey)}`,
+        );
+        if (instResp.ok) {
+          const inst = (await instResp.json()) as { lot?: number; priceStep?: string };
+          if (typeof inst.lot === "number" && inst.lot > 0) lot = inst.lot;
+          if (typeof inst.priceStep === "string" && inst.priceStep.trim()) step = inst.priceStep.trim();
+        }
+      } catch {
+        // fallback to lot=1, step=0.01
+      }
+      try {
+        const obResp = await fetch(
+          `/api/orderbook?ticker=${encodeURIComponent(target.ticker)}&venue=${encodeURIComponent(target.venue)}&depth=1&accountKey=${encodeURIComponent(target.accountKey)}`,
+        );
+        if (obResp.ok) {
+          const ob = (await obResp.json()) as {
+            bids?: Array<{ price: string }>;
+            asks?: Array<{ price: string }>;
+          };
+          bid = ob.bids?.[0]?.price ?? null;
+          ask = ob.asks?.[0]?.price ?? null;
+        }
+      } catch {
+        // fallback to position currentPrice
+      }
+      if (cancelled) return;
+      setLotSize(lot);
+      setPriceStep(step);
+      setBrokerBid(bid);
+      setBrokerAsk(ask);
+      setQtyLots(String(Math.max(1, positionLots(target.qty, lot))));
+      const suggested = computeCloseLimitPrice({
+        side,
+        bid,
+        ask,
+        fallbackPrice: target.currentPrice,
+        offsetTicks: 0,
+        priceStep: step,
+      });
+      if (suggested) setPrice(suggested);
+    }
+    void loadBrokerQuote();
+    return () => {
+      cancelled = true;
+    };
+  }, [target, side]);
+
+  const maxLots = Math.max(1, positionLots(target.qty, lotSize));
+
+  function applyOffset(nextOffset: string) {
+    setOffsetTicks(nextOffset);
+    setPreview(null);
+    const ticks = Number(nextOffset);
+    if (Number.isFinite(ticks)) {
+      const nextPrice = computeCloseLimitPrice({
+        side,
+        bid: brokerBid,
+        ask: brokerAsk,
+        fallbackPrice: target.currentPrice,
+        offsetTicks: ticks,
+        priceStep,
+      });
+      if (nextPrice) setPrice(nextPrice);
+    }
+  }
+
+  async function handlePreview() {
+    setBusy("preview");
+    setPanelError(null);
+    setPlacedId(null);
+    try {
+      const payload = buildClosePreviewPayload({
+        accountKey: target.accountKey,
+        ticker: target.ticker,
+        venue: target.venue,
+        side,
+        qtyLots: Number(qtyLots),
+        orderType,
+        price,
+      });
+      const resp = await fetch("/api/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = (await resp.json()) as ClosePreviewResult & { code?: string };
+      if (!resp.ok || isApiErrorBody(body)) {
+        setPreview(null);
+        setPanelError(extractApiError(body, "InvalidArgument", "Проверка заявки закрытия не пройдена."));
+        return;
+      }
+      setPreview(body);
+    } catch {
+      setPreview(null);
+      setPanelError({
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает на /api/preview.",
+        retryable: true,
+      });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handlePlace() {
+    if (!preview || !canSubmitCloseOrder(preview, target.accountKey)) return;
+    setBusy("place");
+    setPanelError(null);
+    try {
+      const payload = buildClosePlacePayload({
+        preview,
+        accountKey: target.accountKey,
+        brokerId: target.brokerId,
+        ticker: target.ticker,
+        venue: target.venue,
+        side,
+        qtyLots: Number(qtyLots),
+        orderType,
+        price,
+      });
+      const resp = await fetch("/api/place", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = (await resp.json()) as { orderId?: string; code?: string };
+      if (!resp.ok || isApiErrorBody(body)) {
+        setPanelError(extractApiError(body, "Rejected", "Заявка закрытия отклонена."));
+        return;
+      }
+      setPlacedId(body.orderId ?? "ok");
+      setPreview(null);
+      onPlaced();
+    } catch {
+      setPanelError({
+        isError: true,
+        code: "Unavailable",
+        message: "Локальный feed не отвечает на /api/place.",
+        retryable: true,
+      });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const submitReady = canSubmitCloseOrder(preview, target.accountKey);
+
+  return (
+    <div
+      data-testid="close-position-panel"
+      className="border-b border-[var(--color-line)] bg-[var(--color-panel-2)]/70 px-3 py-2 text-[11px]"
+    >
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 font-mono">
+          <span className="font-semibold text-[var(--color-text)]">Закрыть позицию:</span>
+          <span className="text-[var(--color-text)]">
+            {target.ticker} · {target.venue}
+          </span>
+          <span className={side === "sell" ? "text-[var(--color-ask)]" : "text-[var(--color-bid)]"}>
+            {side === "sell" ? "Продажа" : "Покупка"}
+          </span>
+          <span className="rounded border border-[var(--color-line)] px-1 text-[10px] text-[var(--color-muted)]">
+            {brokerLabel(target.brokerId)} · {target.accountId}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-sm border border-[var(--color-line)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)] hover:text-[var(--color-text)]"
+        >
+          Закрыть панель
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-2 font-mono">
+        <label className="flex flex-col gap-0.5 text-[10px] text-[var(--color-muted)]">
+          <span>Лоты (макс. {maxLots})</span>
+          <input
+            type="number"
+            min={1}
+            max={maxLots}
+            value={qtyLots}
+            onChange={(e) => {
+              setQtyLots(e.target.value);
+              setPreview(null);
+            }}
+            className="h-6 w-20 rounded border border-[var(--color-line)] bg-[var(--color-bg)] px-1.5 text-[11px] text-[var(--color-text)]"
+          />
+        </label>
+
+        <label className="flex flex-col gap-0.5 text-[10px] text-[var(--color-muted)]">
+          <span>Тип заявки</span>
+          <select
+            value={orderType}
+            onChange={(e) => {
+              setOrderType(e.target.value as CloseOrderType);
+              setPreview(null);
+            }}
+            className="h-6 rounded border border-[var(--color-line)] bg-[var(--color-bg)] px-1.5 text-[11px] text-[var(--color-text)]"
+          >
+            <option value="limit">Лимитная (котировка брокера)</option>
+            <option value="market" disabled={!marketAllowed}>
+              {marketAllowed ? "Рыночная (Алор)" : "Рыночная (недоступна у брокера)"}
+            </option>
+          </select>
+        </label>
+
+        {orderType === "limit" && (
+          <>
+            <label className="flex flex-col gap-0.5 text-[10px] text-[var(--color-muted)]">
+              <span>Смещение (шагов)</span>
+              <input
+                type="number"
+                value={offsetTicks}
+                onChange={(e) => applyOffset(e.target.value)}
+                className="h-6 w-16 rounded border border-[var(--color-line)] bg-[var(--color-bg)] px-1.5 text-[11px] text-[var(--color-text)]"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5 text-[10px] text-[var(--color-muted)]">
+              <span>Цена ({target.currency})</span>
+              <input
+                type="text"
+                value={price}
+                onChange={(e) => {
+                  setPrice(e.target.value);
+                  setPreview(null);
+                }}
+                className="h-6 w-24 rounded border border-[var(--color-line)] bg-[var(--color-bg)] px-1.5 text-[11px] text-[var(--color-text)]"
+              />
+            </label>
+          </>
+        )}
+
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() => void handlePreview()}
+          data-testid="close-position-preview"
+          className="h-6 rounded border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 text-[11px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-50"
+        >
+          {busy === "preview" ? "Проверка…" : "Проверить"}
+        </button>
+
+        <button
+          type="button"
+          disabled={!submitReady || busy !== null}
+          onClick={() => void handlePlace()}
+          data-testid="close-position-submit"
+          title={
+            !preview?.ok
+              ? "Сначала нажмите «Проверить»"
+              : !preview.liveTrading
+                ? "Live-торговля выключена для этого подключения (включите в W-connections)"
+                : "Выставить встречную заявку у брокера позиции"
+          }
+          className="h-6 rounded border border-[var(--color-ask)]/60 bg-[var(--color-ask)]/15 px-2.5 text-[11px] font-medium text-[var(--color-text)] hover:bg-[var(--color-ask)]/25 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {busy === "place" ? "Отправка…" : "Выставить"}
+        </button>
+      </div>
+
+      {preview && (
+        <div className="mt-1.5 font-mono text-[10px] text-[var(--color-muted)]">
+          {preview.ok ? (
+            <span>
+              Проверка пройдена ({preview.orderType === "market" ? "рыночная" : "лимитная"}
+              {preview.notional ? `, сумма ${preview.notional} ${preview.currency ?? target.currency}` : ""}) ·{" "}
+              {preview.liveTrading
+                ? "live включён — можно нажать «Выставить»"
+                : "live выключен — включите в W-connections (для Финама — на подтверждённом демо-счёте)"}
+            </span>
+          ) : (
+            <span className="text-[var(--color-ask)]">
+              {(preview.issues ?? []).map((i) => i.message).join("; ") || "Проверка не пройдена"}
+            </span>
+          )}
+        </div>
+      )}
+
+      {placedId && (
+        <p className="mt-1.5 font-mono text-[11px] text-[var(--color-bid)]">
+          Встречная заявка выставлена: {placedId}
+        </p>
+      )}
+
+      {panelError && (
+        <div className="mt-1.5">
+          <ErrorBanner error={panelError} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AllAccountsTable({
   snapshots,
   errors,
   loading,
+  onSelectClose,
 }: {
   snapshots: PortfolioSnapshot[];
   errors: Array<{ connectionId?: string; brokerId?: string; message?: string }>;
   loading: boolean;
+  onSelectClose: (target: ClosePositionTarget) => void;
 }) {
   const rows = snapshots.flatMap((s) =>
     s.positions.map((pos) => ({ ...pos, brokerId: s.brokerId ?? "tinvest", accountKey: s.accountKey ?? s.accountId ?? "" })),
@@ -118,6 +463,7 @@ function AllAccountsTable({
               <th className="px-2 py-1.5 font-normal text-right">Средняя</th>
               <th className="px-2 py-1.5 font-normal text-right">Текущая</th>
               <th className="px-3 py-1.5 font-normal text-right">Доходность</th>
+              <th className="px-2 py-1.5 font-normal text-right">Действие</th>
             </tr>
           </thead>
           <tbody>
@@ -138,6 +484,31 @@ function AllAccountsTable({
                 <td className={cn("px-3 py-1.5 text-right font-medium", yieldColor(pos.expectedYield))}>
                   {formatSigned(pos.expectedYield)}
                 </td>
+                <td className="whitespace-nowrap px-2 py-1 text-right">
+                  {!pos.blocked && oppositeSide(pos.qty) && pos.accountKey ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectClose({
+                          accountKey: pos.accountKey,
+                          brokerId: pos.brokerId,
+                          accountId: pos.accountId,
+                          ticker: pos.ticker,
+                          venue: pos.venue,
+                          qty: pos.qty,
+                          currentPrice: pos.currentPrice,
+                          currency: pos.currency,
+                          blocked: pos.blocked,
+                        })
+                      }
+                      className="rounded-sm border border-[var(--color-line)] px-1.5 py-0.5 text-[10px] text-[var(--color-text)] hover:border-[var(--color-ask)]"
+                    >
+                      Закрыть
+                    </button>
+                  ) : (
+                    <span className="text-[var(--color-muted)]">—</span>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -147,7 +518,8 @@ function AllAccountsTable({
   );
 }
 
-export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
+export function Portfolio({ feed, refreshNonce, onOrderPlaced }: PortfolioProps) {
+  const [closeTarget, setCloseTarget] = useState<ClosePositionTarget | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const globalActiveKey = useAccountState().activeKey;
@@ -350,9 +722,25 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
         />
       )}
 
+      {closeTarget && (
+        <ClosePositionPanel
+          target={closeTarget}
+          onClose={() => setCloseTarget(null)}
+          onPlaced={() => {
+            onOrderPlaced?.();
+            void loadAll(undefined, false);
+          }}
+        />
+      )}
+
       <div className="@container min-h-0 flex-1 overflow-auto">
         {showAll ? (
-          <AllAccountsTable snapshots={allSnapshots ?? []} errors={allErrors} loading={loading} />
+          <AllAccountsTable
+            snapshots={allSnapshots ?? []}
+            errors={allErrors}
+            loading={loading}
+            onSelectClose={setCloseTarget}
+          />
         ) : loading && !snapshot ? (
           <p className="px-3 py-3 text-[12px] text-[var(--color-muted)]">
             Загрузка портфеля песочницы…
@@ -371,6 +759,7 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
                 <th className="px-1.5 py-1.5 font-normal text-right">Средняя</th>
                 <th className="px-1.5 py-1.5 font-normal text-right">Текущая</th>
                 <th className="px-1.5 py-1.5 font-normal text-right">Доходность</th>
+                <th className="px-1.5 py-1.5 font-normal text-right">Действие</th>
               </tr>
             </thead>
             <tbody>
@@ -400,6 +789,32 @@ export function Portfolio({ feed, refreshNonce }: PortfolioProps) {
                     )}
                   >
                     {formatSigned(pos.expectedYield)}
+                  </td>
+                  <td className="whitespace-nowrap px-1.5 py-1 text-right">
+                    {!pos.blocked && oppositeSide(pos.qty) && (snapshot.accountKey ?? activeAccount?.accountKey) ? (
+                      <button
+                        type="button"
+                        data-testid={`close-position-${pos.ticker}`}
+                        onClick={() =>
+                          setCloseTarget({
+                            accountKey: (snapshot.accountKey ?? activeAccount?.accountKey)!,
+                            brokerId: snapshot.brokerId ?? activeAccount?.brokerId ?? "tinvest",
+                            accountId: snapshot.accountId ?? activeAccount?.accountId ?? pos.accountId,
+                            ticker: pos.ticker,
+                            venue: pos.venue,
+                            qty: pos.qty,
+                            currentPrice: pos.currentPrice,
+                            currency: pos.currency,
+                            blocked: pos.blocked,
+                          })
+                        }
+                        className="rounded-sm border border-[var(--color-line)] px-1.5 py-0.5 text-[10px] text-[var(--color-text)] hover:border-[var(--color-ask)]"
+                      >
+                        Закрыть
+                      </button>
+                    ) : (
+                      <span className="text-[var(--color-muted)]">—</span>
+                    )}
                   </td>
                 </tr>
               ))}

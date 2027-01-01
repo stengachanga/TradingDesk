@@ -265,7 +265,7 @@ export function PortfolioWidget() {
   const ws = useWorkspace();
   return (
     <Frame>
-      <Portfolio feed={ws.feed} refreshNonce={ws.ordersRefresh} />
+      <Portfolio feed={ws.feed} refreshNonce={ws.ordersRefresh} onOrderPlaced={ws.bumpOrders} />
     </Frame>
   );
 }

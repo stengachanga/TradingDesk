@@ -1057,7 +1057,28 @@ impl DeskBackend {
                     .with_detail("field", "ticker"),
             );
         }
+        let order_type = body
+            .get("orderType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("limit")
+            .trim()
+            .to_ascii_lowercase();
+        if order_type != "limit" && order_type != "market" {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "orderType должен быть limit или market.",
+            )
+            .with_detail("orderType", order_type));
+        }
         let (account_key, token) = self.preview_account(key.as_ref()).await?;
+        if order_type == "market" && account_key.broker_id() != BrokerId::Alor {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Рыночные заявки поддерживаются только для Алора через API.",
+            )
+            .with_detail("orderType", "market")
+            .with_detail("brokerId", account_key.broker_id().as_str()));
+        }
         if account_key.broker_id() == BrokerId::Quik {
             let venue = body.get("venue").and_then(|v| v.as_str());
             return self
@@ -1073,7 +1094,15 @@ impl DeskBackend {
         if account_key.broker_id() == BrokerId::Alor {
             let venue = body.get("venue").and_then(|v| v.as_str());
             return self
-                .alor_preview(&account_key, &ticker, venue, side, qty_lots, &price)
+                .alor_preview(
+                    &account_key,
+                    &ticker,
+                    venue,
+                    side,
+                    qty_lots,
+                    &price,
+                    &order_type,
+                )
                 .await;
         }
         if account_key.broker_id() == BrokerId::Finam {
@@ -1192,6 +1221,7 @@ impl DeskBackend {
         side: Side,
         qty_lots: u32,
         price: &str,
+        order_type: &str,
     ) -> Result<Value, ApiError> {
         let connection_id = account_key.connection_id().as_str().to_string();
         let adapter = self.alor_adapter(&connection_id)?;
@@ -1209,11 +1239,44 @@ impl DeskBackend {
             .as_ref()
             .map(|s| s.as_str().to_string())
             .unwrap_or_default();
-        let outcome = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
         let binding = self.manager.binding(account_key)?;
+        if order_type == "market" {
+            let ok = qty_lots > 0;
+            let issues = if ok {
+                Vec::new()
+            } else {
+                vec![json!({
+                    "code": "InvalidArgument",
+                    "field": "qtyLots",
+                    "message": "Количество лотов должно быть больше нуля."
+                })]
+            };
+            return Ok(json!({
+                "ok": ok,
+                "dryRun": true,
+                "orderType": "market",
+                "side": side,
+                "notional": Option::<String>::None,
+                "issues": issues,
+                "lot": facts.instrument.lot,
+                "priceStep": step,
+                "currency": facts.instrument.currency,
+                "commission": Option::<String>::None,
+                "commissionNote": desk_core::COMMISSION_UNAVAILABLE_NOTE,
+                "accountKey": account_key.to_canonical_string(),
+                "brokerId": binding.broker_id,
+                "mode": binding.mode,
+                "liveTrading": self.manager.live_allowed(account_key),
+                "brokerSymbol": facts.reference.broker_symbol,
+                "canonicalKey": facts.reference.canonical.to_canonical_string(),
+                "instrumentRef": facts.reference,
+            }));
+        }
+        let outcome = preview_limit_order_with_side(side, qty_lots, price, &step, lot);
         Ok(json!({
             "ok": outcome.ok,
             "dryRun": outcome.dry_run,
+            "orderType": "limit",
             "side": side,
             "notional": outcome.notional.as_ref().map(|value| value.as_str()),
             "issues": outcome.issues,
