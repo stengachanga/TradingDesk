@@ -125,7 +125,7 @@ flowchart TD
 | 9 | График, стакан, лента | tinvest `market`, `bbo`; `orderbook.test.ts`; `chart-scale.test.ts`; `talib-align.test.ts`; `tape.test.ts` (W-tape); backend `quote_hub` | L1, L2, L5 | P1 | — (закрыто R-5) |
 | 10 | Preview | core `preview` (8), `model::preview_does_not_submit`; backend `preview_binding_mismatch_is_account_mismatch`; core `preview_binding_rejects_account_broker_or_mode_switch`; finam_backend `finam_preview_accepts_decimal_price_when_finam_omits_price_step` | L1, L3 | P0 | — |
 | 11 | Включение live, демо-счёт Финама | engine `finam_live_covers_only_the_confirmed_demo_account`, `live_opt_in_is_isolated_between_connections`; backend `live_disabled_is_per_connection`; core `opt_in_on_one_account_does_not_unlock_another`; `accounts.test.ts` «shows live only on the confirmed demo account of a Finam connection» | L1, L5 | P0 | — |
-| 12 | Place лимит | tinvest `place_is_refused_before_network_when_live_off`; finam/alor `place_requires_opt_in…`; mcp `place_order_with_dry_run_false_and_live_off_returns_mcp_is_error_live_disabled`; `hotkeys.test.ts` | L2, L4, L5 | P0 | Рыночная заявка Алора; e2e тикета |
+| 12 | Place лимит | tinvest `place_is_refused_before_network_when_live_off`; finam/alor `place_requires_opt_in…`; alor_backend `alor_market_order_succeeds_and_other_brokers_refuse_market_order`; mcp `place_order_with_dry_run_false_and_live_off_returns_mcp_is_error_live_disabled`; `hotkeys.test.ts` | L2, L3, L4, L5 | P0 | e2e тикета (рыночная заявка Алора закрыта R-7) |
 | 13 | Изменение заявки | — | — | — | Функции нет: снять и выставить заново |
 | 14 | Отмена | tinvest `cancel_is_refused_before_network_when_live_off`, `blotter` (снятые сохраняются); mcp `cancel_order_defaults_to_dry_run_and_blocks_live_when_disabled`; engine journal; `scalper.test.ts` (cancelAll) | L1, L2, L4, L5 | P0 | — |
 | 15 | Частичное и полное исполнение | engine `oms_state_transitions_follow_spec_section_14`; tinvest `status_mapping_covers_blotter_statuses`, `map_order_state_preserves_fields_and_cancellable_flag` | L1, L2 | P1 | Частичное исполнение через backend на mock |
@@ -240,7 +240,7 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | R-4 | UI e2e (например, Playwright против `quote_feed` с mock): путь П1 целиком | Нет e2e и рендеринга компонентов |
 | R-5 | ~~Тесты `W-broker`, формы `W-connections`, `W-tape`, `W-kill`, `W-robot-log`~~ — **сделано** (`tape.test.ts`, `widget-helpers.test.ts`) | Закрыто |
 | R-6 | ~~Backend-тесты TRANSAQ-подключения и его участия в «Все счета»~~ — **сделано** (`crates/backend/tests/transaq_backend.rs`) | Закрыто |
-| R-7 | Тест рыночной заявки Алора через `orderType: "market"` и явный отказ для остальных брокеров | Рыночные заявки |
+| R-7 | ~~Тест рыночной заявки Алора через `orderType: "market"` и явный отказ для остальных брокеров~~ — **сделано** (`alor_backend.rs`) | Закрыто |
 | R-8 | Сценарий частичного исполнения и закрытия позиции на mock | Шаги 15–17 |
 | R-9 | Nightly workflow | Периодичность |
 | R-10 | Решение: нужны ли MCP-инструменты управления подключениями для полного пути через MCP | Универсальность MCP |
