@@ -321,6 +321,23 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "get_trade_journal",
+            "description": "Read-only trade journal of executed fills stored in local SQLite with source tags, UTC timestamps, canonical instrument, fees and FIFO realized P&L per closed round-trip. Never trades.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "accountKey": { "type": "string", "description": "connectionId:brokerId:accountId or \"all\". Omitted = all accounts." },
+                    "ticker": { "type": "string", "description": "Filter by ticker or canonical instrument substring." },
+                    "from": { "type": "string", "description": "Start date YYYY-MM-DD or ISO-8601 UTC." },
+                    "to": { "type": "string", "description": "End date YYYY-MM-DD or ISO-8601 UTC." },
+                    "side": { "type": "string", "enum": ["buy", "sell"], "description": "Optional side filter." },
+                    "sync": { "type": "boolean", "description": "If true, pull fresh fills from connected adapters before reading. Default false." },
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -900,6 +917,29 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         "get_operations_summary" => {
             let p = analytics_params(args, "get_operations_summary", false, false)?;
             ctx.backend.analytics_operations_summary(&p).await
+        }
+        "get_trade_journal" => {
+            #[derive(Deserialize, Default)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct TradeJournalArgs {
+                account_key: Option<String>,
+                ticker: Option<String>,
+                from: Option<String>,
+                to: Option<String>,
+                side: Option<String>,
+                #[serde(default)]
+                sync: bool,
+            }
+            let parsed: TradeJournalArgs = parse_args(args, "get_trade_journal")?;
+            let q = desk_backend::trades::TradeJournalQuery {
+                account_key: parsed.account_key,
+                instrument: parsed.ticker,
+                from: parsed.from,
+                to: parsed.to,
+                side: parsed.side,
+                sync: parsed.sync,
+            };
+            ctx.backend.trade_journal(&q).await
         }
         _ => Err(ApiError::new(
             ErrorCode::NotFound,

@@ -991,6 +991,7 @@ pub const fn alor_capabilities() -> AdapterCapabilities {
         sandbox: true,
         live_trading: false,
         operations_history: false,
+        trades_history: true,
     }
 }
 
@@ -1928,6 +1929,87 @@ impl TradingProvider for AlorAdapter {
     }
 }
 
+impl AlorAdapter {
+    /// Fetch executed trades/fills from Alor `GET /md/v2/clients/{exchange}/{portfolio}/trades` (R-11).
+    pub async fn trade_rows(
+        &self,
+        account: &AccountKey,
+    ) -> Result<Vec<desk_core::BrokerTrade>, ApiError> {
+        self.check_account(account, "list_trades")?;
+        let (exchange, portfolio) = split_account_id(account.account_id());
+        let body = self
+            .client
+            .call(
+                http::Method::GET,
+                &format!(
+                    "/md/v2/clients/{}/{}/trades",
+                    percent_encode(&exchange),
+                    percent_encode(&portfolio)
+                ),
+                None,
+                &[],
+                "list_trades",
+            )
+            .await?;
+        let mut out = Vec::new();
+        for item in body.as_array().cloned().unwrap_or_default() {
+            let trade_id = field_str(&item, &["id", "tradeNo"])
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if trade_id.is_empty() {
+                continue;
+            }
+            let symbol = field_str(&item, &["symbol"])
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            if symbol.is_empty() {
+                continue;
+            }
+            let trade_exchange =
+                field_str(&item, &["exchange"]).unwrap_or_else(|| exchange.clone());
+            let venue = venue_from_exchange(&trade_exchange);
+            let side = match side_label(&field_str(&item, &["side"]).unwrap_or_default()) {
+                "sell" => Side::Sell,
+                _ => Side::Buy,
+            };
+            let qty =
+                field_dec(&item, &["qtyUnits", "qty", "qtyBatch"]).unwrap_or_else(|| "0".into());
+            let price = field_dec(&item, &["price"]).unwrap_or_else(|| "0".into());
+            let fee = field_dec(&item, &["commission", "fee"])
+                .map(|s| s.trim_start_matches('-').to_string())
+                .filter(|s| !s.is_empty() && s != "0");
+            let currency = field_str(&item, &["currency"])
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "RUB".into())
+                .to_ascii_uppercase();
+            let executed_at = time_field(&item, &["date", "time", "transTime"])
+                .unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
+            let order_id = field_str(&item, &["orderno", "orderNumber", "orderId"])
+                .filter(|s| !s.trim().is_empty());
+            let canonical = desk_core::CanonicalInstrumentKey::ticker_venue(&symbol, &venue)
+                .map(|k| k.to_canonical_string())
+                .unwrap_or_else(|_| format!("tv:{symbol}@{venue}"));
+            out.push(desk_core::BrokerTrade {
+                trade_id,
+                account_key: account.clone(),
+                order_id,
+                canonical_instrument: canonical,
+                ticker: symbol,
+                venue,
+                side,
+                qty,
+                price,
+                currency,
+                fee,
+                executed_at,
+                source: "alor:trades".to_string(),
+            });
+        }
+        Ok(out)
+    }
+}
+
 impl OperationsProvider for AlorAdapter {
     fn list_operations<'a>(
         &'a self,
@@ -1941,6 +2023,13 @@ impl OperationsProvider for AlorAdapter {
                 "list_operations",
             ))
         })
+    }
+
+    fn list_trades<'a>(
+        &'a self,
+        account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<desk_core::BrokerTrade>, ApiError>> {
+        Box::pin(self.trade_rows(account))
     }
 }
 

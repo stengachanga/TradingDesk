@@ -117,6 +117,37 @@ fn route(state: &mut MockState, method: &str, path: &str, auth: &str, body: &str
                 let orders = state.orders.get(account).cloned().unwrap_or_default();
                 return (200, json!({ "orders": orders }));
             }
+            ("GET", [_, "trades"]) => {
+                return (
+                    200,
+                    json!({
+                        "trades": [
+                            {
+                                "trade_id": "FT-1001",
+                                "order_id": "FO-1001",
+                                "symbol": "DEMO@MISX",
+                                "side": "SIDE_BUY",
+                                "size": { "value": "10" },
+                                "price": { "value": "100.00" },
+                                "currency": "RUB",
+                                "commission": { "value": "0.30" },
+                                "timestamp": "2027-01-01T10:00:00Z"
+                            },
+                            {
+                                "trade_id": "FT-1002",
+                                "order_id": "FO-1002",
+                                "symbol": "DEMO@MISX",
+                                "side": "SIDE_SELL",
+                                "size": { "value": "10" },
+                                "price": { "value": "105.00" },
+                                "currency": "RUB",
+                                "commission": { "value": "0.30" },
+                                "timestamp": "2027-01-01T11:00:00Z"
+                            }
+                        ]
+                    }),
+                );
+            }
             ("POST", [_, "orders"]) => {
                 let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
                 state.placed.push(parsed.clone());

@@ -36,6 +36,7 @@ pub const fn tinvest_capabilities() -> AdapterCapabilities {
         sandbox: true,
         live_trading: false,
         operations_history: true,
+        trades_history: true,
     }
 }
 
@@ -460,6 +461,73 @@ impl OperationsProvider for TInvestAdapter {
             crate::load_sandbox_operations(account, None).await
         })
     }
+
+    fn list_trades<'a>(
+        &'a self,
+        account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<desk_core::BrokerTrade>, ApiError>> {
+        Box::pin(async move {
+            self.check_account(account, "list_trades")?;
+            let ops = crate::load_sandbox_operations(account, None).await?;
+            Ok(operations_to_trades(&ops))
+        })
+    }
+}
+
+/// Convert executed buy/sell `BrokerOperation` rows into `BrokerTrade` fills (R-11).
+pub fn operations_to_trades(ops: &[BrokerOperation]) -> Vec<desk_core::BrokerTrade> {
+    let mut out = Vec::new();
+    for op in ops {
+        let side = match op.kind.as_str() {
+            "buy" => Side::Buy,
+            "sell" => Side::Sell,
+            _ => continue,
+        };
+        let ticker = op.ticker.trim().to_ascii_uppercase();
+        if ticker.is_empty() {
+            continue;
+        }
+        let venue = if op.venue.trim().is_empty() {
+            "MOEX".to_string()
+        } else {
+            op.venue.trim().to_ascii_uppercase()
+        };
+        let price = match op.price.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => p.to_string(),
+            None => continue,
+        };
+        let qty = op.quantity.trim();
+        if qty.is_empty() || qty == "0" {
+            continue;
+        }
+        let canonical = desk_core::CanonicalInstrumentKey::ticker_venue(&ticker, &venue)
+            .map(|k| k.to_canonical_string())
+            .unwrap_or_else(|_| format!("tv:{ticker}@{venue}"));
+        out.push(desk_core::BrokerTrade {
+            trade_id: op.operation_id.clone(),
+            account_key: op.account_key.clone(),
+            order_id: None,
+            canonical_instrument: canonical,
+            ticker,
+            venue,
+            side,
+            qty: qty.trim_start_matches('-').to_string(),
+            price,
+            currency: if op.currency.trim().is_empty() {
+                "RUB".to_string()
+            } else {
+                op.currency.trim().to_ascii_uppercase()
+            },
+            fee: op
+                .commission
+                .as_deref()
+                .map(|c| c.trim().trim_start_matches('-').to_string())
+                .filter(|c| !c.is_empty() && c != "0"),
+            executed_at: op.time.clone(),
+            source: "tinvest:operations".to_string(),
+        });
+    }
+    out
 }
 
 impl BrokerAdapter for TInvestAdapter {

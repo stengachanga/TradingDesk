@@ -16,7 +16,7 @@ pub use connections::{
     connections_path, data_dir, journal_path, ConnectionManager, ConnectionView, NewConnection,
     RoutedAccount, StoredConnection,
 };
-pub use journal::{JournalOrder, OrderJournal};
+pub use journal::{JournalOrder, OrderJournal, TradeJournalFilter, TradeJournalRow};
 pub use secrets::{
     redact_secrets, EnvSecretStore, KeyringSecretStore, LayeredSecretStore, MemorySecretStore,
     Secret, SecretStore, SecretStoreError,

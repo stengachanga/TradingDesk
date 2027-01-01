@@ -9,6 +9,7 @@ pub mod analytics;
 mod quik;
 pub mod quote_hub;
 pub mod robots;
+pub mod trades;
 mod transaq;
 pub mod window_layout;
 

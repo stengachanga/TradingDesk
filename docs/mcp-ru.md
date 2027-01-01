@@ -202,6 +202,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 | `get_allocation` | То же, что `GET /api/analytics/allocation` | `topN` (1–100) |
 | `get_equity_curve` | То же, что `GET /api/analytics/equity-curve`: `points`, `drawdown`, `twrPct`, `benchmark` | `benchmark` |
 | `get_operations_summary` | `operationsCount`, `firstOperationDate`, `lastOperationDate`, `byKind`, `byCurrency`, `byAccount`, `sync`, `period`, `missingFx`, `readOnly: true` | — |
+| `get_trade_journal` | `items` (с `source`, `executedAt`, `canonicalInstrument`, `fee`, `orderId`, `realizedPnl`), `summary` (`totalTrades`, `closedRoundTrips`, `realizedPnlByCurrency`, `totalFeesByCurrency`), `journalBackend` | — (read-only) |
 
 Общие аргументы: `accountKey` (`connectionId:brokerId:accountId`, список через запятую или `all`), `accountKeys`, `from`, `to` (`YYYY-MM-DD`), `period` (`1m`, `3m`, `6m`, `ytd`, `1y`, `all`), `baseCurrency` (по умолчанию `RUB`). Без `accountKey` — все счета с локальной историей.
 

@@ -12,11 +12,11 @@ use std::sync::Mutex;
 use crate::{
     broker_catalog, price_matches_step, AccountKey, AccountKind, AccountMode, AccountProvider,
     AccountStatus, AccountSummary, AdapterCapabilities, AdapterFuture, ApiError, BrokerAdapter,
-    BrokerId, BrokerInstrumentRef, BrokerOperation, BrokerOrder, Candle, CandleInterval,
-    CanonicalInstrumentKey, ConnectionId, DecimalString, ErrorCode, Instrument, InstrumentKind,
-    MarketDataProvider, OperationsProvider, OrderBookLevel, OrderBookSnapshot, OrderStatus,
-    PlaceOrderRequest, PlacedOrderRef, PortfolioPosition, PortfolioView, QtyUnit, Quote, Side,
-    TradingProvider, TradingStatus,
+    BrokerId, BrokerInstrumentRef, BrokerOperation, BrokerOrder, BrokerTrade, Candle,
+    CandleInterval, CanonicalInstrumentKey, ConnectionId, DecimalString, ErrorCode, Instrument,
+    InstrumentKind, MarketDataProvider, OperationsProvider, OrderBookLevel, OrderBookSnapshot,
+    OrderStatus, PlaceOrderRequest, PlacedOrderRef, PortfolioPosition, PortfolioView, QtyUnit,
+    Quote, Side, TradingProvider, TradingStatus,
 };
 
 /// Expectations for running [`assert_adapter_conformance`] against one adapter.
@@ -76,7 +76,9 @@ pub async fn assert_adapter_conformance(
 
     let catalog = broker_catalog(std::env::consts::OS);
     assert!(
-        catalog.iter().any(|entry| entry.broker_id == cfg.expected_broker),
+        catalog
+            .iter()
+            .any(|entry| entry.broker_id == cfg.expected_broker),
         "broker {:?} must be present in broker_catalog()",
         cfg.expected_broker
     );
@@ -86,8 +88,14 @@ pub async fn assert_adapter_conformance(
     // 2. Foreign accountKey isolation (before network / before live)
     let foreign = foreign_account_key(cfg);
     for (op, res) in [
-        ("get_portfolio", locked.get_portfolio(&foreign).await.map(|_| ())),
-        ("list_orders", locked.list_orders(&foreign).await.map(|_| ())),
+        (
+            "get_portfolio",
+            locked.get_portfolio(&foreign).await.map(|_| ()),
+        ),
+        (
+            "list_orders",
+            locked.list_orders(&foreign).await.map(|_| ()),
+        ),
         (
             "cancel_order",
             locked.cancel_order(&foreign, "ord-foreign").await,
@@ -142,7 +150,10 @@ pub async fn assert_adapter_conformance(
                 .list_accounts()
                 .await
                 .expect("list_accounts should succeed on mock");
-            assert!(!accounts.is_empty(), "mock must return at least one account");
+            assert!(
+                !accounts.is_empty(),
+                "mock must return at least one account"
+            );
             for acc in &accounts {
                 assert_eq!(acc.account_key.broker_id(), cfg.expected_broker);
                 assert_eq!(acc.account_key.connection_id(), &cfg.expected_connection);
@@ -226,6 +237,32 @@ pub async fn assert_adapter_conformance(
                 .expect_err("adapter without operations_history must return AdapterUnavailable");
             assert_eq!(err.code, ErrorCode::AdapterUnavailable);
         }
+
+        // Trade journal fills capability honesty + foreign-account isolation (R-11)
+        let foreign_trades_err = locked
+            .list_trades(&foreign)
+            .await
+            .expect_err("list_trades with foreign accountKey must fail");
+        assert!(
+            matches!(
+                foreign_trades_err.code,
+                ErrorCode::AccountMismatch | ErrorCode::NotFound | ErrorCode::AdapterUnavailable
+            ),
+            "list_trades(foreign) returned {:?}",
+            foreign_trades_err.code
+        );
+        if caps.trades_history {
+            let _trades = locked
+                .list_trades(&cfg.own_account)
+                .await
+                .expect("adapter with trades_history=true must succeed on list_trades");
+        } else {
+            let err = locked
+                .list_trades(&cfg.own_account)
+                .await
+                .expect_err("adapter without trades_history must return AdapterUnavailable");
+            assert_eq!(err.code, ErrorCode::AdapterUnavailable);
+        }
     }
 
     // 5. Live trading path on mock (price step, foreign instrument ref, place -> cancel)
@@ -282,6 +319,7 @@ pub struct MockBrokerAdapter {
     live_opt_in: AtomicBool,
     next_id: AtomicU64,
     orders: Mutex<Vec<BrokerOrder>>,
+    trades: Mutex<Vec<BrokerTrade>>,
     positions: Mutex<Vec<PortfolioPosition>>,
     idempotency: Mutex<Vec<(String, PlacedOrderRef)>>,
     supports_operations: bool,
@@ -300,7 +338,11 @@ impl fmt::Debug for MockBrokerAdapter {
 }
 
 impl MockBrokerAdapter {
-    pub fn new(connection_id: ConnectionId, broker_id: BrokerId, secret: impl Into<String>) -> Self {
+    pub fn new(
+        connection_id: ConnectionId,
+        broker_id: BrokerId,
+        secret: impl Into<String>,
+    ) -> Self {
         Self {
             connection_id,
             broker_id,
@@ -309,6 +351,7 @@ impl MockBrokerAdapter {
             live_opt_in: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             orders: Mutex::new(Vec::new()),
+            trades: Mutex::new(Vec::new()),
             positions: Mutex::new(vec![PortfolioPosition {
                 ticker: "DEMO".to_string(),
                 venue: "MOEX".to_string(),
@@ -398,9 +441,31 @@ impl MockBrokerAdapter {
         let ticker = order.ticker.clone();
         let venue = order.venue.clone();
         let side = order.side;
+        let fill_price = order.price.clone().unwrap_or_else(|| "100.00".to_string());
+        let account_key = order.account_key.clone();
+        let order_id_owned = order.order_id.clone();
         drop(orders);
 
         if delta_lots > 0 {
+            let trade_seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let canonical = CanonicalInstrumentKey::ticker_venue(&ticker, &venue)
+                .map(|k| k.to_canonical_string())
+                .unwrap_or_else(|_| format!("tv:{ticker}@{venue}"));
+            self.trades.lock().unwrap().push(BrokerTrade {
+                trade_id: format!("MOCK-TRD-{trade_seq}"),
+                account_key,
+                order_id: Some(order_id_owned),
+                canonical_instrument: canonical,
+                ticker: ticker.clone(),
+                venue: venue.clone(),
+                side,
+                qty: (delta_lots * 10).to_string(),
+                price: fill_price,
+                currency: "RUB".to_string(),
+                fee: Some("0.50".to_string()),
+                executed_at: format!("2027-01-01T10:00:{:02}Z", trade_seq % 60),
+                source: "mock:trades".to_string(),
+            });
             let signed_units = match side {
                 Side::Buy => delta_lots * 10,
                 Side::Sell => -(delta_lots * 10),
@@ -467,7 +532,9 @@ impl MarketDataProvider for MockBrokerAdapter {
         let inst = self.sample_instrument();
         let q = query.trim().to_ascii_uppercase();
         Box::pin(async move {
-            if q.is_empty() || inst.ticker.contains(&q) || inst.name.to_ascii_uppercase().contains(&q)
+            if q.is_empty()
+                || inst.ticker.contains(&q)
+                || inst.name.to_ascii_uppercase().contains(&q)
             {
                 Ok(vec![inst])
             } else {
@@ -715,6 +782,25 @@ impl OperationsProvider for MockBrokerAdapter {
             Ok(Vec::new())
         })
     }
+
+    fn list_trades<'a>(
+        &'a self,
+        account: &'a AccountKey,
+    ) -> AdapterFuture<'a, Result<Vec<BrokerTrade>, ApiError>> {
+        let check = self.check_account(account);
+        let supported = self.supports_operations;
+        let rows = self.trades.lock().unwrap().clone();
+        Box::pin(async move {
+            check?;
+            if !supported {
+                return Err(ApiError::new(
+                    ErrorCode::AdapterUnavailable,
+                    "История сделок не поддерживается.",
+                ));
+            }
+            Ok(rows)
+        })
+    }
 }
 
 impl BrokerAdapter for MockBrokerAdapter {
@@ -741,6 +827,7 @@ impl BrokerAdapter for MockBrokerAdapter {
             sandbox: true,
             live_trading: false,
             operations_history: self.supports_operations,
+            trades_history: self.supports_operations,
         }
     }
 }

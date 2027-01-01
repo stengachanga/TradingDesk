@@ -195,6 +195,26 @@ fn route(
                     let orders = state.orders.get(&key).cloned().unwrap_or_default();
                     return (200, Value::Array(orders));
                 }
+                "trades" => {
+                    return (
+                        200,
+                        json!([
+                            {
+                                "id": "AT-2001",
+                                "orderno": "AO-2001",
+                                "symbol": "DEMO",
+                                "exchange": exchange,
+                                "side": "buy",
+                                "qty": 1,
+                                "qtyUnits": 10,
+                                "price": 120.00,
+                                "commission": 0.40,
+                                "currency": "RUB",
+                                "date": "2027-01-01T09:30:00Z"
+                            }
+                        ]),
+                    );
+                }
                 _ => {}
             }
         }

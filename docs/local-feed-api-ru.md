@@ -592,3 +592,9 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 - `dllPath` — путь к `TXmlConnector.dll` на машине пользователя (fallback: `TRANSAQ_DLL_PATH`). Проприетарная DLL в репозиторий и дистрибутив не входит.
 - На macOS и Linux, а также при отсутствии DLL, подключение и вызовы адаптера возвращают `AdapterUnavailable`. В `GET /api/brokers` статус и причина видны заранее.
 - Режим `mode: "live"` отклоняется (`PermissionDenied`); торговля по умолчанию выключена до `POST /api/connections/live`.
+
+
+## 11. Журнал сделок (R-11)
+
+- `GET /api/trades` — чтение исполненных сделок из локальной SQLite (`trade_journal`) с расчётом реализованного P&L по закрытым циклам (FIFO). Параметры запроса: `accountKey` (или `all` / не указан — «Все счета»), `instrument` / `ticker`, `from`, `to`, `side` (`buy` | `sell`), `sync` (`true` | `false`).
+- `POST /api/trades/sync` — загрузка исполненных сделок от подключённых брокеров (T-Invest из операций, Финам `GET /v1/accounts/{id}/trades`, Алор `GET /md/v2/clients/{exchange}/{portfolio}/trades`, для остальных — явный статус `unsupported` и fallback из снимка исполненных заявок `orders:snapshot`) с дедупликацией по `(accountKey, tradeId)`. Тело JSON: `{ "accountKey"?: "connectionId:brokerId:accountId" }`.

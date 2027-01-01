@@ -143,6 +143,25 @@ pub(crate) async fn handle(
         }
         FeedRoute::RobotsKill => respond(&mut socket, backend.kill_robots().await).await,
         FeedRoute::RobotsLog => write_json(&mut socket, 200, &backend.robot_log_json()).await,
+        FeedRoute::Trades { query } => {
+            let params = desk_backend::trades::TradeJournalQuery::from_query(&query, desk_adapter_tinvest::percent_decode);
+            respond(&mut socket, backend.trade_journal(&params).await).await
+        }
+        FeedRoute::TradesSync => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            let account_key = if body.trim().is_empty() {
+                None
+            } else {
+                serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("accountKey")
+                            .and_then(|a| a.as_str())
+                            .map(str::to_string)
+                    })
+            };
+            respond(&mut socket, backend.sync_trades(account_key.as_deref()).await).await
+        }
         FeedRoute::Brokers => write_json(&mut socket, 200, &backend.brokers_json()).await,
         FeedRoute::Connections => write_json(&mut socket, 200, &backend.connections_json()).await,
         FeedRoute::ConnectionsCreate => {

@@ -84,6 +84,12 @@ pub enum FeedRoute {
     RobotsKill,
     /// P4-4: robot event log.
     RobotsLog,
+    /// R-11: local trade journal (SQLite executions + FIFO realized P&L).
+    Trades {
+        query: String,
+    },
+    /// R-11: pull fills from connected brokers into the local trade journal.
+    TradesSync,
     NotFound,
 }
 
@@ -176,6 +182,10 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("POST", "/api/robots/config") => FeedRoute::RobotsConfig,
         ("POST", "/api/robots/kill") => FeedRoute::RobotsKill,
         ("GET" | "HEAD", "/api/robots/log") => FeedRoute::RobotsLog,
+        ("GET" | "HEAD", "/api/trades") => FeedRoute::Trades {
+            query: query.to_string(),
+        },
+        ("POST", "/api/trades/sync") => FeedRoute::TradesSync,
         _ => FeedRoute::NotFound,
     }
 }
