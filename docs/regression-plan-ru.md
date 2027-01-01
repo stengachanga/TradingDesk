@@ -128,8 +128,8 @@ flowchart TD
 | 12 | Place лимит | tinvest `place_is_refused_before_network_when_live_off`; finam/alor `place_requires_opt_in…`; alor_backend `alor_market_order_succeeds_and_other_brokers_refuse_market_order`; mcp `place_order_with_dry_run_false_and_live_off_returns_mcp_is_error_live_disabled`; `hotkeys.test.ts` | L2, L3, L4, L5 | P0 | e2e тикета (рыночная заявка Алора закрыта R-7) |
 | 13 | Изменение заявки | — | — | — | Функции нет: снять и выставить заново |
 | 14 | Отмена | tinvest `cancel_is_refused_before_network_when_live_off`, `blotter` (снятые сохраняются); mcp `cancel_order_defaults_to_dry_run_and_blocks_live_when_disabled`; engine journal; `scalper.test.ts` (cancelAll) | L1, L2, L4, L5 | P0 | — |
-| 15 | Частичное и полное исполнение | engine `oms_state_transitions_follow_spec_section_14`; tinvest `status_mapping_covers_blotter_statuses`, `map_order_state_preserves_fields_and_cancellable_flag` | L1, L2 | P1 | Частичное исполнение через backend на mock |
-| 16–17 | Позиция и закрытие | tinvest `portfolio`; finam/alor `portfolio_maps_positions_and_cash` | L2 | P1 | Сценарий закрытия позиции |
+| 15 | Частичное и полное исполнение | engine `oms_state_transitions_follow_spec_section_14`; tinvest `status_mapping_covers_blotter_statuses`; core `mock_partial_fill_cancel_remainder_and_close_position_lifecycle`; backend `order_lifecycle_backend` | L1, L2, L3 | P1 | — (закрыто R-8) |
+| 16–17 | Позиция и закрытие | tinvest `portfolio`; finam/alor `portfolio_maps_positions_and_cash`; core `mock_partial_fill_cancel_remainder_and_close_position_lifecycle`; backend `order_lifecycle_backend` | L1, L2, L3 | P1 | — (закрыто R-8) |
 | 18 | Журнал заявок | engine `journal::cancelled_orders_survive_reopen_and_are_scoped_by_account_key`; `accounts.test.ts` «merges blotter rows of both brokers and tags the broker» | L1, L5 | P1 | Журнал сделок как отдельная поверхность |
 | 19 | Аналитика | analytics (24 теста, включая `colon_finam_account_id_is_stored_and_attributed_to_finam`); analytics_backend (6); `analytics.test.ts` | L1, L3, L5 | P1 | Свод по трём брокерам на mock end-to-end |
 | 20 | Выгрузка и MCP аналитики | `workspace.test.ts` «export never contains tokens or secrets»; mcp `analytics_tests` (6) | L4, L5 | P1 | Выгрузка отчётов (фаза 8) |
@@ -241,7 +241,7 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | R-5 | ~~Тесты `W-broker`, формы `W-connections`, `W-tape`, `W-kill`, `W-robot-log`~~ — **сделано** (`tape.test.ts`, `widget-helpers.test.ts`) | Закрыто |
 | R-6 | ~~Backend-тесты TRANSAQ-подключения и его участия в «Все счета»~~ — **сделано** (`crates/backend/tests/transaq_backend.rs`) | Закрыто |
 | R-7 | ~~Тест рыночной заявки Алора через `orderType: "market"` и явный отказ для остальных брокеров~~ — **сделано** (`alor_backend.rs`) | Закрыто |
-| R-8 | Сценарий частичного исполнения и закрытия позиции на mock | Шаги 15–17 |
+| R-8 | ~~Сценарий частичного исполнения и закрытия позиции на mock~~ — **сделано** (`conformance.rs`, `order_lifecycle_backend.rs`) | Закрыто |
 | R-9 | Nightly workflow | Периодичность |
 | R-10 | Решение: нужны ли MCP-инструменты управления подключениями для полного пути через MCP | Универсальность MCP |
 | R-11 | Решение: журнал сделок и кнопка закрытия позиции как отдельные поверхности | Шаги 17–18 |
