@@ -109,3 +109,46 @@ fn password_debug_is_masked() {
     assert!(!rendered.contains("secret-password"));
     assert!(rendered.contains("***"));
 }
+
+#[tokio::test]
+async fn universal_conformance_suite() {
+    use desk_core::conformance::{
+        assert_adapter_conformance, assert_debug_redacts_secret, ConformanceConfig,
+    };
+    use desk_core::{BrokerInstrumentRef, CanonicalInstrumentKey, DecimalString, TradingStatus};
+
+    let locked = adapter();
+    let live = adapter();
+    live.set_live_opt_in(true);
+    assert_debug_redacts_secret(&locked, "secret-password");
+
+    let inst = locked.get_instrument("SBER", Some("MOEX")).await.unwrap();
+    let reference = BrokerInstrumentRef {
+        broker_id: BrokerId::Transaq,
+        canonical: CanonicalInstrumentKey::from_instrument(&inst).unwrap(),
+        ticker: inst.ticker.clone(),
+        venue: inst.venue.clone(),
+        broker_symbol: "TQBR:SBER".to_string(),
+        figi: None,
+        instrument_uid: None,
+        lot: inst.lot,
+        price_step: inst.price_step.clone(),
+        currency: inst.currency.clone(),
+        trading_status: TradingStatus::Trading,
+        api_trade_available: true,
+    };
+    let cfg = ConformanceConfig {
+        expected_broker: BrokerId::Transaq,
+        expected_connection: ConnectionId::parse("tx-1").unwrap(),
+        expected_mode: desk_core::AccountMode::Sandbox,
+        sample_ticker: "SBER".to_string(),
+        sample_venue: Some("MOEX".to_string()),
+        own_account: AccountKey::parse("tx-1:transaq:CL01").unwrap(),
+        instrument_ref: reference,
+        valid_price: DecimalString::parse("100.00").unwrap(),
+        off_step_price: None,
+        check_reads: true,
+        check_live_cycle: true,
+    };
+    assert_adapter_conformance(&locked, Some(&live), &cfg).await;
+}

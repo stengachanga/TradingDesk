@@ -1350,6 +1350,27 @@ impl DeskBackend {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let order_type = body
+            .get("orderType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("limit")
+            .trim()
+            .to_ascii_lowercase();
+        if order_type != "limit" && order_type != "market" {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "orderType должен быть limit или market.",
+            )
+            .with_detail("orderType", order_type));
+        }
+        if order_type == "market" && key.broker_id() != BrokerId::Alor {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "Рыночные заявки поддерживаются только для Алора через API.",
+            )
+            .with_detail("orderType", "market")
+            .with_detail("brokerId", key.broker_id().as_str()));
+        }
         let account_id = key.account_id().to_string();
         if key.broker_id() == BrokerId::Quik {
             let _ = token;
@@ -1369,11 +1390,6 @@ impl DeskBackend {
             let _ = token;
             let venue = body.get("venue").and_then(|v| v.as_str());
             let client_order_id = body.get("clientOrderId").and_then(|v| v.as_str());
-            let order_type = body
-                .get("orderType")
-                .and_then(|v| v.as_str())
-                .unwrap_or("limit")
-                .to_ascii_lowercase();
             return self
                 .alor_place(
                     &key,

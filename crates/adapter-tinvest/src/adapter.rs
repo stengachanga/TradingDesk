@@ -598,4 +598,27 @@ mod tests {
         );
         assert_eq!(side_of("sell"), Side::Sell);
     }
+
+    #[test]
+    fn universal_conformance_suite_offline_guards() {
+        use desk_core::conformance::{assert_adapter_conformance, ConformanceConfig};
+
+        let conn = ConnectionId::parse("tinvest-conf").unwrap();
+        let locked = TInvestAdapter::sandbox_connection(conn.clone());
+        let own = AccountKey::new(conn.clone(), BrokerId::TInvest, "acc-1").unwrap();
+        let cfg = ConformanceConfig {
+            expected_broker: BrokerId::TInvest,
+            expected_connection: conn,
+            expected_mode: AccountMode::Sandbox,
+            sample_ticker: "DEMO".to_string(),
+            sample_venue: Some("MOEX".to_string()),
+            own_account: own.clone(),
+            instrument_ref: request(own, BrokerId::TInvest).instrument,
+            valid_price: DecimalString::parse("100.00").unwrap(),
+            off_step_price: None,
+            check_reads: false,
+            check_live_cycle: false,
+        };
+        block_on(assert_adapter_conformance(&locked, None, &cfg));
+    }
 }

@@ -17,6 +17,7 @@ pub struct MockState {
     pub placed: Vec<Value>,
     pub next_order: usize,
     pub jwt_expired_once: bool,
+    pub positions_override: Option<Vec<Value>>,
 }
 
 #[derive(Clone)]
@@ -171,6 +172,9 @@ fn route(
                     );
                 }
                 "positions" => {
+                    if let Some(custom) = &state.positions_override {
+                        return (200, Value::Array(custom.clone()));
+                    }
                     if exchange == "SPBX" {
                         return (
                             200,

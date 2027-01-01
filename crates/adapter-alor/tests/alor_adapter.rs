@@ -336,3 +336,36 @@ async fn connection_refused_is_unavailable() {
         ErrorCode::Unavailable | ErrorCode::Timeout
     ));
 }
+
+#[tokio::test]
+async fn universal_conformance_suite() {
+    use desk_core::conformance::{
+        assert_adapter_conformance, assert_debug_redacts_secret, ConformanceConfig,
+    };
+
+    let mock = start_mock().await;
+    let secret = "alor-refresh-XYZ";
+    let locked = adapter(&mock.base_url, secret);
+    let live = adapter(&mock.base_url, secret);
+    live.set_live_opt_in(true);
+    assert_debug_redacts_secret(&locked, secret);
+
+    let facts = locked
+        .resolve_instrument("SBER", Some("MOEX"))
+        .await
+        .unwrap();
+    let cfg = ConformanceConfig {
+        expected_broker: BrokerId::Alor,
+        expected_connection: ConnectionId::parse("alor-dev").unwrap(),
+        expected_mode: desk_core::AccountMode::Sandbox,
+        sample_ticker: "SBER".to_string(),
+        sample_venue: Some("MOEX".to_string()),
+        own_account: key("MOEX.D12345"),
+        instrument_ref: facts.reference,
+        valid_price: DecimalString::parse("100.00").unwrap(),
+        off_step_price: Some(DecimalString::parse("100.005").unwrap()),
+        check_reads: true,
+        check_live_cycle: true,
+    };
+    assert_adapter_conformance(&locked, Some(&live), &cfg).await;
+}

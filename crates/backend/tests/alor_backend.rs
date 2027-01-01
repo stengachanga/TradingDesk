@@ -287,3 +287,90 @@ async fn all_accounts_merge_covers_three_brokers() {
     assert_eq!(alor_row["snapshot"]["nav"], "149000.25");
     assert_eq!(alor_row["operations"]["status"], "unsupported");
 }
+
+#[tokio::test]
+async fn alor_market_order_succeeds_and_other_brokers_refuse_market_order() {
+    let alor = start_mock().await;
+    let finam = start_finam().await;
+    let b = DeskBackend::in_memory(false);
+    add_alor(&b, "alor-dev", &alor.base_url);
+    b.add_connection(
+        &json!({
+            "connectionId": "finam-demo",
+            "brokerId": "finam",
+            "mode": "sandbox",
+            "token": "finam-secret-XYZ",
+            "endpoint": finam.base_url,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    b.accounts().await.unwrap();
+
+    // Alor market order still requires live opt-in.
+    let err = b
+        .place(&json!({
+            "ticker": "SBER",
+            "qtyLots": 1,
+            "orderType": "market",
+            "accountKey": "alor-dev:alor:MOEX.D12345",
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::LiveDisabled);
+
+    b.set_connection_live(&json!({"connectionId": "alor-dev", "liveEnabled": true}).to_string())
+        .unwrap();
+    b.set_connection_live(
+        &json!({"connectionId": "finam-demo", "liveEnabled": true, "demoAccountId": "A12345"})
+            .to_string(),
+    )
+    .unwrap();
+
+    // Alor market order succeeds.
+    let placed = b
+        .place(&json!({
+            "ticker": "SBER",
+            "side": "sell",
+            "qtyLots": 1,
+            "orderType": "market",
+            "accountKey": "alor-dev:alor:MOEX.D12345",
+            "clientOrderId": "mkt-1",
+        }))
+        .await
+        .unwrap();
+    assert_eq!(placed["brokerId"], "alor");
+    assert!(!placed["orderId"].as_str().unwrap_or("").is_empty());
+    assert!(alor
+        .state()
+        .requests
+        .iter()
+        .any(|r| r.1.ends_with("/orders/actions/market")));
+
+    // Finam explicitly refuses market orders.
+    let err = b
+        .place(&json!({
+            "ticker": "SBER",
+            "qtyLots": 1,
+            "price": "100.00",
+            "orderType": "market",
+            "accountKey": "finam-demo:finam:A12345",
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(finam.state().placed.is_empty());
+
+    // Unknown orderType is refused.
+    let err = b
+        .place(&json!({
+            "ticker": "SBER",
+            "qtyLots": 1,
+            "price": "100.00",
+            "orderType": "stop",
+            "accountKey": "alor-dev:alor:MOEX.D12345",
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+}

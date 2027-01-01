@@ -1,44 +1,13 @@
 import { useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
+import { formatRobotEventDetail, formatRobotEventKind, type RobotLogEvent } from "@/lib/widget-helpers";
 
-type RobotEvent = {
-  at?: string;
-  robotId: string;
-  kind: string;
-  message: string;
-  method?: string;
-  code?: string;
-  ticker?: string;
-  qtyLots?: number | string;
-  dryRun?: boolean;
-  reason?: string;
-};
 
-const KIND_LABEL: Record<string, string> = {
-  start: "старт",
-  preview: "проверка",
-  place: "заявка",
-  cancel: "снятие",
-  reject: "отказ",
-  stop: "остановка",
-};
-
-function eventDetail(event: RobotEvent): string {
-  const parts = [
-    event.method,
-    event.code,
-    event.ticker,
-    event.qtyLots !== undefined ? `${event.qtyLots} лот.` : undefined,
-    event.dryRun === undefined ? undefined : event.dryRun ? "dry-run" : "live",
-    event.reason,
-  ].filter((part): part is string => Boolean(part));
-  return parts.join(" · ");
-}
 
 /** W-robot-log: latest robot events. Empty until a robot has started. */
 export function RobotLog() {
-  const [items, setItems] = useState<RobotEvent[] | null>(null);
+  const [items, setItems] = useState<RobotLogEvent[] | null>(null);
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
 
   async function load() {
@@ -49,7 +18,7 @@ export function RobotLog() {
         setError(extractApiError(data, "Unavailable", "Журнал робота недоступен."));
         return;
       }
-      const body = data as { items?: RobotEvent[] };
+      const body = data as { items?: RobotLogEvent[] };
       setItems(Array.isArray(body.items) ? body.items : []);
       setError(null);
     } catch {
@@ -84,10 +53,10 @@ export function RobotLog() {
           {items.map((event, index) => (
             <li key={`${event.kind}-${index}`} className="border-b border-[var(--color-line)] py-1" data-testid="robot-log-row">
               <span className="font-mono text-[11px] text-[var(--color-muted)]">
-                {event.at ?? ""} {KIND_LABEL[event.kind] ?? event.kind}
+                {event.at ?? ""} {formatRobotEventKind(event.kind)}
               </span>{" "}
               {event.message}
-              {eventDetail(event) ? ` ${eventDetail(event)}` : ""}
+              {formatRobotEventDetail(event) ? ` ${formatRobotEventDetail(event)}` : ""}
             </li>
           ))}
         </ul>

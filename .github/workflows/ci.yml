@@ -62,3 +62,6 @@ jobs:
         working-directory: ui
       - name: UI unit tests (workspaces)
         run: npm run test:ui
+      - name: UI headless E2E (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run test:e2e
