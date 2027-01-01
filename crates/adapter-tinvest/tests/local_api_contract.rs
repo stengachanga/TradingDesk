@@ -2,7 +2,7 @@
 
 #[allow(dead_code)]
 mod feed_handler {
-    include!("../examples/quote_feed_handler.rs");
+    include!("../examples/common/quote_feed_handler.rs");
 }
 
 use std::sync::Arc;

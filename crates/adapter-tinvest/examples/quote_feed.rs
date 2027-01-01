@@ -1,7 +1,7 @@
 //! Loopback quote feed. The browser talks to Vite, which proxies /api here.
 
 mod feed_handler {
-    include!("quote_feed_handler.rs");
+    include!("common/quote_feed_handler.rs");
 }
 
 use std::sync::Arc;
