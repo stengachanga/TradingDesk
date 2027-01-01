@@ -149,13 +149,14 @@ export function brokerLabel(brokerId: string): string {
   }
 }
 
-export type BrokerChoice = "tinvest" | "finam" | "alor" | "transaq";
+export type BrokerChoice = "tinvest" | "finam" | "alor" | "transaq" | "quik";
 
 export const BROKER_CHOICES: Array<{ id: BrokerChoice; label: string }> = [
   { id: "tinvest", label: "T-Invest" },
   { id: "finam", label: "Финам" },
   { id: "alor", label: "Алор" },
   { id: "transaq", label: "TRANSAQ" },
+  { id: "quik", label: "QUIK" },
 ];
 
 /** Alor contour: sandbox = dev/test (apidev.alor.ru), live = production (api.alor.ru). */
@@ -269,12 +270,18 @@ export function buildConnectionRequest(input: ConnectionFormInput): Record<strin
     if (input.hostPort?.trim()) body.endpoint = input.hostPort.trim();
     if (input.dllPath?.trim()) body.dllPath = input.dllPath.trim();
   }
+  if (input.brokerId === "quik") {
+    if (input.clientId?.trim()) body.clientId = input.clientId.trim();
+    if (input.hostPort?.trim()) body.endpoint = input.hostPort.trim();
+    if (input.dllPath?.trim()) body.dllPath = input.dllPath.trim();
+  }
   return body;
 }
 
-/** Active TRANSAQ accountKey for market-data routes. Other brokers keep the T-Invest feed. */
+/** Active TRANSAQ or QUIK accountKey for market-data routes. Other brokers keep the T-Invest feed. */
 export function transaqAccountKey(accountKey?: string | null): string | null {
-  return brokerOfAccountKey(accountKey) === "transaq" ? accountKey!.trim() : null;
+  const broker = brokerOfAccountKey(accountKey);
+  return broker === "transaq" || broker === "quik" ? accountKey!.trim() : null;
 }
 
 /**
