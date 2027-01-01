@@ -104,7 +104,7 @@ flowchart TD
 | L3. Контракт локального API | Маршруты, коды, конверт `ApiError`, подключения, аналитика, роботы | `adapter-tinvest/src/route.rs`, `backend/tests/*_backend.rs`, `backend/src/lib.rs` |
 | L4. Контракт MCP | `initialize`, `tools/list`, dry-run, live, `accountKey`, аналитика | `mcp/src/lib.rs`, `mcp/src/analytics_tests.rs` |
 | L5. UI | Логика виджетов, раскладок, окон, уведомления, счетов | `npm run test:ui` (node --test, без рендеринга компонентов) |
-| L6. UI e2e | Сквозной путь в браузере или Tauri с mock-брокером | Нет |
+| L6. UI e2e | Сквозной путь в браузере с mock-API | `npm run test:e2e` (`scripts/ui-e2e.test.mjs`, headless Chrome CDP) |
 | L7. Живая песочница | T-Invest sandbox и демо-счёт Финама | `scripts/live-check.mjs` (+ `scripts/live-check.test.mjs` на mock) |
 
 ## 5. Матрица регресса
@@ -113,7 +113,7 @@ flowchart TD
 
 | # | Шаг пути | Существующие проверки | Уровень | Приоритет | Пробел |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Первый запуск, live выключен | core `live_trading_is_off_by_default`; engine `connections::default_connection_exists_and_live_is_off`; core `broker::new_connections_and_accounts_start_with_live_off` | L1 | P0 | e2e первого запуска |
+| 1 | Первый запуск, live выключен | core `live_trading_is_off_by_default`; engine `connections::default_connection_exists_and_live_is_off`; `scripts/ui-e2e.test.mjs` | L1, L6 | P0 | — (закрыто R-4) |
 | 2 | Уведомление о рыночных данных | `market-data-notice.test.ts`: первый запуск, скрыто после «Понятно», снова при подключении брокера, ручное открытие и дополнительные окна, недоступное хранилище, русский текст | L5 | P0 | — |
 | 3 | Каталог брокеров | core `broker_catalog_marks_windows_only_adapters`; route `broker_catalog_route_is_read_only`; engine `transaq_connection_follows_the_os`; `widget-helpers.test.ts` (W-broker) | L1, L3, L5 | P1 | — (закрыто R-5) |
 | 4 | Подключение через UI/API | backend `connections_response_has_no_token`; engine `views_never_contain_tokens`, `metadata_persists_without_tokens`; finam_backend/alor_backend/transaq_backend `*_without_token_in_response_or_metadata`; `accounts.test.ts`; `widget-helpers.test.ts` | L1, L3, L5 | P0 | — (закрыто R-5, R-6) |
@@ -237,7 +237,7 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | R-1 | ~~Общий набор соответствия адаптеров на `BrokerAdapter` с mock-брокером; подключить T-Invest, Финам, Алор, TRANSAQ~~ — **сделано** (`desk_core::conformance`) | Закрыто |
 | R-2 | ~~Контрактные тесты локального API с поднятым `quote_feed`: подключения, live, удаление, ошибки~~ — **сделано** (`crates/adapter-tinvest/tests/local_api_contract.rs`) | Закрыто |
 | R-3 | ~~Контрактный тест MCP: все 18 инструментов, схемы, совпадение с HTTP для Финама, Алора, TRANSAQ~~ — **сделано** (`crates/mcp/tests/multi_broker_contract.rs`) | Закрыто |
-| R-4 | UI e2e (например, Playwright против `quote_feed` с mock): путь П1 целиком | Нет e2e и рендеринга компонентов |
+| R-4 | ~~UI e2e (путь П1 целиком)~~ — **сделано** (`scripts/ui-e2e.test.mjs`, zero-dep headless Chrome CDP, в CI на Ubuntu) | Закрыто |
 | R-5 | ~~Тесты `W-broker`, формы `W-connections`, `W-tape`, `W-kill`, `W-robot-log`~~ — **сделано** (`tape.test.ts`, `widget-helpers.test.ts`) | Закрыто |
 | R-6 | ~~Backend-тесты TRANSAQ-подключения и его участия в «Все счета»~~ — **сделано** (`crates/backend/tests/transaq_backend.rs`) | Закрыто |
 | R-7 | ~~Тест рыночной заявки Алора через `orderType: "market"` и явный отказ для остальных брокеров~~ — **сделано** (`alor_backend.rs`) | Закрыто |
