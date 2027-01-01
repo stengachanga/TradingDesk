@@ -533,6 +533,7 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
             "product": "Desk Terminal",
             "connected": ctx.token_configured,
             "tokenConfigured": ctx.token_configured,
+            "adapterNotice": ctx.backend.adapter_notice(),
         })),
         "get_accounts" => ctx.backend.accounts().await,
         "find_instruments" => {

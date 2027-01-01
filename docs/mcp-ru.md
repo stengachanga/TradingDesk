@@ -92,7 +92,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 
 | Tool | Режим | Входные аргументы | Назначение |
 | --- | --- | --- | --- |
-| `get_status` | read | `{}` | Статус терминала: `liveTrading`, `brokerEnv`, `engine`, `product`, `connected`, `tokenConfigured`. |
+| `get_status` | read | `{}` | Статус терминала: `liveTrading`, `brokerEnv`, `engine`, `product`, `connected`, `tokenConfigured`, `adapterNotice`. |
 | `get_accounts` | read | `{}` | Список счетов песочницы `{ items: Account[] }`. |
 | `find_instruments` | read | `{ query?, ticker?, isin?, venue?, kind?, limit? }` | Поиск бумаг. Пустой результат → `{ items: [] }`. Невалидный ISIN → `InvalidFilter`. |
 | `get_instrument` | read | `{ ticker, venue? }` | Полная карточка инструмента (lot, priceStep, currency, ISIN, tradingStatus, вторичный FIGI, `firstCandleAt`). |

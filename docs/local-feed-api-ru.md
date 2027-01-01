@@ -484,14 +484,15 @@ curl -s "http://127.0.0.1:3921/api/instrument?ticker=SBER&venue=MOEX"
 
 ### `GET /api/status` (обновлено в M1/M12)
 
-Дополнительно возвращает булево поле `tokenConfigured` (`true`/`false`), никогда не раскрывая само значение токена:
+Дополнительно возвращает булево поле `tokenConfigured` (`true`/`false`), никогда не раскрывая само значение токена, и `adapterNotice`: строка с `AdapterUnavailable` и причиной, если адаптер недоступен на этой ОС или нет DLL; иначе `null`. `W-status` показывает эту строку.
 
 ```json
 {
   "liveTrading": false,
   "brokerEnv": "sandbox",
   "product": "Desk Terminal",
-  "tokenConfigured": true
+  "tokenConfigured": true,
+  "adapterNotice": "AdapterUnavailable: TRANSAQ — недоступен на этой ОС; QUIK — недоступен на этой ОС"
 }
 ```
 
@@ -590,5 +591,5 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 - `token` — пароль TRANSAQ, хранится в `SecretStore` и никогда не возвращается (fallback: `TRANSAQ_PASSWORD`).
 - `endpoint` — адрес сервера `host:port` (fallback: `TRANSAQ_HOST` и `TRANSAQ_PORT`).
 - `dllPath` — путь к `TXmlConnector.dll` на машине пользователя (fallback: `TRANSAQ_DLL_PATH`). Проприетарная DLL в репозиторий и дистрибутив не входит.
-- На macOS и Linux, а также при отсутствии DLL, подключение и вызовы адаптера возвращают `AdapterUnavailable`. В `GET /api/brokers` статус и причина видны заранее.
+- На macOS и Linux, а также при отсутствии DLL, подключение и вызовы адаптера возвращают `AdapterUnavailable`. В `GET /api/brokers` статус и причина видны заранее: «недоступен на этой ОС» или «нет DLL». T-Invest, Финам и Алор при этом остаются доступны.
 - Режим `mode: "live"` отклоняется (`PermissionDenied`); торговля по умолчанию выключена до `POST /api/connections/live`.

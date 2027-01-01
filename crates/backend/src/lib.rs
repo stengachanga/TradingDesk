@@ -37,6 +37,16 @@ use serde_json::{json, Value};
 
 pub const DEFAULT_CONNECTION_ID: &str = "tinvest-sandbox-default";
 
+fn dll_file_present(env_name: &str, explicit: Option<&str>) -> bool {
+    let path = explicit
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| std::env::var(env_name).ok())
+        .unwrap_or_default();
+    !path.trim().is_empty() && std::path::Path::new(path.trim()).is_file()
+}
+
 pub struct DeskBackend {
     pub manager: ConnectionManager,
     pub journal: OrderJournal,
@@ -200,7 +210,81 @@ impl DeskBackend {
     }
 
     pub fn brokers_json(&self) -> Value {
-        json!({ "items": desk_core::broker_catalog(std::env::consts::OS) })
+        json!({ "items": self.broker_catalog() })
+    }
+
+    pub fn broker_catalog(&self) -> Vec<desk_core::BrokerCatalogItem> {
+        self.broker_catalog_for(std::env::consts::OS)
+    }
+
+    /// P5-4: a Windows catalog without the user's DLL stays honest. Other brokers stay available.
+    pub fn broker_catalog_for(&self, os: &str) -> Vec<desk_core::BrokerCatalogItem> {
+        let mut items = desk_core::broker_catalog(os);
+        if os != "windows" {
+            return items;
+        }
+        for item in &mut items {
+            if item.available
+                && matches!(item.broker_id, BrokerId::Transaq | BrokerId::Quik)
+                && !self.windows_dll_ready(item.broker_id)
+            {
+                item.available = false;
+                item.reason = Some("нет DLL");
+            }
+        }
+        items
+    }
+
+    pub fn adapter_notice(&self) -> Option<String> {
+        let refused: Vec<String> = self
+            .broker_catalog()
+            .into_iter()
+            .filter(|item| !item.available)
+            .map(|item| format!("{} — {}", item.name, item.reason.unwrap_or("недоступен")))
+            .collect();
+        if refused.is_empty() {
+            None
+        } else {
+            Some(format!("AdapterUnavailable: {}", refused.join("; ")))
+        }
+    }
+
+    fn windows_dll_ready(&self, broker: BrokerId) -> bool {
+        let env = match broker {
+            BrokerId::Transaq => desk_adapter_transaq::DLL_ENV,
+            BrokerId::Quik => desk_adapter_quik::DLL_ENV,
+            _ => return true,
+        };
+        if dll_file_present(env, None) {
+            return true;
+        }
+        self.manager.list().iter().any(|view| {
+            view.broker_id == broker
+                && view.dll_path.as_deref().is_some_and(|path| {
+                    let path = path.trim();
+                    !path.is_empty() && std::path::Path::new(path).is_file()
+                })
+        })
+    }
+
+    fn refuse_missing_dll(&self, input: &NewConnection) -> Result<(), ApiError> {
+        if std::env::consts::OS != "windows" {
+            return Ok(());
+        }
+        let broker = input.broker_id.as_deref().unwrap_or("tinvest");
+        let (env, label) = match broker {
+            "transaq" => (desk_adapter_transaq::DLL_ENV, "TXmlConnector.dll"),
+            "quik" => (desk_adapter_quik::DLL_ENV, "TRANS2QUIK.DLL"),
+            _ => return Ok(()),
+        };
+        if dll_file_present(env, input.dll_path.as_deref()) {
+            return Ok(());
+        }
+        Err(
+            ApiError::new(ErrorCode::AdapterUnavailable, format!("нет DLL: {label}"))
+                .with_detail("brokerId", broker)
+                .with_detail("os", "windows"),
+        )
     }
 
     pub fn connections_json(&self) -> Value {
@@ -219,6 +303,7 @@ impl DeskBackend {
             )
             .with_detail("operation", "add_connection")
         })?;
+        self.refuse_missing_dll(&input)?;
         let view = self.manager.add(input)?;
         Ok(json!({ "ok": true, "connection": self.connection_view_json(&view) }))
     }
