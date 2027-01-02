@@ -202,6 +202,7 @@ export function TicketWidget(props: IDockviewPanelProps<WidgetParams>) {
       </div>
       <OrderTicket
         ticker={instrument.ticker}
+        venue={instrument.venue}
         quote={quote}
         liveTrading={ws.liveTrading}
         onOrderPlaced={ws.bumpOrders}

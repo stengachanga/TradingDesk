@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import {
@@ -10,6 +10,7 @@ import {
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
 import { activeAccount, brokerLabel, useAccountState } from "@/lib/accounts";
+import { ccxtVenueMismatch, createLatestRequest, type LatestRequestSequence } from "@/lib/latest-request";
 
 export type OrderSide = "buy" | "sell";
 
@@ -26,6 +27,24 @@ type PreviewResponse = {
   currency?: string | null;
   commission?: string | null;
   commissionNote?: string | null;
+  /** P6-2 crypto dry-run fields (ccxt accounts). */
+  price?: string;
+  crypto?: boolean;
+  ticker?: string;
+  venue?: string;
+  qty?: string;
+  qtyRounded?: string;
+  priceRounded?: string;
+  rounded?: boolean;
+  estimatedFee?: string | null;
+  feeRate?: string | null;
+  feeRole?: string | null;
+  feeCurrency?: string | null;
+  amountStep?: string | null;
+  minAmount?: string | null;
+  minCost?: string | null;
+  checks?: Array<{ code: string; ok: boolean; message: string }>;
+  placementNote?: string | null;
   accountKey?: string | null;
   brokerId?: string | null;
   mode?: string | null;
@@ -41,6 +60,8 @@ type OrderTicketProps = {
   onOrderPlaced?: () => void;
   priceHint?: { price: string; nonce: number } | null;
   qtyHint?: { qtyLots: string; nonce: number } | null;
+  /** Instrument venue; sent as venue for the ccxt crypto dry-run. */
+  venue?: string | null;
 };
 
 type PreviewKey = string;
@@ -73,6 +94,7 @@ export function OrderTicket({
   onOrderPlaced,
   priceHint,
   qtyHint,
+  venue,
 }: OrderTicketProps) {
   const [side, setSide] = useState<OrderSide>("buy");
   const [qtyLots, setQtyLots] = useState("1");
@@ -87,6 +109,7 @@ export function OrderTicket({
   const accountState = useAccountState();
   const account = activeAccount(accountState);
   const accountKey = account?.accountKey ?? null;
+  const crypto = account?.brokerId === "ccxt";
   const [previewBinding, setPreviewBinding] = useState<{
     accountKey?: string | null;
     brokerId?: string | null;
@@ -142,10 +165,12 @@ export function OrderTicket({
   const previewOk =
     result?.ok === true && checkedKey === currentKey && accountKey !== null && bindingMatches;
   const accountLive = account?.liveTrading ?? liveTrading;
-  const canPlace = accountLive && previewOk && !pending;
+  const canPlace = !crypto && accountLive && previewOk && !pending;
   const sideLabel = side === "buy" ? "покупку" : "продажу";
 
-  const placeHint = !accountKey
+  const placeHint = crypto
+    ? "Крипто-заявки ccxt в P6-2 не выставляются: доступен только dry-run лимитной заявки."
+    : !accountKey
     ? "Выберите конкретный счёт в верхней панели: place и cancel требуют accountKey."
     : !accountLive
     ? "«Выставить» недоступно: live песочницы выключен. Нужен quote_feed с TINVEST_SANDBOX_LIVE=1."
@@ -153,7 +178,35 @@ export function OrderTicket({
       ? `«Выставить» станет доступно после успешной проверки «Проверить» для текущих стороны (${side === "buy" ? "покупка" : "продажа"}), лотов и цены.`
       : `«Выставить» отправит лимит на ${sideLabel} в песочницу, не на боевой счёт.`;
 
+  const previewRequests = useRef<LatestRequestSequence | null>(null);
+  if (!previewRequests.current) previewRequests.current = createLatestRequest();
+  const cryptoResultRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const sequence = previewRequests.current!;
+    return () => {
+      sequence.cancel();
+      setPending(false);
+    };
+  }, [ticker, venue, accountKey]);
+
+  useLayoutEffect(() => {
+    if (crypto && result) {
+      cryptoResultRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [crypto, result]);
+
   async function check() {
+    const request = previewRequests.current!.begin();
+    const mismatch = ccxtVenueMismatch(accountKey, ticker, venue);
+    if (mismatch) {
+      setResult(null);
+      setCheckedKey(null);
+      setPreviewBinding(null);
+      setApiError(mismatch);
+      setPending(false);
+      return;
+    }
     setPending(true);
     setPlaced(null);
     setCancelNotice(null);
@@ -163,15 +216,19 @@ export function OrderTicket({
       const response = await fetch("/api/preview", {
         method: "POST",
         headers: { "content-type": "application/json" },
+        signal: request.signal,
         body: JSON.stringify({
           ticker,
           side,
-          qtyLots: Number(qtyLots),
+          ...(crypto
+            ? { qty: qtyLots.trim().replace(",", "."), orderType: "limit", ...(venue ? { venue } : {}) }
+            : { qtyLots: Number(qtyLots) }),
           price: effectivePrice,
           ...(accountKey ? { accountKey } : {}),
         }),
       });
       const body = (await response.json()) as PreviewResponse;
+      if (!request.isCurrent()) return;
       if (!response.ok || isApiErrorBody(body)) {
         setResult(null);
         setCheckedKey(null);
@@ -193,6 +250,7 @@ export function OrderTicket({
         });
       }
     } catch {
+      if (!request.isCurrent()) return;
       setResult(null);
       setCheckedKey(null);
       setApiError({
@@ -202,7 +260,7 @@ export function OrderTicket({
         retryable: true,
       });
     } finally {
-      setPending(false);
+      if (request.isCurrent()) setPending(false);
     }
   }
 
@@ -340,7 +398,10 @@ export function OrderTicket({
 
   return (
     <form
-      className="flex shrink-0 flex-col gap-2 border-t border-[var(--color-line)] px-3 py-2 text-[12px]"
+      className={cn(
+        "flex shrink-0 flex-col border-t border-[var(--color-line)] px-3 text-[12px]",
+        crypto ? "gap-1 py-1" : "gap-2 py-2",
+      )}
       data-account-key={accountKey ?? ""}
       data-testid="order-ticket"
       tabIndex={0}
@@ -409,11 +470,12 @@ export function OrderTicket({
           </div>
         </div>
         <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
-          Лоты
+          {crypto ? "Количество" : "Лоты"}
           <input
             value={qtyLots}
             onChange={(event) => setQtyLots(event.target.value)}
-            inputMode="numeric"
+            inputMode={crypto ? "decimal" : "numeric"}
+            data-testid="ticket-qty"
             className="h-8 w-20 rounded-sm border border-[var(--color-line)] bg-[var(--color-panel)] px-2 font-mono text-[13px] text-[var(--color-text)]"
           />
         </label>
@@ -432,7 +494,7 @@ export function OrderTicket({
           title="Проверить заявку (Enter)"
           className="h-8 rounded-sm bg-[var(--color-panel-2)] px-3 font-medium text-[var(--color-text)] disabled:opacity-50"
         >
-          Проверить
+          {crypto ? "Проверить (dry-run)" : "Проверить"}
         </button>
         <button
           type="button"
@@ -454,15 +516,75 @@ export function OrderTicket({
               : "Выставить продажу"}
         </button>
       </div>
+      {crypto && apiError && (
+        <ErrorBanner
+          error={apiError}
+          onRetry={() => void check()}
+          className="rounded-sm border"
+        />
+      )}
+      {result && crypto && (
+        <div
+          ref={cryptoResultRef}
+          data-testid="ticket-crypto-preview"
+          className="flex shrink-0 flex-col gap-0.5 rounded-sm border border-[var(--color-line)] px-2 py-1 font-mono text-[11px] leading-tight text-[var(--color-muted)]"
+        >
+          <p className={result.ok ? "text-[var(--color-bid)]" : "text-[var(--color-ask)]"}>
+            {result.ok ? "Dry-run прошёл" : "Dry-run не прошёл"}: {result.ticker ?? ticker} ·{" "}
+            {result.venue ?? venue ?? ""} · {side === "buy" ? "покупка" : "продажа"}
+            <span className="text-[var(--color-muted)]"> · заявка не отправлена</span>
+          </p>
+          <p>
+            Количество {result.qtyRounded || "—"}
+            {result.qty && result.qtyRounded && result.qty !== result.qtyRounded ? " (введено " + result.qty + ")" : ""}
+            , цена {result.priceRounded || "—"}
+            {result.price && result.priceRounded && result.price !== result.priceRounded ? " (введено " + result.price + ")" : ""}
+            , сумма {result.notional ?? "—"} {result.currency ?? ""}
+          </p>
+          <p>
+            {result.estimatedFee
+              ? "Комиссия (" + (result.feeRole ?? "maker") + " " + (result.feeRate ?? "—") + "): " + result.estimatedFee + " " + (result.feeCurrency ?? result.currency ?? "")
+              : (result.commissionNote ?? "Комиссия неизвестна.")}
+            {result.amountStep ? " · шаг кол-ва " + result.amountStep : ""}
+            {result.priceStep ? " · шаг цены " + result.priceStep : ""}
+            {result.minCost ? " · мин. сумма " + result.minCost : ""}
+          </p>
+          {(result.checks ?? []).filter((c) => !c.ok).map((c) => (
+            <p key={c.code} className="text-[var(--color-ask)]">✗ {c.message}</p>
+          ))}
+          <details data-testid="ticket-crypto-checks">
+            <summary className="cursor-pointer">
+              Проверки: {(result.checks ?? []).filter((c) => c.ok).length} из {(result.checks ?? []).length} пройдено
+            </summary>
+            <ul className="flex flex-col">
+              {(result.checks ?? []).filter((c) => c.ok).map((c) => (
+                <li key={c.code}>✓ {c.message}</li>
+              ))}
+            </ul>
+            <p>Заявка не отправлена. {result.placementNote ?? ""}</p>
+          </details>
+        </div>
+      )}
+      {crypto && (
+        <p
+          data-testid="ticket-crypto-note"
+          className={result ? "sr-only" : "text-[11px] leading-snug text-[var(--color-muted)]"}
+        >
+          Крипто-счёт ccxt: {ticker}
+          {venue ? " · " + venue : ""}. Только лимитная заявка, количество дробное.
+          «Проверить (dry-run)» сверяет шаг количества и цены, минимальное количество и
+          сумму и оценивает комиссию. Выставление и снятие крипто-заявок выключены.
+        </p>
+      )}
       <p
         id="place-hint"
-        className="text-[11px] leading-snug text-[var(--color-muted)]"
+        className={crypto && result ? "sr-only" : "text-[11px] leading-snug text-[var(--color-muted)]"}
       >
         {placeHint}
       </p>
       <ul
         data-testid="ticket-hotkeys"
-        className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[var(--color-muted)]"
+        className={crypto && result ? "hidden" : "flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[var(--color-muted)]"}
       >
         {TICKET_HOTKEYS.map((row) => (
           <li key={row.action} className="flex items-center gap-1">
@@ -481,7 +603,7 @@ export function OrderTicket({
           {cancelNotice}
         </p>
       )}
-      {apiError && (
+      {apiError && !crypto && (
         <ErrorBanner
           error={apiError}
           onRetry={() => void check()}
@@ -493,7 +615,7 @@ export function OrderTicket({
           {placed}
         </p>
       )}
-      {result && (
+      {result && !crypto && (
         <p className="font-mono text-[11px] leading-snug text-[var(--color-muted)]">
           {(result.issues ?? []).length > 0
             ? result

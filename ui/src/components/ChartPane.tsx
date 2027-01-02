@@ -24,6 +24,7 @@ import {
 } from "@/lib/chart-scale";
 import { instrumentLabel, type WatchlistRow } from "@/lib/watchlist";
 import { transaqAccountKey, useAccountState } from "@/lib/accounts";
+import { ccxtVenueMismatch } from "@/lib/latest-request";
 import { cn } from "@/lib/utils";
 
 const INTERVALS = ["1m", "5m", "1h", "D"] as const;
@@ -91,6 +92,13 @@ export function ChartPane({
     const controller = new AbortController();
     setPhase("loading");
     setError(null);
+    const mismatch = ccxtVenueMismatch(accounts.activeKey, instrument.ticker, instrument.venue);
+    if (mismatch) {
+      setBars([]);
+      setPhase("error");
+      setError(mismatch);
+      return () => controller.abort();
+    }
     const params = new URLSearchParams({
       ticker: instrument.ticker,
       interval,
@@ -103,6 +111,7 @@ export function ChartPane({
         const body = (await response.json()) as {
           items?: CandleBar[];
         };
+        if (controller.signal.aborted) return;
         if (!response.ok || isApiErrorBody(body)) {
           setBars([]);
           setPhase("error");
@@ -120,6 +129,7 @@ export function ChartPane({
         setPhase(items.length === 0 ? "empty" : "ready");
       })
       .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
         setBars([]);
         setPhase("error");
@@ -136,6 +146,10 @@ export function ChartPane({
 
   useEffect(() => {
     const controller = new AbortController();
+    setFirstCandleAt(null);
+    if (ccxtVenueMismatch(accounts.activeKey, instrument.ticker, instrument.venue)) {
+      return () => controller.abort();
+    }
     const params = new URLSearchParams({
       ticker: instrument.ticker,
       venue: instrument.venue,
@@ -145,6 +159,7 @@ export function ChartPane({
     fetch(`/api/instrument?${params}`, { signal: controller.signal })
       .then(async (response) => {
         const body = (await response.json()) as { firstCandleAt?: string | null };
+        if (controller.signal.aborted) return;
         if (!response.ok || isApiErrorBody(body)) {
           setFirstCandleAt(null);
           return;
@@ -152,6 +167,7 @@ export function ChartPane({
         setFirstCandleAt(body.firstCandleAt ?? null);
       })
       .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
         setFirstCandleAt(null);
       });
@@ -380,6 +396,7 @@ export function ChartPane({
       {showTicket && (
       <OrderTicket
         ticker={instrument.ticker}
+        venue={instrument.venue}
         quote={quote}
         liveTrading={liveTrading}
         onOrderPlaced={onOrderPlaced}

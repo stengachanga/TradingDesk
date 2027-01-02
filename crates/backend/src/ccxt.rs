@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use desk_adapter_ccxt::{
-    CcxtAdapter, CCXT_BRIDGE_URL_ENV, CCXT_DEFAULT_BRIDGE_URL, CCXT_DEFAULT_EXCHANGE,
+    preview_crypto_limit, CcxtAdapter, CCXT_BRIDGE_URL_ENV, CCXT_DEFAULT_BRIDGE_URL,
+    CCXT_DEFAULT_EXCHANGE,
 };
 use desk_core::{
     AccountKey, AccountProvider, ApiError, BrokerId, CandleInterval, CanonicalInstrumentKey,
-    ErrorCode, MarketDataProvider,
+    ErrorCode, MarketDataProvider, Side,
 };
 use serde_json::{json, Value};
 
@@ -92,12 +93,14 @@ impl DeskBackend {
         } else {
             ErrorCode::AdapterUnavailable
         };
-        ApiError::new(
-            code,
-            "Адаптер ccxt в срезе P6-1 работает только на чтение рыночных данных; портфель и ордера запланированы в P6-2.",
-        )
-        .with_detail("brokerId", "ccxt")
-        .with_detail("operation", op)
+        let message = if live_gate {
+            "P6-2: выставление, снятие и изменение крипто-заявок ccxt выключены, в том числе на testnet и mainnet; доступен только dry-run лимитной заявки (preview_order)."
+        } else {
+            "Портфель, список заявок и изменение заявок для счёта ccxt пока недоступны; dry-run лимитной заявки доступен через preview_order (P6-2)."
+        };
+        ApiError::new(code, message)
+            .with_detail("brokerId", "ccxt")
+            .with_detail("operation", op)
     }
 
     /// Resolve a ccxt adapter when `accountKey` points at a ccxt connection.
@@ -228,4 +231,103 @@ fn iso_to_unix(value: &str) -> i64 {
         .map(|dt| dt.timestamp())
         .or_else(|_| value.parse::<i64>())
         .unwrap_or(0)
+}
+
+/// P6-2: market orders on ccxt accounts are explicitly unsupported (limit only).
+pub(crate) fn ccxt_market_unsupported() -> ApiError {
+    ApiError::new(
+        ErrorCode::Unsupported,
+        "Рыночные заявки для крипто-счетов ccxt не поддерживаются: в P6-2 доступны только лимитные заявки (dry-run).",
+    )
+    .with_detail("brokerId", "ccxt")
+    .with_detail("orderType", "market")
+}
+
+fn decimal_text(value: Option<&Value>) -> Option<String> {
+    match value {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+impl DeskBackend {
+    /// P6-2: dry-run of a crypto limit order. Validates and rounds quantity and price
+    /// against the ccxt market rules (amount/price step, min/max amount, min/max cost)
+    /// and estimates the fee from the market maker rate. Nothing is sent to an exchange.
+    pub(crate) async fn ccxt_preview(
+        &self,
+        account_key: &AccountKey,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        body: &Value,
+    ) -> Result<Value, ApiError> {
+        let adapter = self.ccxt_adapter(account_key.connection_id().as_str())?;
+        if account_key.account_id() != adapter.venue() {
+            return Err(ApiError::new(
+                ErrorCode::AccountMismatch,
+                "accountKey принадлежит другой бирже ccxt.",
+            )
+            .with_detail("operation", "preview_order"));
+        }
+        // Fractional quantity: "qty" (preferred) or "qtyLots" as a decimal string/number.
+        let qty = decimal_text(body.get("qty"))
+            .or_else(|| decimal_text(body.get("qtyLots")))
+            .unwrap_or_default();
+        let price = decimal_text(body.get("price")).unwrap_or_default();
+        let rules = adapter.market_rules(ticker, venue).await?;
+        let preview = preview_crypto_limit(&rules, side, &qty, &price);
+        let binding = self.manager.binding(account_key)?;
+        let issues: Vec<Value> = preview
+            .checks
+            .iter()
+            .filter(|c| !c.ok)
+            .map(|c| json!({ "code": c.code, "message": c.message }))
+            .collect();
+        let checks: Vec<Value> = preview
+            .checks
+            .iter()
+            .map(|c| json!({ "code": c.code, "ok": c.ok, "message": c.message }))
+            .collect();
+        Ok(json!({
+            "ok": preview.ok,
+            "dryRun": true,
+            "side": side,
+            "orderType": "limit",
+            "ticker": rules.symbol,
+            "venue": adapter.venue(),
+            "canonicalKey": format!("tv:{}@{}", rules.symbol, adapter.venue()),
+            "qty": preview.qty,
+            "qtyRounded": preview.qty_rounded,
+            "price": preview.price,
+            "priceRounded": preview.price_rounded,
+            "rounded": preview.rounded,
+            "notional": preview.notional,
+            "estimatedFee": preview.estimated_fee,
+            "feeRate": preview.fee_rate,
+            "feeRole": preview.fee_role,
+            "feeCurrency": preview.fee_currency,
+            "commission": preview.estimated_fee,
+            "commissionNote": if preview.estimated_fee.is_some() {
+                "Оценка по ставке maker рынка ccxt; фактическая комиссия биржи может отличаться."
+            } else {
+                "Биржа не сообщила ставку комиссии."
+            },
+            "amountStep": rules.amount_step.map(|d| d.normalize().to_string()),
+            "priceStep": rules.price_step.map(|d| d.normalize().to_string()),
+            "minAmount": rules.min_amount.map(|d| d.normalize().to_string()),
+            "minCost": rules.min_cost.map(|d| d.normalize().to_string()),
+            "base": rules.base,
+            "currency": rules.quote,
+            "lot": 1,
+            "checks": checks,
+            "issues": issues,
+            "placementNote": "P6-2: выставление и снятие крипто-заявок выключены (LiveDisabled), включая testnet и mainnet.",
+            "accountKey": account_key.to_canonical_string(),
+            "brokerId": binding.broker_id,
+            "mode": binding.mode,
+            "liveTrading": false,
+        }))
+    }
 }

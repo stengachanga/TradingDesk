@@ -98,7 +98,24 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
             "name": format!("Bitcoin / Tether ({venue})"),
             "quote": "USDT",
             "priceStep": "0.01",
-            "active": true
+            "active": true,
+            "rules": {
+                "symbol": "BTC/USDT",
+                "venue": "BINANCE",
+                "base": "BTC",
+                "quote": "USDT",
+                "active": true,
+                "amountStep": "0.0001",
+                "priceStep": "0.01",
+                "minAmount": "0.0001",
+                "maxAmount": "9000",
+                "minPrice": "0.01",
+                "maxPrice": null,
+                "minCost": "5",
+                "maxCost": null,
+                "taker": "0.001",
+                "maker": "0.0008"
+            }
         }),
         json!({
             "symbol": "ETH/USDT",

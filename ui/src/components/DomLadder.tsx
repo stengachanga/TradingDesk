@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { activeAccount, transaqAccountKey, useAccountState } from "@/lib/accounts";
+import { ccxtVenueMismatch } from "@/lib/latest-request";
 import type { ApiErrorEnvelope } from "@/lib/errors";
 import { extractApiError, isApiErrorBody } from "@/lib/errors";
 import {
@@ -50,15 +51,25 @@ export function DomLadder({ ticker, venue }: Props) {
     let disposed = false;
     let fetching = false;
     let timer: number | null = null;
+    let sequence = 0;
+    let controller: AbortController | null = null;
+    const mismatch = ccxtVenueMismatch(accountKey, ticker, venue);
 
     const load = async () => {
+      controller?.abort();
+      const current = ++sequence;
+      controller = new AbortController();
       fetching = true;
-      const result = await fetchOrderBook(
-        ticker,
-        venue,
-        depth,
-        transaqAccountKey(accountKey),
-      );
+      const result = mismatch
+        ? { error: mismatch }
+        : await fetchOrderBook(
+            ticker,
+            venue,
+            depth,
+            transaqAccountKey(accountKey),
+            controller.signal,
+          );
+      if (disposed || current !== sequence) return;
       fetching = false;
       if (disposed) return;
       if ("error" in result) {
@@ -72,6 +83,7 @@ export function DomLadder({ ticker, venue }: Props) {
     };
 
     const onFrame = (event: Event) => {
+      if (mismatch || disposed) return;
       const message = event as MessageEvent<string>;
       const parsed = parseOrderBookSnapshot(JSON.parse(message.data));
       if (!parsed) return;
@@ -97,6 +109,7 @@ export function DomLadder({ ticker, venue }: Props) {
     window.addEventListener("desk-orderbook", onFrame);
     return () => {
       disposed = true;
+      controller?.abort();
       if (timer !== null) window.clearTimeout(timer);
       window.removeEventListener("desk-orderbook", onFrame);
     };

@@ -103,7 +103,7 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 | `get_positions` | read | `{ accountId? }` | Открытые позиции счёта песочницы. |
 | `get_portfolio` | read | `{ accountId? }` | Сводка портфеля: оценка, доходность, деньги и позиции. |
 | `get_orders` | read | `{ accountId?, status?, ticker? }` | Снимок заявок блоттера с фильтрами по счёту, статусу и тикеру. |
-| `preview_order` | read | `{ ticker, side?, type?, qtyLots, price }` | Локальная проверка лимитной заявки (лот, шаг цены, сумма) без отправки брокеру. |
+| `preview_order` | read | `{ ticker, side?, type?, qtyLots?, qty?, venue?, accountKey?, price }` | Локальная проверка лимитной заявки (лот, шаг цены, сумма) без отправки брокеру. Для счёта ccxt — dry-run дробной лимитной заявки по правилам рынка (P6-2). |
 | `place_order` | dry-run / opt-in live | `{ ticker, side?, type?, qtyLots, price, dryRun? }` | По умолчанию `dryRun: true` (preview). При `dryRun: false` требует `TINVEST_SANDBOX_LIVE=1`. |
 | `cancel_order` | dry-run / opt-in live | `{ orderId, dryRun? }` | По умолчанию `dryRun: true`. При `dryRun: false` требует `TINVEST_SANDBOX_LIVE=1`. |
 
@@ -242,5 +242,6 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 
 - При передаче `accountKey` подключения `ccxt` (например `ccxt-bin:ccxt:BINANCE`) инструменты `find_instruments`, `get_instrument`, `get_quote`, `get_orderbook` и `get_candles` маршрутизируются в `desk-adapter-ccxt` через локальный read-only мост `scripts/ccxt-bridge.mjs`.
 - Пара `BTC/USDT` имеет `venue = "BINANCE"` (или другой биржи ccxt) и канонический ключ `tv:BTC/USDT@BINANCE` без склейки с MOEX.
-- `get_portfolio`, `list_orders`, `preview_order` и `modify_order` с `dryRun=true` для счёта `ccxt` возвращают `AdapterUnavailable`, а `place_order`, `cancel_order` и `modify_order` — `LiveDisabled` (P6-2).
+- `get_portfolio` и `get_orders` для счёта `ccxt` возвращают `AdapterUnavailable`, а `place_order`, `cancel_order` и `modify_order` — `LiveDisabled`.
+- **P6-2:** `preview_order` для счёта `ccxt` выполняет dry-run лимитной заявки. Дробное количество передаётся в `qty` (или в `qtyLots` как десятичная строка/число), например `{ "accountKey": "ccxt-bin:ccxt:BINANCE", "ticker": "BTC/USDT", "venue": "BINANCE", "side": "buy", "qty": "0.0015", "price": "10000.00" }`. Ответ совпадает с `POST /api/preview`: округлённые количество и цена, сумма, оценка комиссии maker и список проверок (`checks`, `issues`). Рыночная заявка (`type: "market"`) для счёта ccxt возвращает `Unsupported`. Выставление и снятие на testnet и mainnet в этом срезе невозможны.
 - Поиск ранжирует результаты (точный символ, затем пары с базовым активом из запроса: `BTC/USDT`, `BTC/USD`, `BTC/USDC`), `get_instrument` ищет рынок по точному символу, площадка инструмента берётся из подключения.

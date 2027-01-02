@@ -6,6 +6,7 @@ import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/er
 import type { WatchlistRow } from "@/lib/watchlist";
 import { searchDropdownPosition, type SearchDropdownPosition } from "@/lib/search-dropdown";
 import { brokerOfAccountKey, transaqAccountKey, useAccountState } from "@/lib/accounts";
+import { createLatestRequest, type LatestRequestSequence } from "@/lib/latest-request";
 
 export type SearchInstrumentItem = {
   ticker: string;
@@ -131,10 +132,25 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
     };
   }, [open]);
 
+  const searchRequests = useRef<LatestRequestSequence | null>(null);
+  if (!searchRequests.current) searchRequests.current = createLatestRequest();
+
+  useEffect(() => {
+    const sequence = searchRequests.current!;
+    return () => {
+      sequence.cancel();
+      setResults(null);
+      setError(null);
+      setLoading(false);
+    };
+  }, [accounts.activeKey]);
+
   async function runSearch(rawQuery: string) {
     const trimmed = rawQuery.trim();
+    const request = searchRequests.current!.begin();
     setDismissed(false);
     if (!trimmed) {
+      setLoading(false);
       setResults(null);
       setError(null);
       return;
@@ -145,10 +161,11 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
       const params = new URLSearchParams({ q: trimmed, limit: "20" });
       const transaqKey = transaqAccountKey(accounts.activeKey);
       if (transaqKey) params.set("accountKey", transaqKey);
-      const response = await fetch(`/api/instruments/search?${params}`);
+      const response = await fetch(`/api/instruments/search?${params}`, { signal: request.signal });
       const body = (await response.json()) as {
         items?: SearchInstrumentItem[];
       };
+      if (!request.isCurrent()) return;
       if (!response.ok || isApiErrorBody(body)) {
         setError(
           extractApiError(
@@ -162,6 +179,7 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
         setResults(body.items ?? []);
       }
     } catch {
+      if (!request.isCurrent()) return;
       setError({
         isError: true,
         code: "Unavailable",
@@ -170,11 +188,13 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
       });
       setResults(null);
     } finally {
-      setLoading(false);
+      if (request.isCurrent()) setLoading(false);
     }
   }
 
   function clear() {
+    searchRequests.current!.cancel();
+    setLoading(false);
     setQuery("");
     setResults(null);
     setError(null);

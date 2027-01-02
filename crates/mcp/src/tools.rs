@@ -207,17 +207,20 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "preview_order",
-            "description": "Locally validate a limit order (lot size, price step, notional) without touching the broker order book.",
+            "description": "Locally validate a limit order (lot size, price step, notional) without touching the broker order book. For ccxt crypto accounts (P6-2): dry-run of a fractional limit order against exchange rules (amount/price step, min amount, min cost) with notional and estimated maker fee; market orders are Unsupported.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "ticker": { "type": "string" },
                     "side": { "type": "string", "enum": ["buy", "sell"], "default": "buy" },
                     "type": { "type": "string", "enum": ["limit"], "default": "limit" },
-                    "qtyLots": { "type": "integer", "minimum": 1 },
+                    "qtyLots": { "type": ["integer", "number", "string"], "description": "Lots for brokers; for ccxt accounts a fractional quantity is accepted." },
+                    "qty": { "type": ["string", "number"], "description": "P6-2: fractional crypto quantity for ccxt accounts, e.g. 0.0015. Takes precedence over qtyLots." },
+                    "venue": { "type": "string" },
+                    "accountKey": { "type": "string" },
                     "price": { "type": "string", "description": "Decimal price string, e.g. \"273.97\"." }
                 },
-                "required": ["ticker", "qtyLots", "price"],
+                "required": ["ticker", "price"],
                 "additionalProperties": false
             }
         }),
@@ -443,7 +446,11 @@ struct PreviewOrderArgs {
     side: Side,
     #[serde(rename = "type", default = "default_limit_type")]
     order_type: String,
-    qty_lots: u32,
+    #[serde(default)]
+    qty_lots: Option<Value>,
+    /// P6-2: fractional crypto quantity (ccxt), decimal string or number.
+    #[serde(default)]
+    qty: Option<Value>,
     price: String,
 }
 
@@ -929,7 +936,13 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         }
         "preview_order" => {
             let parsed: PreviewOrderArgs = parse_args(args.clone(), "preview_order")?;
-            let _ = (&parsed.ticker, parsed.side, parsed.qty_lots, &parsed.price);
+            let _ = (
+                &parsed.ticker,
+                parsed.side,
+                &parsed.qty_lots,
+                &parsed.qty,
+                &parsed.price,
+            );
             if !parsed.order_type.eq_ignore_ascii_case("limit") {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,

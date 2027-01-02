@@ -46,7 +46,24 @@ async fn start_simple_mock_ccxt() -> (String, oneshot::Sender<()>) {
                                     "name": "Bitcoin / Tether (BINANCE)",
                                     "quote": "USDT",
                                     "priceStep": "0.01",
-                                    "active": true
+                                    "active": true,
+                                    "rules": {
+                                        "symbol": "BTC/USDT",
+                                        "venue": "BINANCE",
+                                        "base": "BTC",
+                                        "quote": "USDT",
+                                        "active": true,
+                                        "amountStep": "0.0001",
+                                        "priceStep": "0.01",
+                                        "minAmount": "0.0001",
+                                        "maxAmount": "9000",
+                                        "minPrice": "0.01",
+                                        "maxPrice": null,
+                                        "minCost": "5",
+                                        "maxCost": null,
+                                        "taker": "0.001",
+                                        "maker": "0.0008"
+                                    }
                                 }
                             }))
                         } else if target.contains("/ticker") {
@@ -232,8 +249,10 @@ async fn ccxt_preview_modify_and_modify_are_refused_without_reaching_tinvest() {
         "price": "10000.00"
     });
 
-    let preview = backend.preview(&body).await.unwrap_err();
-    assert_eq!(preview.code, ErrorCode::AdapterUnavailable);
+    // P6-2: preview is a crypto dry-run and no longer refused.
+    let preview = backend.preview(&body).await.unwrap();
+    assert_eq!(preview["dryRun"], true);
+    assert_eq!(preview["brokerId"], "ccxt");
 
     // Same honest read-only refusal as preview_order (previously fell through to T-Invest).
     let preview_modify = backend.preview_modify(&body).await.unwrap_err();
@@ -278,4 +297,122 @@ async fn ccxt_preview_modify_and_modify_are_refused_without_reaching_tinvest() {
             .map(String::as_str),
         Some("modify_order")
     );
+}
+
+async fn ccxt_backend_with_mock() -> (DeskBackend, oneshot::Sender<()>) {
+    let (mock_url, shutdown) = start_simple_mock_ccxt().await;
+    let backend = DeskBackend::in_memory(false);
+    backend
+        .manager
+        .add(NewConnection {
+            connection_id: "ccxt-bin".into(),
+            broker_id: Some("ccxt".into()),
+            mode: Some("sandbox".into()),
+            label: Some("Binance".into()),
+            token: None,
+            client_id: Some("binance".into()),
+            endpoint: Some(mock_url),
+            auth_endpoint: None,
+            dll_path: None,
+        })
+        .unwrap();
+    (backend, shutdown)
+}
+
+#[tokio::test]
+async fn ccxt_limit_dry_run_validates_rounds_and_estimates_fee() {
+    let (backend, _shutdown) = ccxt_backend_with_mock().await;
+    // Fictional prices only.
+    let ok = backend
+        .preview(&json!({
+            "accountKey": "ccxt-bin:ccxt:BINANCE",
+            "ticker": "BTC/USDT",
+            "venue": "BINANCE",
+            "side": "buy",
+            "qty": "0.00155",
+            "price": "10000.005"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(ok["dryRun"], true);
+    assert_eq!(ok["orderType"], "limit");
+    assert_eq!(ok["qtyRounded"], "0.0015");
+    assert_eq!(ok["priceRounded"], "10000");
+    assert_eq!(ok["notional"], "15");
+    assert_eq!(ok["estimatedFee"], "0.012");
+    assert_eq!(ok["feeRole"], "maker");
+    assert_eq!(ok["liveTrading"], false);
+    assert!(ok["placementNote"]
+        .as_str()
+        .unwrap()
+        .contains("LiveDisabled"));
+    assert!(ok["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["ok"] == true));
+
+    let small = backend
+        .preview(&json!({
+            "accountKey": "ccxt-bin:ccxt:BINANCE",
+            "ticker": "BTC/USDT",
+            "side": "buy",
+            "qtyLots": "0.0002",
+            "price": "10000"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(small["ok"], false, "{small}");
+    let issues = small["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|c| c["code"] == "MinCost"), "{small}");
+    assert!(issues
+        .iter()
+        .any(|c| c["message"].as_str().unwrap().contains("минимальной")));
+
+    let market = backend
+        .preview(&json!({
+            "accountKey": "ccxt-bin:ccxt:BINANCE",
+            "ticker": "BTC/USDT",
+            "side": "buy",
+            "qty": "0.0015",
+            "price": "10000",
+            "orderType": "market"
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(market.code, ErrorCode::Unsupported);
+    assert!(market.message.contains("лимит"), "{}", market.message);
+}
+
+#[tokio::test]
+async fn ccxt_place_and_cancel_stay_live_disabled() {
+    let (backend, _shutdown) = ccxt_backend_with_mock().await;
+    let body = json!({
+        "accountKey": "ccxt-bin:ccxt:BINANCE",
+        "ticker": "BTC/USDT",
+        "venue": "BINANCE",
+        "side": "buy",
+        "qtyLots": 1,
+        "price": "10000.00",
+        "orderId": "ord-1",
+        "dryRun": false
+    });
+    let place = backend.place(&body).await.unwrap_err();
+    assert_eq!(place.code, ErrorCode::LiveDisabled);
+    assert!(place.message.contains("dry-run"), "{}", place.message);
+    let cancel = backend.cancel(&body, &|_| {}, &|_| None).await.unwrap_err();
+    assert_eq!(cancel.code, ErrorCode::LiveDisabled);
+    let market = backend
+        .place(&json!({
+            "accountKey": "ccxt-bin:ccxt:BINANCE",
+            "ticker": "BTC/USDT",
+            "side": "buy",
+            "qtyLots": 1,
+            "price": "10000.00",
+            "orderType": "market"
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(market.code, ErrorCode::Unsupported);
 }

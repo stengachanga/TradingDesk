@@ -230,3 +230,64 @@ async fn get_instrument_uses_exact_market_lookup() {
     let err = adapter.get_instrument("DOGE/USDT", None).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
 }
+
+#[tokio::test]
+async fn p6_2_market_rules_come_from_bridge_market_endpoint() {
+    let mock = start_mock_ccxt().await;
+    let adapter = CcxtAdapter::new(
+        ConnectionId::parse("ccxt-binance").unwrap(),
+        "binance",
+        Some(&mock.base_url),
+    )
+    .unwrap();
+    let rules = adapter
+        .market_rules("BTC/USDT", Some("BINANCE"))
+        .await
+        .unwrap();
+    assert_eq!(rules.symbol, "BTC/USDT");
+    assert_eq!(
+        rules
+            .amount_step
+            .map(|d| d.normalize().to_string())
+            .as_deref(),
+        Some("0.0001")
+    );
+    assert_eq!(
+        rules
+            .price_step
+            .map(|d| d.normalize().to_string())
+            .as_deref(),
+        Some("0.01")
+    );
+    assert_eq!(
+        rules.min_cost.map(|d| d.normalize().to_string()).as_deref(),
+        Some("5")
+    );
+    assert_eq!(
+        rules.maker.map(|d| d.normalize().to_string()).as_deref(),
+        Some("0.0008")
+    );
+    assert!(rules.active);
+
+    let missing = adapter
+        .market_rules("DOGE/USDT", Some("BINANCE"))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+    assert!(
+        missing.message.contains("не найдена"),
+        "{}",
+        missing.message
+    );
+
+    let foreign = adapter
+        .market_rules("BTC/USDT", Some("KRAKEN"))
+        .await
+        .unwrap_err();
+    assert_eq!(foreign.code, ErrorCode::NotFound);
+    assert!(
+        foreign.message.contains("не относится"),
+        "{}",
+        foreign.message
+    );
+}
