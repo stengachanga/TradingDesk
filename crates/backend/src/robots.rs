@@ -284,6 +284,12 @@ impl DeskBackend {
                 .list_operations(key)
                 .await;
         }
+        if key.broker_id() == BrokerId::Ccxt {
+            return self
+                .ccxt_adapter(key.connection_id().as_str())?
+                .list_operations(key)
+                .await;
+        }
         if key.broker_id() == BrokerId::Quik {
             return self
                 .quik_adapter(key.connection_id().as_str())?

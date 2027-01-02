@@ -257,3 +257,18 @@ node scripts/live-check.mjs   # только вручную, в торговые
 7. ~~docs/plan-ru.md: устаревший статус acd4105~~ — обновлено.
 8. ~~README писал «14 tools» у MCP~~ — обновлено до 18 tools.
 9. ~~docs/plan-ru.md §5 говорил «позже TRANSAQ»~~ — обновлено (P5-2 сделан).
+
+
+### Срез P6-1 — адаптер `ccxt` (read-only криптоданные)
+
+| Проверка | Где проверяется | Ожидаемый результат |
+| --- | --- | --- |
+| Conformance suite `desk-adapter-ccxt` | `crates/adapter-ccxt/tests/ccxt_adapter.rs` | `assert_adapter_conformance` зелёный на локальном mock-мосте (вымышленные цены) |
+| Изоляция ключа `tv:BTC/USDT@BINANCE` от MOEX и других бирж | `desk-core`, `desk-adapter-ccxt`, `desk-backend`, `ui/src/lib/accounts.test.ts` | `tv:BTC/USDT@BINANCE != tv:BTC/USDT@MOEX`; `venue: "MOEX"` даёт `NotFound`; `clientId: "MOEX"` даёт `InvalidArgument` |
+| Read-only безопасность P6-1 | `crates/adapter-ccxt`, `crates/backend/tests/ccxt_backend.rs` | `set_live(true)`, `place`, `cancel` дают `LiveDisabled`; `portfolio`, `orders` — `AdapterUnavailable` |
+| Недоступный локальный мост | `crates/adapter-ccxt/tests/ccxt_adapter.rs` | Чёткий `AdapterUnavailable` с подсказкой запуска `scripts/ccxt-bridge.mjs` |
+| UI `W-connections`, `W-search`, `W-watch` | `ui/src/lib/accounts.test.ts`, `widget-helpers.test.ts`, `npm run build:ui` | Выбор «Крипта (ccxt)», передача `accountKey` в поиск/график/стакан/карточку, отображение `BTC/USDT · BINANCE` |
+| Ранжированный поиск моста ccxt | `scripts/ccxt-bridge.test.mjs` (`npm run test:ui`) | `BTC` с `limit=20` на Kraken-подобном списке рынков возвращает `BTC/USDT` первым; точный символ выше пар базового актива |
+| Карточка по точному символу и чужой `venue` моста | `crates/adapter-ccxt/tests/ccxt_adapter.rs` | `get_instrument` находит `BTC/USDT` независимо от порядка поиска; строка с `venue: "MOEX"` отбрасывается |
+| Изменение заявки на счёте ccxt | `crates/backend/tests/ccxt_backend.rs` | `preview_modify` → `AdapterUnavailable`, `modify` → `LiveDisabled`, без обращения к T-Invest |
+| Bid/ask ccxt в `W-watch` и BBO графика | `ui/src/lib/ccxt-quotes.test.ts`, `GET /api/quote` | При активном счёте ccxt строки вочлиста и выбранный инструмент получают bid/ask опросом `/api/quote` раз в 3 с (не больше 20 инструментов), результат попадает в общую карту котировок |

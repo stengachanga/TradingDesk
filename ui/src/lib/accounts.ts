@@ -144,12 +144,14 @@ export function brokerLabel(brokerId: string): string {
       return "TRANSAQ";
     case "quik":
       return "QUIK";
+    case "ccxt":
+      return "Крипта (ccxt)";
     default:
       return brokerId;
   }
 }
 
-export type BrokerChoice = "tinvest" | "finam" | "alor" | "transaq" | "quik";
+export type BrokerChoice = "tinvest" | "finam" | "alor" | "transaq" | "quik" | "ccxt";
 
 export const BROKER_CHOICES: Array<{ id: BrokerChoice; label: string }> = [
   { id: "tinvest", label: "T-Invest" },
@@ -157,6 +159,7 @@ export const BROKER_CHOICES: Array<{ id: BrokerChoice; label: string }> = [
   { id: "alor", label: "Алор" },
   { id: "transaq", label: "TRANSAQ" },
   { id: "quik", label: "QUIK" },
+  { id: "ccxt", label: "Крипта (ccxt)" },
 ];
 
 /** Alor contour: sandbox = dev/test (apidev.alor.ru), live = production (api.alor.ru). */
@@ -275,13 +278,19 @@ export function buildConnectionRequest(input: ConnectionFormInput): Record<strin
     if (input.hostPort?.trim()) body.endpoint = input.hostPort.trim();
     if (input.dllPath?.trim()) body.dllPath = input.dllPath.trim();
   }
+  if (input.brokerId === "ccxt") {
+    if (input.clientId?.trim()) body.clientId = input.clientId.trim().toLowerCase();
+    if (input.endpoint?.trim()) body.endpoint = input.endpoint.trim();
+  }
   return body;
 }
 
-/** Active TRANSAQ or QUIK accountKey for market-data routes. Other brokers keep the T-Invest feed. */
+/** Active TRANSAQ, QUIK or ccxt accountKey for market-data routes. Other brokers keep the T-Invest feed. */
 export function transaqAccountKey(accountKey?: string | null): string | null {
   const broker = brokerOfAccountKey(accountKey);
-  return broker === "transaq" || broker === "quik" ? accountKey!.trim() : null;
+  return broker === "transaq" || broker === "quik" || broker === "ccxt"
+    ? accountKey!.trim()
+    : null;
 }
 
 /**

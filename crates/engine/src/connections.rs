@@ -205,6 +205,16 @@ fn apply_live(
     enabled: bool,
     demo_account_id: Option<&str>,
 ) -> Result<(), ApiError> {
+    if item.broker_id == BrokerId::Ccxt {
+        if enabled {
+            return Err(ApiError::new(
+                ErrorCode::LiveDisabled,
+                "Адаптер ccxt в срезе P6-1 работает только на чтение рыночных данных; ордера запланированы в P6-2.",
+            )
+            .with_detail("brokerId", "ccxt"));
+        }
+        return guard.set_connection_live_opt_in(&item.connection_id, false);
+    }
     if item.broker_id != BrokerId::Finam {
         return guard.set_connection_live_opt_in(&item.connection_id, enabled);
     }
@@ -460,6 +470,21 @@ impl ConnectionManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        if broker == BrokerId::Ccxt {
+            if let Some(ex) = &client_id {
+                let lower = ex.to_ascii_lowercase();
+                let valid = (2..=12).contains(&lower.len())
+                    && lower
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+                if !valid || matches!(lower.as_str(), "moex" | "spbx" | "tqbr") {
+                    return Err(invalid(
+                        "Для ccxt укажите биржу (2–12 латинских букв/цифр, например binance, bybit, okx, kraken; не MOEX/SPBX).",
+                    )
+                    .with_detail("field", "clientId"));
+                }
+            }
+        }
         let dll_path = input
             .dll_path
             .as_deref()

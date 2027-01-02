@@ -184,6 +184,7 @@ pub enum InstrumentKind {
     Future,
     Option,
     Currency,
+    Crypto,
     Metal,
     Index,
     Other,

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/adapter-alor", "crates/adapter-quik", "crates/adapter-transaq", "crates/analytics", "crates/core", "crates/engine", "crates/backend", "crates/adapter-tinvest", "crates/adapter-finam", "crates/mcp", "crates/robots", "apps/desktop"]
-default-members = ["crates/adapter-alor", "crates/adapter-quik", "crates/adapter-transaq", "crates/analytics", "crates/core", "crates/engine", "crates/backend", "crates/adapter-tinvest", "crates/adapter-finam", "crates/mcp", "crates/robots", "apps/desktop"]
+members = ["crates/adapter-alor", "crates/adapter-ccxt", "crates/adapter-quik", "crates/adapter-transaq", "crates/analytics", "crates/core", "crates/engine", "crates/backend", "crates/adapter-tinvest", "crates/adapter-finam", "crates/mcp", "crates/robots", "apps/desktop"]
+default-members = ["crates/adapter-alor", "crates/adapter-ccxt", "crates/adapter-quik", "crates/adapter-transaq", "crates/analytics", "crates/core", "crates/engine", "crates/backend", "crates/adapter-tinvest", "crates/adapter-finam", "crates/mcp", "crates/robots", "apps/desktop"]
 
 [workspace.package]
 version = "0.1.0"

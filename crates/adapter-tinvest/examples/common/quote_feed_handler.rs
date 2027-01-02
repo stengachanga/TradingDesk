@@ -208,6 +208,20 @@ pub(crate) async fn handle(
             )
             .await
         }
+        FeedRoute::Quote {
+            ticker,
+            venue,
+            account_key,
+        } => {
+            write_quote(
+                &mut socket,
+                &backend,
+                &ticker,
+                venue.as_deref(),
+                account_key.as_deref(),
+            )
+            .await
+        }
         FeedRoute::Instrument {
             ticker,
             venue,
@@ -415,6 +429,17 @@ async fn write_candles(
             .with_detail("operation", "get_candles");
         return write_api_error(socket, &err).await;
     }
+    match backend.ccxt_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend.ccxt_candles(&adapter, ticker, venue, interval).await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match backend.quik_market_route(account_key).await {
         Ok(Some(adapter)) => {
             return respond(
@@ -460,6 +485,19 @@ async fn write_orderbook(
     depth: i32,
     account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
+    match backend.ccxt_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend
+                    .ccxt_orderbook(&adapter, ticker, venue, depth)
+                    .await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match backend.quik_market_route(account_key).await {
         Ok(Some(adapter)) => {
             return respond(
@@ -510,6 +548,36 @@ async fn write_orderbook(
     }
 }
 
+/// P6-1 review: unary BBO quote. Only ccxt accounts are served here; the T-Invest
+/// watchlist keeps using the SSE hub.
+async fn write_quote(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    ticker: &str,
+    venue: Option<&str>,
+    account_key: Option<&str>,
+) -> Result<(), std::io::Error> {
+    if ticker.trim().is_empty() {
+        let err = ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер для котировки.")
+            .with_detail("operation", "get_quote");
+        return write_api_error(socket, &err).await;
+    }
+    match backend.ccxt_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            respond(socket, backend.ccxt_quote(&adapter, ticker, venue).await).await
+        }
+        Err(err) => write_api_error(socket, &err).await,
+        Ok(None) => {
+            let err = ApiError::new(
+                ErrorCode::InvalidArgument,
+                "GET /api/quote обслуживает только accountKey подключения ccxt; котировки T-Invest приходят потоком /api/hub/stream.",
+            )
+            .with_detail("operation", "get_quote");
+            write_api_error(socket, &err).await
+        }
+    }
+}
+
 async fn write_instrument(
     socket: &mut tokio::net::TcpStream,
     backend: &DeskBackend,
@@ -517,6 +585,17 @@ async fn write_instrument(
     venue: Option<&str>,
     account_key: Option<&str>,
 ) -> Result<(), std::io::Error> {
+    match backend.ccxt_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            return respond(
+                socket,
+                backend.ccxt_instrument(&adapter, ticker, venue).await,
+            )
+            .await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match backend.quik_market_route(account_key).await {
         Ok(Some(adapter)) => {
             return respond(
@@ -583,6 +662,14 @@ async fn write_instrument_search(
         account_key,
     } = request;
     let account_key = account_key.as_deref();
+    match backend.ccxt_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            let q = query.clone().or(ticker.clone()).unwrap_or_default();
+            return respond(socket, backend.ccxt_search(&adapter, &q, limit).await).await;
+        }
+        Err(err) => return write_api_error(socket, &err).await,
+        Ok(None) => {}
+    }
     match backend.quik_market_route(account_key).await {
         Ok(Some(adapter)) => {
             let q = query.clone().or(ticker.clone()).unwrap_or_default();

@@ -610,3 +610,17 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 
 - `POST /api/orders/modify/preview` — локальная проверка по правилам брокера-исполнителя (лот, шаг цены, `qtyLots >= filledQtyLots`, поддержка `modify_orders`). Ничего не отправляет на биржу; работает и при выключенном live. Для Финама возвращает `{ ok: false, modifySupported: false, issues: [{ code: "Unsupported", ... }] }`.
 - `POST /api/orders/modify` — требует `accountKey`, `orderId`, `ticker`, `side`, `qtyLots`, `price`, проверяет привязку `previewAccountKey`/`previewBrokerId`/`previewMode`, live-замок (`LiveDisabled` при выключенном live), гонки состояния (`AlreadyFilled` / `Rejected`) и частичное исполнение (`qtyLots < filledQtyLots`). Возвращает `{ ok: true, dryRun: false, orderId, previousOrderId, accountKey, brokerId, status, lotsRequested, lotsExecuted }`. Для Финама возвращает HTTP 501 `Unsupported`.
+
+
+## Подключение `ccxt` (P6-1, read-only)
+
+- `POST /api/connections` принимает `brokerId: "ccxt"`, `mode: "sandbox"`, необязательный `clientId` (биржа ccxt: `binance`, `bybit`, `okx`, `kraken`, по умолчанию `binance`; `MOEX`/`SPBX` запрещены) и необязательный `endpoint` (URL локального моста, по умолчанию `http://127.0.0.1:3931`). Токен не требуется.
+- `GET /api/accounts` возвращает read-only счёт `<connectionId>:ccxt:<VENUE>` (`liveTrading: false`, `readOnly: true`).
+- При передаче `accountKey=<connectionId>:ccxt:<VENUE>` маршруты `/api/instruments/search`, `/api/instrument`, `/api/orderbook`, `/api/candles` и `/api/quote` обслуживаются адаптером `desk-adapter-ccxt` через локальный мост `node scripts/ccxt-bridge.mjs` (использует публичные unauthenticated методы `ccxt` (MIT), установленного пользователем отдельно).
+- Канонический ключ криптопары — `tv:BTC/USDT@BINANCE`; с `MOEX` он не склеивается (`venue=MOEX` возвращает `NotFound`).
+- Поиск `/api/instruments/search` ранжирует выдачу моста: сначала точный символ, затем пары, у которых базовый актив равен запросу (`BTC` → `BTC/USDT`, `BTC/USD`, `BTC/USDC`, затем другие котируемые активы), затем остальные совпадения; обрезка по `limit` выполняется после ранжирования. Поэтому `BTC` с `limit=20` на Kraken возвращает `BTC/USDT`.
+- Карточка `/api/instrument` берёт рынок по точному символу через `GET /v1/exchanges/<биржа>/market?symbol=...` моста и не зависит от порядка и лимита поиска.
+- Площадка инструмента всегда берётся из подключения ccxt; строка моста с чужим `venue` (например `MOEX`) отбрасывается.
+- `GET /api/quote?ticker=BTC/USDT&venue=BINANCE&accountKey=<connectionId>:ccxt:<VENUE>` — одиночный (unary) запрос BBO через `get_quote` ccxt. Без `accountKey` подключения ccxt возвращает `InvalidArgument`: котировки T-Invest по-прежнему идут потоком `/api/hub/stream`.
+- Когда активен счёт ccxt, UI раз в 3 с опрашивает `/api/quote` для строк вочлиста на этой бирже и выбранных инструментов (не больше 20 за цикл, циклы не перекрываются) и подмешивает bid/ask в ту же карту котировок, которую читают `W-watch` и BBO графика. Опрос останавливается при смене активного счёта или закрытии окна.
+- `/api/portfolio`, `/api/orders`, `/api/preview` и `/api/orders/modify/preview` возвращают `AdapterUnavailable`, а `/api/place`, `/api/cancel`, `/api/orders/modify` и `set_live(true)` — `LiveDisabled` (запланировано в P6-2). Запросы изменения заявки для счёта ccxt не уходят в T-Invest.

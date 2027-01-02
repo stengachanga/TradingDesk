@@ -612,6 +612,18 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
             };
             if let Some(adapter) = ctx
                 .backend
+                .ccxt_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                let q = parsed
+                    .query
+                    .clone()
+                    .or(parsed.ticker.clone())
+                    .unwrap_or_default();
+                return ctx.backend.ccxt_search(&adapter, &q, parsed.limit).await;
+            }
+            if let Some(adapter) = ctx
+                .backend
                 .quik_market_route(parsed.account_key.as_deref())
                 .await?
             {
@@ -649,6 +661,16 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
             let parsed: TickerVenueArgs = parse_args(args, "get_instrument")?;
             if let Some(adapter) = ctx
                 .backend
+                .ccxt_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                return ctx
+                    .backend
+                    .ccxt_instrument(&adapter, &parsed.ticker, parsed.venue.as_deref())
+                    .await;
+            }
+            if let Some(adapter) = ctx
+                .backend
                 .quik_market_route(parsed.account_key.as_deref())
                 .await?
             {
@@ -677,6 +699,16 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         }
         "get_quote" => {
             let parsed: TickerVenueArgs = parse_args(args, "get_quote")?;
+            if let Some(adapter) = ctx
+                .backend
+                .ccxt_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                return ctx
+                    .backend
+                    .ccxt_quote(&adapter, &parsed.ticker, parsed.venue.as_deref())
+                    .await;
+            }
             if let Some(adapter) = ctx
                 .backend
                 .quik_market_route(parsed.account_key.as_deref())
@@ -710,6 +742,21 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                     format!("Глубина стакана должна быть от 1 до {MAX_ORDERBOOK_DEPTH}."),
                 )
                 .with_detail("field", "depth"));
+            }
+            if let Some(adapter) = ctx
+                .backend
+                .ccxt_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                return ctx
+                    .backend
+                    .ccxt_orderbook(
+                        &adapter,
+                        &parsed.ticker,
+                        parsed.venue.as_deref(),
+                        parsed.depth,
+                    )
+                    .await;
             }
             if let Some(adapter) = ctx
                 .backend
@@ -753,6 +800,21 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                     "Не указан тикер для свечей.",
                 )
                 .with_detail("field", "ticker"));
+            }
+            if let Some(adapter) = ctx
+                .backend
+                .ccxt_market_route(parsed.account_key.as_deref())
+                .await?
+            {
+                return ctx
+                    .backend
+                    .ccxt_candles(
+                        &adapter,
+                        &parsed.ticker,
+                        parsed.venue.as_deref(),
+                        &parsed.interval,
+                    )
+                    .await;
             }
             if let Some(adapter) = ctx
                 .backend

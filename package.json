@@ -8,7 +8,7 @@
     "build:ui": "npm run build --prefix ui",
     "check:licenses": "node scripts/check-npm-licenses.mjs",
     "test:e2e": "node --test --test-timeout=120000 scripts/ui-e2e.test.mjs",
-    "test:ui": "node --test ui/src/workspace/workspace.test.ts ui/src/workspace/windows.test.ts ui/src/lib/accounts.test.ts ui/src/lib/market-data-notice.test.ts ui/src/lib/analytics.test.ts ui/src/lib/hotkeys.test.ts ui/src/lib/scalper.test.ts ui/src/lib/talib-align.test.ts ui/src/lib/orderbook.test.ts ui/src/plugins/registry.test.ts ui/src/lib/chart-scale.test.ts ui/src/lib/robot-config.test.ts ui/src/lib/tape.test.ts ui/src/lib/widget-helpers.test.ts ui/src/lib/trade-journal.test.ts ui/src/lib/close-position.test.ts scripts/live-check.test.mjs"
+    "test:ui": "node --test ui/src/workspace/workspace.test.ts ui/src/workspace/windows.test.ts ui/src/lib/accounts.test.ts ui/src/lib/market-data-notice.test.ts ui/src/lib/analytics.test.ts ui/src/lib/hotkeys.test.ts ui/src/lib/scalper.test.ts ui/src/lib/talib-align.test.ts ui/src/lib/orderbook.test.ts ui/src/plugins/registry.test.ts ui/src/lib/chart-scale.test.ts ui/src/lib/robot-config.test.ts ui/src/lib/tape.test.ts ui/src/lib/widget-helpers.test.ts ui/src/lib/trade-journal.test.ts ui/src/lib/close-position.test.ts scripts/live-check.test.mjs ui/src/lib/ccxt-quotes.test.ts scripts/ccxt-bridge.test.mjs ui/src/lib/search-dropdown.test.ts"
   },
   "devDependencies": {
     "@fission-ai/openspec": "^2.3.0"

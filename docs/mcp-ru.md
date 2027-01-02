@@ -236,3 +236,11 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
   - **Алор:** нативный `PUT /commandapi/warptrans/TRADE/v2/client/orders/actions/limit/{orderId}` (сервер снимает старую заявку и создаёт новую).
   - **TRANSAQ:** нативная XML-команда `<command id="moveorder">` (`transactionid`, `price`, `moveflag`, `quantity`).
   - **Финам:** в Finam Trade API v1 (`OrdersService`) нет нативного метода изменения заявки — возвращается явная ошибка `Unsupported` (HTTP 501) без неатомарного cancel+replace.
+
+
+## Крипторыночные данные через `ccxt` (P6-1)
+
+- При передаче `accountKey` подключения `ccxt` (например `ccxt-bin:ccxt:BINANCE`) инструменты `find_instruments`, `get_instrument`, `get_quote`, `get_orderbook` и `get_candles` маршрутизируются в `desk-adapter-ccxt` через локальный read-only мост `scripts/ccxt-bridge.mjs`.
+- Пара `BTC/USDT` имеет `venue = "BINANCE"` (или другой биржи ccxt) и канонический ключ `tv:BTC/USDT@BINANCE` без склейки с MOEX.
+- `get_portfolio`, `list_orders`, `preview_order` и `modify_order` с `dryRun=true` для счёта `ccxt` возвращают `AdapterUnavailable`, а `place_order`, `cancel_order` и `modify_order` — `LiveDisabled` (P6-2).
+- Поиск ранжирует результаты (точный символ, затем пары с базовым активом из запроса: `BTC/USDT`, `BTC/USD`, `BTC/USDC`), `get_instrument` ищет рынок по точному символу, площадка инструмента берётся из подключения.

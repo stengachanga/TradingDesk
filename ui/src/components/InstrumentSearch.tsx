@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Search, Plus, X } from "lucide-react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import type { WatchlistRow } from "@/lib/watchlist";
-import { transaqAccountKey, useAccountState } from "@/lib/accounts";
+import { searchDropdownPosition, type SearchDropdownPosition } from "@/lib/search-dropdown";
+import { brokerOfAccountKey, transaqAccountKey, useAccountState } from "@/lib/accounts";
 
 export type SearchInstrumentItem = {
   ticker: string;
@@ -34,6 +36,8 @@ function kindLabel(kind: string): string {
       return "опцион";
     case "currency":
       return "валюта";
+    case "crypto":
+      return "крипто";
     default:
       return kind;
   }
@@ -45,9 +49,91 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
   const [results, setResults] = useState<SearchInstrumentItem[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<SearchDropdownPosition | null>(null);
+  const open = !dismissed && (results !== null || error !== null);
+
+  // Dock panels clip their content (the default search panel is only ~92 px high),
+  // so results are rendered in a portal above neighbouring panels.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!open || !root) {
+      setPosition(null);
+      return;
+    }
+    const doc = root.ownerDocument;
+    const win = doc.defaultView ?? window;
+    const update = () => {
+      const form = root.querySelector("form") ?? root;
+      const rect = root.getBoundingClientRect();
+      const formRect = form.getBoundingClientRect();
+      const next = searchDropdownPosition(
+        {
+          left: rect.left,
+          top: rect.top,
+          bottom: formRect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
+        win.innerWidth,
+        win.innerHeight,
+      );
+      setPosition((prev) =>
+        prev === next ||
+        (prev && next &&
+          prev.left === next.left &&
+          prev.top === next.top &&
+          prev.bottom === next.bottom &&
+          prev.width === next.width &&
+          prev.maxHeight === next.maxHeight)
+          ? prev
+          : next,
+      );
+    };
+    update();
+    win.addEventListener("resize", update);
+    doc.addEventListener("scroll", update, true);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    // Dock resizing moves ancestor panels; hidden tabs change their container style.
+    const mutations = new MutationObserver(update);
+    for (let el: HTMLElement | null = root; el; el = el.parentElement) {
+      observer?.observe(el);
+      mutations.observe(el, { attributes: true, attributeFilter: ["style", "class"] });
+    }
+    return () => {
+      win.removeEventListener("resize", update);
+      doc.removeEventListener("scroll", update, true);
+      observer?.disconnect();
+      mutations.disconnect();
+    };
+  }, [open]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!open || !root) return;
+    const doc = root.ownerDocument;
+    const inside = (target: EventTarget | null) =>
+      target instanceof (doc.defaultView ?? window).Node &&
+      (root.contains(target as Node) || Boolean(dropdownRef.current?.contains(target as Node)));
+    const onPointerDown = (event: Event) => {
+      if (!inside(event.target)) setDismissed(true);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDismissed(true);
+    };
+    doc.addEventListener("pointerdown", onPointerDown, true);
+    doc.addEventListener("keydown", onKeyDown);
+    return () => {
+      doc.removeEventListener("pointerdown", onPointerDown, true);
+      doc.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
 
   async function runSearch(rawQuery: string) {
     const trimmed = rawQuery.trim();
+    setDismissed(false);
     if (!trimmed) {
       setResults(null);
       setError(null);
@@ -95,7 +181,14 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
   }
 
   return (
-    <div className="border-b border-[var(--color-line)] bg-[var(--color-panel)]">
+    <div
+      ref={rootRef}
+      className="shrink-0 border-b border-[var(--color-line)] bg-[var(--color-panel)]"
+      onClick={() => {
+        if (dismissed && (results !== null || error !== null)) setDismissed(false);
+      }}
+      onFocus={() => setDismissed(false)}
+    >
       <form
         className="flex items-center gap-1.5 px-2.5 py-2"
         onSubmit={(event) => {
@@ -112,7 +205,7 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Тикер, имя, ISIN…"
+            placeholder={brokerOfAccountKey(accounts.activeKey) === "ccxt" ? "Криптопара (BTC/USDT, ETH/USDT…)" : "Тикер, имя, ISIN…"}
             aria-label="Поиск инструмента"
             className="h-7 w-full rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] pl-7 pr-6 text-[11px] text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:outline-none"
           />
@@ -136,16 +229,31 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
         </button>
       </form>
 
-      {error && (
-        <ErrorBanner
-          error={error}
-          onRetry={() => void runSearch(query)}
-        />
-      )}
-
-      {results !== null && (
-        <div className="max-h-44 overflow-auto border-t border-[var(--color-line)] bg-[var(--color-bg)]/60">
-          {results.length === 0 ? (
+      {open && position && rootRef.current
+        ? createPortal(
+            <div
+              ref={dropdownRef}
+              data-testid="instrument-search-results"
+              role="region"
+              aria-label="Результаты поиска инструментов"
+              className="fixed z-40 overflow-auto border border-[var(--color-line)] bg-[var(--color-panel)] shadow-2xl"
+              style={{
+                left: position.left,
+                top: position.top,
+                bottom: position.bottom,
+                width: position.width,
+                maxHeight: position.maxHeight,
+              }}
+            >
+              {error && (
+                <ErrorBanner
+                  error={error}
+                  onRetry={() => void runSearch(query)}
+                />
+              )}
+              {results !== null && (
+                <>
+                  {results.length === 0 ? (
             <p className="px-3 py-2 text-[11px] text-[var(--color-muted)]">
               Ничего не найдено
             </p>
@@ -187,9 +295,13 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
                 </li>
               ))}
             </ul>
-          )}
-        </div>
-      )}
+                  )}
+                </>
+              )}
+            </div>,
+            rootRef.current.ownerDocument.body,
+          )
+        : null}
     </div>
   );
 }

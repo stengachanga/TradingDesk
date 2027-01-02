@@ -523,6 +523,15 @@ impl DeskBackend {
                         "message": "QUIK пока не подключён.",
                     }));
                 }
+                BrokerId::Ccxt => {
+                    sources.push(json!({
+                        "accountKey": key_str,
+                        "brokerId": "ccxt",
+                        "source": "ccxt",
+                        "status": "unsupported",
+                        "message": "ccxt в P6-1 работает только на чтение рыночных данных (ордера и сделки запланированы в P6-2).",
+                    }));
+                }
             }
 
             // Fallback/supplement: capture any filled orders from the current orders snapshot.
