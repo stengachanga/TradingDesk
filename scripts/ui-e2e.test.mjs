@@ -251,6 +251,17 @@ function startMockAppServer() {
           apiTradeAvailable: true,
         });
       }
+      if (pathname === "/api/instruments/search" && url.searchParams.get("q") === "BTC") {
+        return sendJson(200, {
+          items: ["BTC/USDT", "BTC/USD", "BTC/USDC", "BTC/EUR", "BTC/GBP", "BTC/JPY", "BTC/CHF", "BTC/AUD", "AAVE/BTC"].map((ticker) => ({
+            ticker,
+            venue: "KRAKEN",
+            name: "Demo crypto " + ticker,
+            kind: "crypto",
+            lot: 1,
+          })),
+        });
+      }
       if (pathname === "/api/instruments/search") {
         return sendJson(200, {
           items: [
@@ -647,6 +658,43 @@ describe("R-4 UI headless E2E (Persona P1)", () => {
       );
       const ack = await cdp.evalJs(`localStorage.getItem('tradingdesk.marketDataNotice.v1')`);
       assert.equal(ack, "acknowledged");
+
+      // Search results are shown above neighbouring dock panels even when W-search is short.
+      await cdp.waitFor("Boolean(document.querySelector('input[aria-label=\"Поиск инструмента\"]'))", "instrument search input");
+      await cdp.evalJs(`(() => { const input = document.querySelector('input[aria-label="Поиск инструмента"]'); input.focus(); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(input, 'BTC'); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await cdp.evalJs(`document.querySelector('input[aria-label="Поиск инструмента"]').closest('form').requestSubmit()`);
+      await cdp.waitFor("Boolean(document.querySelector('[data-testid=\"instrument-search-results\"] li button'))", "search results dropdown");
+      const dropdown = await cdp.evalJs(`(() => {
+        const panel = document.querySelector('[data-testid="instrument-search-results"]');
+        const rect = panel.getBoundingClientRect();
+        const buttons = [...panel.querySelectorAll('li button')];
+        const visible = buttons.slice(0, 3).every((button) => {
+          const r = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return Boolean(hit && button.contains(hit));
+        });
+        return {
+          visible,
+          first: buttons[0]?.textContent,
+          count: buttons.length,
+          inViewport: rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth,
+          scrollable: panel.scrollHeight > panel.clientHeight && getComputedStyle(panel).overflowY === 'auto',
+        };
+      })()`);
+      assert.equal(dropdown.visible, true, "first search results are not covered by other panels");
+      assert.match(dropdown.first, /BTC\/USDT/);
+      assert.equal(dropdown.count, 9);
+      assert.equal(dropdown.inViewport, true, "search results stay inside the viewport");
+      assert.equal(dropdown.scrollable, true, "long search results scroll");
+      if (process.env.SEARCH_SHOT_PATH) {
+        await cdp.send("Page.enable");
+        const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+        mkdirSync(path.dirname(process.env.SEARCH_SHOT_PATH), { recursive: true });
+        writeFileSync(process.env.SEARCH_SHOT_PATH, Buffer.from(shot.data, "base64"));
+      }
+      await cdp.evalJs(`document.querySelector('[data-testid="instrument-search-results"] li button').click()`);
+      await cdp.waitFor("!document.querySelector('[data-testid=\"instrument-search-results\"]') && document.body.textContent.includes('BTC/USDT')", "selecting a search result adds the instrument and closes the dropdown");
+      await cdp.evalJs(`document.activeElement?.blur()`);
 
       // 3. Order ticket is rendered; with live OFF, Place button is disabled
       await cdp.waitFor(
