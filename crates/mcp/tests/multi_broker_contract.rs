@@ -38,7 +38,7 @@ async fn mcp_call(ctx: &McpContext, name: &str, arguments: Value) -> (bool, Valu
 #[test]
 fn all_18_mcp_tools_have_valid_object_schemas_and_safe_defaults() {
     let defs = tool_definitions();
-    assert_eq!(defs.len(), 20);
+    assert_eq!(defs.len(), 21);
 
     let expected = [
         "get_status",

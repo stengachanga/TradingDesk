@@ -6,6 +6,7 @@
 //! orders. Tokens never leave the SecretStore except to call the broker.
 
 pub mod analytics;
+pub mod backtest;
 mod ccxt;
 mod quik;
 pub mod quote_hub;
@@ -69,6 +70,8 @@ pub struct DeskBackend {
     ccxt: Mutex<HashMap<String, (String, Arc<CcxtAdapter>)>>,
     /// Local SQLite WAL analytics history (V2-6), same desk.sqlite as the order journal.
     pub analytics: analytics::AnalyticsService,
+    /// Deterministic historical backtest manager (P6-3, read-only).
+    pub backtest: backtest::BacktestManager,
     /// Isolated robot processes (P4-1). Shared by the feed after `bind_robot_engine`.
     pub robots: Arc<desk_robots::RobotHost>,
     /// Average entry prices rebuilt from account operations for the `maxLoss` check.
@@ -149,6 +152,7 @@ impl DeskBackend {
             quik: Mutex::new(HashMap::new()),
             ccxt: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::open_default(),
+            backtest: backtest::BacktestManager::new(),
             robots: Arc::new(desk_robots::RobotHost::new()),
             robot_costs: Mutex::new(HashMap::new()),
         }
@@ -167,6 +171,7 @@ impl DeskBackend {
             quik: Mutex::new(HashMap::new()),
             ccxt: Mutex::new(HashMap::new()),
             analytics: analytics::AnalyticsService::memory(),
+            backtest: backtest::BacktestManager::new(),
             robots: Arc::new(desk_robots::RobotHost::new()),
             robot_costs: Mutex::new(HashMap::new()),
         }

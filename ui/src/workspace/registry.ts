@@ -28,6 +28,7 @@ export const WIDGET_IDS = [
   "W-robot-config",
   "W-kill",
   "W-robot-log",
+  "W-backtest",
 ] as const;
 
 export type WidgetId = (typeof WIDGET_IDS)[number];
@@ -261,6 +262,15 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetMeta> = {
     allowMultiple: true,
     minWidth: 240,
     minHeight: 120,
+  },
+  "W-backtest": {
+    id: "W-backtest",
+    title: "Бэктест",
+    description: "Проверка стратегий на исторических свечах (без реальных заявок)",
+    symbolAware: true,
+    allowMultiple: true,
+    minWidth: 360,
+    minHeight: 240,
   },
 };
 

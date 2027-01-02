@@ -639,3 +639,10 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 `GET /v1/exchanges/<биржа>/capabilities` локального моста возвращает `{ "exchange": "kraken", "venue": "KRAKEN", "sandboxTrading": false }`. Мост не использует ключи и не обращается к бирже для этой проверки. Тот же флаг `sandboxTrading` (true/false) есть в ответах `/v1/exchanges/<биржа>/markets` и `/market` (а также внутри `market`), в счетах ccxt `GET /api/accounts` и в ответе dry-run `POST /api/preview`. Флаг не зависит от наличия ключей. Если мост недоступен или это старая версия моста, backend возвращает `sandboxTrading: null`, а список счетов остаётся доступным.
 
 В ccxt 4.6.0 `sandboxTrading: true` у `binance`, `bybit` и `okx`, `false` у `kraken` (полный список — в README). При `false` в `W-ticket` и `W-connections` показывается «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run», кнопка выставления неактивна, dry-run работает; backend отклоняет выставление с `Unsupported` (при выключенном live opt-in по-прежнему `LiveDisabled`).
+
+## Бэктест стратегий (P6-3, read-only)
+
+- `GET /api/backtest/strategies` — каталог встроенных стратегий (`sma_cross`, `rsi_reversion`, `buy_and_hold`, `limit_grid`, `robot_ipc`) и их параметров.
+- `POST /api/backtest/run` — запускает детерминированный бэктест на фоновом потоке (`spawn_blocking`). Поддерживает источники `source: "adapter"` (свечи любого подключённого адаптера), `"csv"` (OHLCV CSV до 8 МиБ) и `"bars"`. При `sync: true` возвращает готовый результат сразу; иначе возвращает `{ jobId, status: "running", totalBars }`. Никогда не выставляет реальных заявок.
+- `GET /api/backtest/status?jobId=<id>` — прогресс (`progressPct`, `barsProcessed`, `totalBars`) или итоговый результат (`metrics`, `equityCurve`, `trades`, `exports.tradesCsv`, `exports.equityCsv`, `disclaimer`).
+- `POST /api/backtest/cancel` — кооперативно отменяет запущенный расчёт по `{ jobId }`.

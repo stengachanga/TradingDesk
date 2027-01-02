@@ -147,7 +147,7 @@ async fn tools_list_includes_four_read_only_analytics_tools() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 21);
     for name in ANALYTICS_TOOLS {
         let tool = tools
             .iter()
@@ -161,7 +161,7 @@ async fn tools_list_includes_four_read_only_analytics_tools() {
         }
         assert!(tool["description"].as_str().unwrap().contains("Read-only"));
     }
-    assert_eq!(tool_definitions().len(), 20);
+    assert_eq!(tool_definitions().len(), 21);
 }
 
 #[tokio::test]

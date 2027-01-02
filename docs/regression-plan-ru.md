@@ -303,3 +303,13 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | Флаг `sandboxTrading` моста | `scripts/ccxt-bridge.test.mjs` | Без ключей: Binance, Bybit, OKX — `true`; Kraken — `false`; рыночные данные Kraken доступны |
 | Счёт, dry-run и отказ выставления | `crates/backend/tests/ccxt_backend.rs` | Флаг передаётся в счета; dry-run Kraken успешен; выставление → `LiveDisabled` при live OFF и `Unsupported` при live ON |
 | Уведомление в W-ticket и W-connections | `ui/src/lib/ccxt-sandbox.test.ts`, `scripts/ui-e2e-p62b.test.mjs` | Для Kraken заранее показывается «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run»; выставление неактивно даже после успешного dry-run при live ON |
+
+### Срез P6-3 — опциональный исторический бэктест (`desk-backtest` и `W-backtest`)
+
+| Проверка | Где | Ожидание |
+| --- | --- | --- |
+| Детерминированность и zero look-ahead | `crates/backtest/src/lib.rs` | Изменение свечей после `cutoff` не меняет сделки и equity на `<= cutoff`; повторный прогон побитово идентичен |
+| Модель исполнения, дробные лоты, CSV, robot IPC, отмена | `crates/backtest/src/lib.rs` | Лимиты исполняются только на `j >= i+1` при пересечении цены; дробное кол-во округляется к `lotSize`; `preview_once.py` работает без токенов; отмена останавливает расчёт |
+| Бенчмарк 1 год `1m` (525 600 свечей) | `crates/backtest/src/lib.rs` | Release 21 мс / debug 91 мс, ограниченная память (`equityCurve <= 1005`, `trades <= 2000`) |
+| Backend (CSV + адаптер ccxt) и MCP `run_backtest` | `crates/backend/tests/backtest.rs`, `crates/mcp/src/lib.rs` | Асинхронный статус/результат, свечи от адаптера, MCP read-only никогда не вызывает `place` |
+| UI `W-backtest` (дисклеймер, CSV, график, метрики, сделки) | `ui/src/lib/backtest.test.ts`, `scripts/ui-e2e-p63.test.mjs` | Отображаются русское предупреждение, метрики, кривая капитала, таблица сделок и экспорт CSV/JSON |

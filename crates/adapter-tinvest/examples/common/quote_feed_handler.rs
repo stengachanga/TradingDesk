@@ -17,9 +17,8 @@ pub(crate) async fn handle(
     blotter: SessionBlotterHandle,
     backend: Arc<DeskBackend>,
 ) -> Result<(), std::io::Error> {
-    let mut buf = vec![0_u8; 4096];
-    let n = socket.read(&mut buf).await?;
-    let text = String::from_utf8_lossy(&buf[..n]);
+    let raw = read_http_request(&mut socket).await?;
+    let text = String::from_utf8_lossy(&raw);
     let mut lines = text.lines();
     let request = lines.next().unwrap_or("");
     let mut parts = request.split_whitespace();
@@ -146,6 +145,25 @@ pub(crate) async fn handle(
         FeedRoute::Trades { query } => {
             let params = desk_backend::trades::TradeJournalQuery::from_query(&query, desk_adapter_tinvest::percent_decode);
             respond(&mut socket, backend.trade_journal(&params).await).await
+        }
+        FeedRoute::BacktestStrategies => {
+            write_json(&mut socket, 200, &backend.backtest.strategies_json()).await
+        }
+        FeedRoute::BacktestRun => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            respond(&mut socket, backend.start_backtest_job(body).await).await
+        }
+        FeedRoute::BacktestStatus { job_id } => {
+            let id = job_id.as_deref().unwrap_or("");
+            respond(&mut socket, backend.backtest.status_json(id)).await
+        }
+        FeedRoute::BacktestCancel => {
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            let id = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("jobId").and_then(|j| j.as_str()).map(str::to_string))
+                .unwrap_or_default();
+            respond(&mut socket, backend.backtest.cancel_job(&id)).await
         }
         FeedRoute::TradesSync => {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
@@ -923,4 +941,45 @@ async fn write_status(
     socket.write_all(header.as_bytes()).await?;
     socket.write_all(body).await?;
     Ok(())
+}
+
+
+const MAX_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Result<Vec<u8>, std::io::Error> {
+    let mut data = Vec::with_capacity(4096);
+    let mut tmp = [0_u8; 8192];
+    let mut header_end: Option<usize> = None;
+    let mut content_len: usize = 0;
+
+    loop {
+        let n = socket.read(&mut tmp).await?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&tmp[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = pos + 4;
+                header_end = Some(end);
+                let headers = String::from_utf8_lossy(&data[..pos]);
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse::<usize>().unwrap_or(0).min(MAX_HTTP_BODY_BYTES);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(end) = header_end {
+            if data.len() >= end + content_len {
+                break;
+            }
+        }
+        if data.len() >= MAX_HTTP_BODY_BYTES + 16_384 {
+            break;
+        }
+    }
+    Ok(data)
 }

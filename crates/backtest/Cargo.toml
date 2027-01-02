@@ -1,0 +1,16 @@
+[package]
+name = "desk-backtest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Deterministic historical backtest engine for TradingDesk strategies (P6-3)"
+
+[dependencies]
+desk-core.workspace = true
+desk-robots = { path = "../robots" }
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
