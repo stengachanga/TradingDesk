@@ -137,6 +137,9 @@ function startMockAppServer() {
     orders: [],
     calls: { preview: 0, place: 0, modifyPreview: 0, modify: 0, cancel: 0 },
     lastPreview: null,
+    marketRequests: [],
+    holdInstrument: false,
+    releaseInstrument: null,
   };
   const accountKey = "tinvest-sandbox-default:tinvest:mock-acc-1";
 
@@ -260,6 +263,34 @@ function startMockAppServer() {
             { ticker: "SBER", venue: "MOEX", bid: "100.00", ask: "100.50", last: "100.00", asOf: "2027-01-01T00:00:00Z" },
           ],
         });
+      }
+      if (["/api/instrument", "/api/candles", "/api/orderbook"].includes(pathname)) {
+        state.marketRequests.push({
+          path: pathname,
+          ticker: url.searchParams.get("ticker"),
+          venue: url.searchParams.get("venue"),
+          accountKey: url.searchParams.get("accountKey"),
+        });
+      }
+      if (pathname === "/api/instrument" && url.searchParams.get("accountKey") === "ccxt-bin:ccxt:BINANCE") {
+        return sendJson(200, {
+          ticker: url.searchParams.get("ticker"),
+          venue: "BINANCE",
+          name: "Demo crypto",
+          kind: "crypto",
+          currency: "USDT",
+          lot: 1,
+          priceStep: "0.01",
+          tradingStatus: "trading",
+          apiTradeAvailable: true,
+        });
+      }
+      if (pathname === "/api/instrument" && state.holdInstrument) {
+        await new Promise((resolve) => {
+          const previous = state.releaseInstrument;
+          state.releaseInstrument = () => { previous?.(); resolve(); };
+        });
+        return sendJson(404, { isError: true, code: "NotFound", message: "Stale instrument response", retryable: false });
       }
       if (pathname === "/api/instrument") {
         return sendJson(200, {
@@ -575,7 +606,7 @@ async function launchCdp(browserBin, url) {
         "--remote-debugging-address=127.0.0.1",
         "--remote-debugging-port=0",
         `--user-data-dir=${session.userDataDir}`,
-        "--window-size=1440,1500",
+        "--window-size=1440,900",
         url,
       ],
       {
@@ -730,9 +761,9 @@ describe("P6-2 UI headless E2E crypto dry-run", () => {
       await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
         source: "try { localStorage.setItem('tradingdesk.activeAccount.v1', 'ccxt-bin:ccxt:BINANCE'); localStorage.setItem('tradingdesk.marketDataNotice.v1', 'acknowledged'); } catch {}",
       });
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await cdp.send("Page.reload");
       await cdp.waitFor("Boolean(document.querySelector('[data-testid=\"ticket-crypto-note\"]'))", "crypto ticket mode");
-      const note = await cdp.evalJs("document.querySelector('[data-testid=\"ticket-crypto-note\"]').textContent");
 
       await cdp.evalJs("(() => { const input = document.querySelector('input[aria-label=\"Поиск инструмента\"]'); input.focus(); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(input, 'BTC'); input.dispatchEvent(new Event('input', { bubbles: true })); input.closest('form').requestSubmit(); })()");
       await cdp.waitFor("Boolean(document.querySelector('[data-testid=\"instrument-search-results\"] li button'))", "crypto search results");
@@ -761,12 +792,51 @@ describe("P6-2 UI headless E2E crypto dry-run", () => {
       const placeDisabled = await cdp.evalJs("[...document.querySelectorAll('[data-testid=\"order-ticket\"] button')].find((b) => b.textContent.includes('Выставить')).disabled");
       assert.equal(placeDisabled, true, "crypto place stays disabled after dry-run");
 
+      await cdp.waitFor("document.querySelector('[data-testid=instrument-card]')?.textContent.includes('USDT') || [...document.querySelectorAll('[data-testid=instrument-card]')].some(e => e.textContent.includes('USDT'))", "crypto instrument card");
+
+      await cdp.evalJs("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+      const visibility = await cdp.evalJs("(() => { const el = document.querySelector('[data-testid=ticket-crypto-preview]'); const r = el.getBoundingClientRect(); let top = 0, bottom = innerHeight, left = 0, right = innerWidth; for (let p = el.parentElement; p; p = p.parentElement) { const st = getComputedStyle(p); if (/(auto|scroll|hidden|clip)/.test(st.overflowY + st.overflowX)) { const pr = p.getBoundingClientRect(); top = Math.max(top, pr.top); bottom = Math.min(bottom, pr.bottom); left = Math.max(left, pr.left); right = Math.min(right, pr.right); } } return { innerHeight, scrollY: window.scrollY, top: r.top, bottom: r.bottom, left: r.left, right: r.right, clipTop: top, clipBottom: bottom, clipLeft: left, clipRight: right, visible: r.top >= top - 1 && r.bottom <= bottom + 1 && r.left >= left - 1 && r.right <= right + 1 }; })()");
+      console.log("crypto dry-run visibility:", JSON.stringify(visibility));
       if (process.env.P62_SHOT_PATH) {
-        await cdp.evalJs("document.querySelector('[data-testid=\"ticket-crypto-preview\"]').scrollIntoView({ block: 'center' })");
         const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
         mkdirSync(path.dirname(process.env.P62_SHOT_PATH), { recursive: true });
         writeFileSync(process.env.P62_SHOT_PATH, Buffer.from(shot.data, "base64"));
       }
+      assert.equal(visibility.visible, true, "crypto dry-run result is fully visible at 900 px without a test-driven scroll: " + JSON.stringify(visibility));
+
+      // Neither the card, the chart nor the order book sends a MOEX instrument to ccxt.
+      assert.deepEqual(
+        state.marketRequests.filter((r) => r.accountKey === "ccxt-bin:ccxt:BINANCE" && r.venue !== "BINANCE"),
+        [],
+      );
+
+      const selectAccount = (key) => cdp.evalJs('(() => { const el = [...document.querySelectorAll("select")].find((s) => s.getAttribute("aria-label") === "Активный счёт"); el.value = ' + JSON.stringify(key) + '; el.dispatchEvent(new Event("change", { bubbles: true })); })()');
+
+      // Hold a non-ccxt card request, switch back to ccxt, then release the old error.
+      state.holdInstrument = true;
+      await selectAccount("tinvest-sandbox-default:tinvest:mock-acc-1");
+      const deadline = Date.now() + 5000;
+      while (!state.releaseInstrument && Date.now() < deadline) await sleep(50);
+      assert.ok(state.releaseInstrument, "previous instrument request is pending");
+
+      await selectAccount("ccxt-bin:ccxt:BINANCE");
+      await cdp.waitFor("[...document.querySelectorAll('[data-testid=instrument-card]')].some(e => e.textContent.includes('USDT'))", "new account instrument card");
+      state.holdInstrument = false;
+      state.releaseInstrument();
+      await sleep(300);
+      const cards = await cdp.evalJs("[...document.querySelectorAll('[data-testid=instrument-card]')].map(e => e.textContent).join('|')");
+      assert.match(cards, /USDT/, "latest instrument card remains");
+      assert.equal(await cdp.evalJs("document.body.innerText.includes('Stale instrument response')"), false, "late stale error is ignored");
+
+      // Selecting a MOEX instrument while ccxt is active shows a local message only.
+      await cdp.evalJs("[...document.querySelectorAll('li button')].find(e => e.textContent.includes('SBER') && e.textContent.includes('MOEX')).click()");
+      await cdp.waitFor("document.body.innerText.includes('Для счёта ccxt (BINANCE) выберите криптопару этой биржи')", "local venue mismatch message");
+      await sleep(200);
+      assert.deepEqual(
+        state.marketRequests.filter((r) => r.accountKey === "ccxt-bin:ccxt:BINANCE" && r.venue !== "BINANCE"),
+        [],
+        "no MOEX market-data request is sent to the ccxt account",
+      );
     };
     const journey = runJourney();
     journey.catch(() => {});

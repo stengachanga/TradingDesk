@@ -283,3 +283,5 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | Dry-run backend | `crates/backend/tests/ccxt_backend.rs` | `preview` для ccxt: `dryRun: true`, округление, сумма, комиссия maker; `market` — `Unsupported` |
 | Выставление и снятие | `crates/backend/tests/ccxt_backend.rs` | `place` и `cancel` для ccxt — `LiveDisabled` (testnet и mainnet выключены) |
 | W-ticket, крипто-режим | `scripts/ui-e2e-p62.test.mjs` | Для счёта ccxt поле «Количество», кнопка «Проверить (dry-run)», результат с округлением, суммой, комиссией и проверками; «Выставить» недоступно |
+| Поздние ответы рыночных данных и чужая площадка при активном ccxt | `ui/src/lib/latest-request.test.ts`, `scripts/ui-e2e-p62.test.mjs` | Карточка, график, стакан, поиск и проверка заявки применяют только последний ответ; для инструмента другой площадки запрос к счёту ccxt не отправляется |
+| Видимость dry-run при высоте окна 900 px | `scripts/ui-e2e-p62.test.mjs` | Компактный результат сразу под кнопками, полностью виден в панели «Заявка» |

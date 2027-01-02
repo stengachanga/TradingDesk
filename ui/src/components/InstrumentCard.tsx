@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { transaqAccountKey, useAccountState } from "@/lib/accounts";
+import { ccxtVenueMismatch, createLatestRequest, type LatestRequestSequence } from "@/lib/latest-request";
 
 export type InstrumentDetails = {
   ticker: string;
@@ -53,28 +54,43 @@ export function InstrumentCard({ ticker, venue }: InstrumentCardProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiErrorEnvelope | null>(null);
 
+  const requests = useRef<LatestRequestSequence | null>(null);
+  if (!requests.current) requests.current = createLatestRequest();
+  const mismatch = ccxtVenueMismatch(accounts.activeKey, ticker, venue);
+
   const load = useCallback(async () => {
-    setLoading(true);
+    const sequence = requests.current!;
+    const request = sequence.begin();
+    setCard(null);
     setError(null);
+    const localError = ccxtVenueMismatch(accounts.activeKey, ticker, venue);
+    if (localError) {
+      setError(localError);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     try {
       const params = new URLSearchParams({ ticker, venue });
       const transaqKey = transaqAccountKey(accounts.activeKey);
       if (transaqKey) params.set("accountKey", transaqKey);
-      const response = await fetch(`/api/instrument?${params}`);
+      const response = await fetch("/api/instrument?" + params, { signal: request.signal });
       const body = (await response.json()) as InstrumentDetails;
+      if (!request.isCurrent()) return;
       if (!response.ok || isApiErrorBody(body)) {
         setCard(null);
         setError(
           extractApiError(
             body,
             "Unavailable",
-            `Не удалось загрузить карточку ${ticker}:${venue}.`,
+            "Не удалось загрузить карточку " + ticker + ":" + venue + ".",
           ),
         );
       } else {
         setCard(body);
       }
     } catch {
+      if (!request.isCurrent()) return;
       setCard(null);
       setError({
         isError: true,
@@ -83,16 +99,18 @@ export function InstrumentCard({ ticker, venue }: InstrumentCardProps) {
         retryable: true,
       });
     } finally {
-      setLoading(false);
+      if (request.isCurrent()) setLoading(false);
     }
   }, [ticker, venue, accounts.activeKey]);
 
   useEffect(() => {
+    const sequence = requests.current!;
     void load();
+    return () => sequence.cancel();
   }, [load]);
 
   if (error) {
-    return <ErrorBanner error={error} onRetry={() => void load()} />;
+    return <ErrorBanner error={error} onRetry={error.retryable || !mismatch ? () => void load() : undefined} />;
   }
 
   if (loading && !card) {
@@ -108,7 +126,7 @@ export function InstrumentCard({ ticker, venue }: InstrumentCardProps) {
   const statusMeta = tradingStatusMeta(card.tradingStatus);
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-[var(--color-line)] bg-[var(--color-panel)]/50 px-3 py-1 font-mono text-[10px] text-[var(--color-muted)]">
+    <div data-testid="instrument-card" className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-[var(--color-line)] bg-[var(--color-panel)]/50 px-3 py-1 font-mono text-[10px] text-[var(--color-muted)]">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
         <span>
           Лот <strong className="text-[var(--color-text)]">{card.lot}</strong>

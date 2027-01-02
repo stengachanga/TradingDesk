@@ -64,6 +64,7 @@ export async function fetchOrderBook(
   venue: string,
   depth: number,
   accountKey?: string | null,
+  signal?: AbortSignal,
 ): Promise<{ book: OrderBookSnapshot } | { error: ApiErrorEnvelope }> {
   const params = new URLSearchParams({
     ticker,
@@ -73,7 +74,7 @@ export async function fetchOrderBook(
   if (accountKey) params.set("accountKey", accountKey);
   let body: unknown;
   try {
-    const response = await fetch(`/api/orderbook?${params}`);
+    const response = await fetch(`/api/orderbook?${params}`, signal ? { signal } : undefined);
     body = await response.json().catch(() => null);
   } catch {
     return {
