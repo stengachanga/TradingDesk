@@ -46,6 +46,40 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** True when a blotter action button for `orderId` is in the DOM, visible, and enabled. */
+function blotterOrderButtonReadyJs(orderId, buttonFinderJs) {
+  return `(() => {
+    const orderId = ${JSON.stringify(orderId)};
+    const rows = [...document.querySelectorAll("table tbody tr")].filter(
+      (row) => row.getAttribute("data-testid") !== "modify-order-row",
+    );
+    const row = rows.find((candidate) => candidate.textContent.includes(orderId));
+    if (!row) return false;
+    const btn = ${buttonFinderJs};
+    if (!btn || btn.disabled) return false;
+    const rect = btn.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const style = window.getComputedStyle(btn);
+    return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) !== 0;
+  })()`;
+}
+
+function clickBlotterOrderButtonJs(orderId, buttonFinderJs) {
+  return `(() => {
+    const orderId = ${JSON.stringify(orderId)};
+    const rows = [...document.querySelectorAll("table tbody tr")].filter(
+      (row) => row.getAttribute("data-testid") !== "modify-order-row",
+    );
+    const row = rows.find((candidate) => candidate.textContent.includes(orderId));
+    const btn = row ? (${buttonFinderJs}) : null;
+    if (!btn) throw new Error("blotter button missing for " + orderId);
+    btn.click();
+  })()`;
+}
+
+const MODIFY_ORDER_BTN_JS = `row.querySelector('[data-testid="modify-order-btn"]')`;
+const CANCEL_ORDER_BTN_JS = `[...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Отменить")`;
+
 function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -752,11 +786,15 @@ describe("R-4 UI headless E2E (Persona P1)", () => {
         const btns = [...document.querySelectorAll('[data-testid="order-ticket"] button')];
         btns.find((b) => b.textContent.includes('Выставить')).click();
       })()`);
-      await cdp.waitFor(`document.body.textContent.includes('E2E-ORD-1')`, "order appears in blotter");
+      // Ticket success text includes E2E-ORD-1 before the blotter row/button renders.
+      await cdp.waitFor(
+        blotterOrderButtonReadyJs("E2E-ORD-1", MODIFY_ORDER_BTN_JS),
+        "modify button for E2E-ORD-1 visible and enabled",
+      );
       assert.equal(state.calls.place, 1, "POST /api/place called once");
 
       // Modify order inline in blotter: Изменить -> Проверить -> Применить
-      await cdp.evalJs(`document.querySelector('[data-testid="modify-order-btn"]').click()`);
+      await cdp.evalJs(clickBlotterOrderButtonJs("E2E-ORD-1", MODIFY_ORDER_BTN_JS));
       await cdp.waitFor(
         `Boolean(document.querySelector('[data-testid="modify-order-row"]'))`,
         "modify inline row opened",
@@ -794,18 +832,15 @@ describe("R-4 UI headless E2E (Persona P1)", () => {
       }
 
       await cdp.evalJs(`document.querySelector('[data-testid="modify-apply-btn"]').click()`);
+      // Blotter notice includes E2E-ORD-2 before the replacement row/cancel button renders.
       await cdp.waitFor(
-        `document.body.textContent.includes('E2E-ORD-2')`,
-        "modified order E2E-ORD-2 appears in blotter",
+        blotterOrderButtonReadyJs("E2E-ORD-2", CANCEL_ORDER_BTN_JS),
+        "cancel button for E2E-ORD-2 visible and enabled",
       );
       assert.equal(state.calls.modify, 1, "POST /api/orders/modify called once");
 
       // Cancel order from blotter
-      await cdp.evalJs(`(() => {
-        const btns = [...document.querySelectorAll('button')];
-        const cancel = btns.find((b) => b.textContent.trim() === 'Отменить');
-        if (cancel) cancel.click();
-      })()`);
+      await cdp.evalJs(clickBlotterOrderButtonJs("E2E-ORD-2", CANCEL_ORDER_BTN_JS));
       await cdp.waitFor(`document.body.textContent.toLowerCase().includes('снята')`, "order cancelled in blotter");
       assert.equal(state.calls.cancel, 1, "POST /api/cancel called once");
     };
