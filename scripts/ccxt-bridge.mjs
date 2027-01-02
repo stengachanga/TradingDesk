@@ -21,8 +21,9 @@
  */
 
 import crypto from "node:crypto";
+import { realpathSync } from "node:fs";
 import http from "node:http";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.CCXT_BRIDGE_PORT || 3931);
@@ -741,9 +742,19 @@ const server = http.createServer(async (req, res) => {
 
 // Start listening only when executed directly (node scripts/ccxt-bridge.mjs),
 // so unit tests can import helpers without binding a port.
-const isDirectRun =
-  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isDirectRun) {
+function isDirectRunEntry() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  if (import.meta.url === pathToFileURL(entry).href) return true;
+  // Node resolves symlinks in import.meta.url, but process.argv[1] keeps the
+  // path used by the caller (e.g. macOS /var/folders -> /private/var/folders).
+  try {
+    return realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(entry);
+  } catch {
+    return false;
+  }
+}
+if (isDirectRunEntry()) {
   server.listen(PORT, HOST, () => {
     console.log("TradingDesk ccxt bridge (market data + testnet-only orders) listening on http://" + HOST + ":" + PORT);
   });
