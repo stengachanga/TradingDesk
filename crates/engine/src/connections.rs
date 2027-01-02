@@ -206,14 +206,15 @@ fn apply_live(
     demo_account_id: Option<&str>,
 ) -> Result<(), ApiError> {
     if item.broker_id == BrokerId::Ccxt {
-        if enabled {
+        if enabled && item.mode != AccountMode::Sandbox {
             return Err(ApiError::new(
                 ErrorCode::LiveDisabled,
-                "Адаптер ccxt в срезе P6-1 работает только на чтение рыночных данных; ордера запланированы в P6-2.",
+                "Выставление крипто-заявок на mainnet запрещено: адаптер ccxt работает только в тестовой сети (sandbox).",
             )
-            .with_detail("brokerId", "ccxt"));
+            .with_detail("brokerId", "ccxt")
+            .with_detail("mode", item.mode.as_str()));
         }
-        return guard.set_connection_live_opt_in(&item.connection_id, false);
+        return guard.set_connection_live_opt_in(&item.connection_id, enabled);
     }
     if item.broker_id != BrokerId::Finam {
         return guard.set_connection_live_opt_in(&item.connection_id, enabled);

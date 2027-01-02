@@ -74,6 +74,9 @@ export function modifyUnavailableReason(
     if (brokerId === "finam") {
       return "Финам Trade API v1 не поддерживает нативное изменение заявки — снимите и выставьте новую.";
     }
+    if (brokerId === "ccxt") {
+      return "Изменение заявок для счёта ccxt не поддерживается — снимите и выставьте новую в тестовой сети.";
+    }
     return "Этот брокер не поддерживает нативное изменение заявки.";
   }
   return null;

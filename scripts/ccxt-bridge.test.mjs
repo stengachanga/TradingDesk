@@ -2,7 +2,19 @@
 // Fixture markets are Kraken-like and use no prices (market metadata only).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { findExactMarket, marketRules, searchMarkets, stepFromPrecision } from "./ccxt-bridge.mjs";
+import {
+  checkBridgeSecurity,
+  collectSecrets,
+  createTestnetExchange,
+  findExactMarket,
+  hasSandboxUrl,
+  marketRules,
+  normalizeCcxtOrder,
+  readTestnetCredentials,
+  redactSecrets,
+  searchMarkets,
+  stepFromPrecision,
+} from "./ccxt-bridge.mjs";
 
 function m(symbol, extra = {}) {
   const [base, quote] = symbol.split("/");
@@ -97,5 +109,145 @@ describe("ccxt bridge market rules for dry-run (P6-2)", () => {
     assert.equal(rules.amountStep, "0.001");
     assert.equal(rules.taker, "0.002");
     assert.equal(rules.maker, "0.001");
+  });
+});
+
+describe("ccxt bridge P6-2b testnet security, sandbox enforcement and redaction", () => {
+  it("blocks DNS-rebinding Host and browser CSRF Origin/Referer on POST", () => {
+    assert.equal(checkBridgeSecurity({ method: "GET", headers: { host: "127.0.0.1:3931" } }).ok, true);
+    assert.equal(checkBridgeSecurity({ method: "GET", headers: { host: "evil.example:3931" } }).status, 403);
+    assert.equal(
+      checkBridgeSecurity({
+        method: "POST",
+        headers: { host: "127.0.0.1:3931", origin: "https://evil.example", "x-tradingdesk-bridge": "1" },
+      }).status,
+      403,
+    );
+    assert.equal(
+      checkBridgeSecurity({
+        method: "POST",
+        headers: { host: "127.0.0.1:3931", referer: "https://evil.example/", "x-tradingdesk-bridge": "1" },
+      }).status,
+      403,
+    );
+    assert.equal(
+      checkBridgeSecurity({ method: "POST", headers: { host: "127.0.0.1:3931" } }).status,
+      403,
+    );
+    assert.equal(
+      checkBridgeSecurity(
+        { method: "POST", headers: { host: "127.0.0.1:3931", "x-tradingdesk-bridge": "1" } },
+        { expectedToken: "" },
+      ).ok,
+      true,
+    );
+    assert.equal(
+      checkBridgeSecurity(
+        { method: "POST", headers: { host: "127.0.0.1:3931", "x-tradingdesk-bridge": "1" } },
+        { expectedToken: "local-shared-secret" },
+      ).status,
+      403,
+    );
+    assert.equal(
+      checkBridgeSecurity(
+        {
+          method: "POST",
+          headers: {
+            host: "127.0.0.1:3931",
+            "x-tradingdesk-bridge": "1",
+            "x-tradingdesk-bridge-token": "local-shared-secret",
+          },
+        },
+        { expectedToken: "local-shared-secret" },
+      ).ok,
+      true,
+    );
+  });
+
+  it("redacts API keys, secrets, passwords, bridge tokens and URL-encoded forms from errors", () => {
+    const fakeEnv = {
+      CCXT_TESTNET_BINANCE_API_KEY: "FAKE_KEY_999",
+      CCXT_TESTNET_BINANCE_SECRET: "FAKE+SECRET/123=",
+      CCXT_TESTNET_OKX_PASSWORD: "FAKE_PASS_456",
+      CCXT_BRIDGE_TOKEN: "BRIDGE_TOK_789",
+    };
+    const secrets = collectSecrets(fakeEnv);
+    const raw =
+      "Auth failed for FAKE_KEY_999 with sig FAKE+SECRET/123= and " +
+      encodeURIComponent("FAKE+SECRET/123=") +
+      " pass FAKE_PASS_456 tok BRIDGE_TOK_789";
+    const safe = redactSecrets(raw, secrets);
+    assert.equal(safe.includes("FAKE_KEY_999"), false);
+    assert.equal(safe.includes("FAKE+SECRET/123="), false);
+    assert.equal(safe.includes(encodeURIComponent("FAKE+SECRET/123=")), false);
+    assert.equal(safe.includes("FAKE_PASS_456"), false);
+    assert.equal(safe.includes("BRIDGE_TOK_789"), false);
+    assert.match(safe, /\[REDACTED\]/);
+  });
+
+  it("refuses missing testnet env keys with HTTP 401 and clear Russian message", () => {
+    assert.throws(
+      () => readTestnetCredentials("binance", {}),
+      (err) => err.status === 401 && /CCXT_TESTNET_BINANCE_API_KEY/.test(err.message),
+    );
+  });
+
+  it("unconditionally calls setSandboxMode(true) and refuses exchanges without sandbox URL", () => {
+    const env = {
+      CCXT_TESTNET_BINANCE_API_KEY: "TEST_K",
+      CCXT_TESTNET_BINANCE_SECRET: "TEST_S",
+      CCXT_TESTNET_NOSANDBOX_API_KEY: "TEST_K",
+      CCXT_TESTNET_NOSANDBOX_SECRET: "TEST_S",
+    };
+    let sandboxCalledWith = null;
+    class FakeSandboxExchange {
+      constructor(opts) {
+        this.opts = opts;
+        this.urls = { api: "https://mainnet.invalid", test: "https://testnet.invalid" };
+      }
+      setSandboxMode(flag) {
+        sandboxCalledWith = flag;
+        this.urls.api = this.urls.test;
+      }
+    }
+    const inst = createTestnetExchange(FakeSandboxExchange, "binance", env);
+    assert.equal(sandboxCalledWith, true);
+    assert.equal(inst.urls.api, "https://testnet.invalid");
+
+    class FakeNoSandboxExchange {
+      constructor() {
+        this.urls = { api: "https://mainnet.invalid" };
+      }
+      setSandboxMode() {}
+    }
+    assert.equal(hasSandboxUrl(new FakeNoSandboxExchange()), false);
+    assert.throws(
+      () => createTestnetExchange(FakeNoSandboxExchange, "nosandbox", env),
+      (err) => err.status === 501 && /не поддерживает тестовую сеть/.test(err.message),
+    );
+  });
+
+  it("normalizes ccxt orders into secret-free testnet rows", () => {
+    const row = normalizeCcxtOrder(
+      {
+        id: "tn-101",
+        clientOrderId: "cli-1",
+        symbol: "BTC/USDT",
+        side: "buy",
+        type: "limit",
+        amount: 0.0015,
+        filled: 0,
+        price: 10000,
+        status: "open",
+        datetime: "2027-01-02T00:00:00Z",
+      },
+      "BINANCE",
+    );
+    assert.equal(row.orderId, "tn-101");
+    assert.equal(row.amount, "0.0015");
+    assert.equal(row.price, "10000");
+    assert.equal(row.status, "new");
+    assert.equal(row.cancellable, true);
+    assert.equal(row.testnet, true);
   });
 });

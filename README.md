@@ -191,3 +191,23 @@ All MVP milestones (**M1–M12**) are complete. v2 progress: V2-1 (multi-account
 
 Apache License 2.0. See `LICENSE` and `NOTICE` (includes the Lightweight
 Charts attribution).
+
+## Крипто-заявки в тестовой сети (ccxt sandbox, P6-2b)
+
+Локальный мост `scripts/ccxt-bridge.mjs` слушает только `127.0.0.1:3931` и работает с `ccxt` (MIT), установленным пользователем отдельно (`npm install ccxt`). Выставление и снятие лимитных крипто-заявок поддерживается **только в тестовой сети биржи** (`exchange.setSandboxMode(true)`); mainnet в этом срезе невозможен.
+
+Ключи тестовой сети задаются **только** через переменные окружения процесса моста (не хранятся в репозитории, не передаются по HTTP, не логируются и маскируются в ошибках):
+
+```bash
+# Пример для Binance Spot Testnet (https://testnet.binance.vision/)
+export CCXT_TESTNET_BINANCE_API_KEY="ваш_ключ_тестовой_сети"
+export CCXT_TESTNET_BINANCE_SECRET="ваш_секрет_тестовой_сети"
+# Опционально (для бирж с passphrase, например OKX):
+# export CCXT_TESTNET_OKX_PASSWORD="ваш_пароль_тестовой_сети"
+# Опционально (общий локальный секрет между backend и мостом):
+# export CCXT_BRIDGE_TOKEN="случайный_локальный_токен"
+
+node scripts/ccxt-bridge.mjs
+```
+
+В интерфейсе: добавьте подключение «Крипта (ccxt)» в `W-connections`, при необходимости включите `live` именно для этого подключения (бейдж «ТЕСТОВАЯ СЕТЬ»), выберите криптопару, проверьте заявку кнопкой «Проверить (dry-run)» и выставьте лимитную заявку в тестовую сеть.

@@ -285,3 +285,13 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | W-ticket, крипто-режим | `scripts/ui-e2e-p62.test.mjs` | Для счёта ccxt поле «Количество», кнопка «Проверить (dry-run)», результат с округлением, суммой, комиссией и проверками; «Выставить» недоступно |
 | Поздние ответы рыночных данных и чужая площадка при активном ccxt | `ui/src/lib/latest-request.test.ts`, `scripts/ui-e2e-p62.test.mjs` | Карточка, график, стакан, поиск и проверка заявки применяют только последний ответ; для инструмента другой площадки запрос к счёту ccxt не отправляется |
 | Видимость dry-run при высоте окна 900 px | `scripts/ui-e2e-p62.test.mjs` | Компактный результат сразу под кнопками, полностью виден в панели «Заявка» |
+
+### Срез P6-2b — лимитные крипто-заявки только в тестовой сети (ccxt sandbox)
+
+| Проверка | Где | Ожидание |
+| --- | --- | --- |
+| Защита моста (CSRF / DNS-rebinding / токен) | `scripts/ccxt-bridge.test.mjs` | Не-loopback `Host`, `Origin`/`Referer` на POST, отсутствие `X-TradingDesk-Bridge: 1` и неверный `CCXT_BRIDGE_TOKEN` дают HTTP 403 |
+| Маскирование секретов и ключи только из env | `scripts/ccxt-bridge.test.mjs` | Ключи/секреты/пароли/токен (включая URL-encoded) заменяются на `[REDACTED]`; отсутствие ключей даёт HTTP 401 с русским текстом |
+| Принудительный `setSandboxMode(true)` | `scripts/ccxt-bridge.test.mjs`, `crates/adapter-ccxt/tests/ccxt_adapter.rs` | Биржа без sandbox URL отклоняется с HTTP 501 (`Unsupported`); mainnet недоступен |
+| Адаптер и backend: place / list / cancel / gate | `crates/adapter-ccxt/tests/ccxt_adapter.rs`, `crates/backend/tests/ccxt_backend.rs` | При live OFF → `LiveDisabled`; при live ON → dry-run округление, выставление на mock testnet, отображение в `orders()`, снятие `cancel()`; `market` → `Unsupported`; `mode: "live"` → `PermissionDenied` |
+| UI: «ТЕСТОВАЯ СЕТЬ», W-ticket → блоттер → отмена | `scripts/ui-e2e-p62b.test.mjs`, `ui/src/lib/order-modify.test.ts` | Бейдж «ТЕСТОВАЯ СЕТЬ» в тикете и блоттере, дробное количество `0/0.0015`, `Изменить` честно недоступно, `Отменить` передаёт `ticker` |

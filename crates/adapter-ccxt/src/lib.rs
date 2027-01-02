@@ -17,6 +17,8 @@ mod orders;
 pub use orders::{preview_crypto_limit, CcxtMarketRules, CryptoCheck, CryptoOrderPreview};
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -25,10 +27,10 @@ use desk_core::{
     AdapterCapabilities, AdapterFuture, ApiError, BrokerAdapter, BrokerId, BrokerOperation,
     BrokerOrder, Candle, CandleInterval, CanonicalInstrumentKey, ConnectionId, DecimalString,
     ErrorCode, Instrument, InstrumentKind, MarketDataProvider, OperationsProvider, OrderBookLevel,
-    OrderBookSnapshot, PlaceOrderRequest, PlacedOrderRef, PortfolioView, QtyUnit, Quote,
-    TradingProvider, TradingStatus,
+    OrderBookSnapshot, OrderStatus, PlaceOrderRequest, PlacedOrderRef, PortfolioView, QtyUnit,
+    Quote, Side, TradingProvider, TradingStatus,
 };
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
@@ -39,6 +41,8 @@ use serde_json::Value;
 pub const CCXT_DEFAULT_BRIDGE_URL: &str = "http://127.0.0.1:3931";
 /// Optional environment override for the ccxt bridge URL.
 pub const CCXT_BRIDGE_URL_ENV: &str = "CCXT_BRIDGE_URL";
+/// Optional local shared secret sent in X-TradingDesk-Bridge-Token for POST requests.
+pub const CCXT_BRIDGE_TOKEN_ENV: &str = "CCXT_BRIDGE_TOKEN";
 /// Default ccxt exchange id when none is specified on the connection.
 pub const CCXT_DEFAULT_EXCHANGE: &str = "binance";
 /// Popular ccxt exchanges shown in UI hints (any valid ccxt id is accepted).
@@ -48,7 +52,7 @@ const USER_AGENT: &str = "deskterminal.TradingDesk";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const RESERVED_RU_VENUES: [&str; 3] = ["MOEX", "SPBX", "TQBR"];
 
-type HttpClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Empty<Bytes>>;
+type HttpClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Bytes>>;
 
 /// Capabilities of the P6-1 ccxt adapter (read-only market data).
 pub fn ccxt_capabilities() -> AdapterCapabilities {
@@ -58,7 +62,7 @@ pub fn ccxt_capabilities() -> AdapterCapabilities {
         candles: true,
         accounts: true,
         portfolio: false,
-        orders: false,
+        orders: true,
         modify_orders: false,
         sandbox: true,
         live_trading: false,
@@ -195,6 +199,23 @@ fn decimal_from_value(v: &Value) -> Option<DecimalString> {
 }
 
 /// Read-only crypto market-data adapter backed by a local ccxt HTTP bridge.
+/// Normalized order returned by the local ccxt bridge (testnet/sandbox only, P6-2b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CcxtTestnetOrder {
+    pub order_id: String,
+    pub client_order_id: Option<String>,
+    pub symbol: String,
+    pub venue: String,
+    pub side: Side,
+    pub order_type: String,
+    pub amount: String,
+    pub filled: String,
+    pub price: String,
+    pub status: OrderStatus,
+    pub cancellable: bool,
+    pub created_at: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct CcxtAdapter {
     connection_id: ConnectionId,
@@ -202,6 +223,7 @@ pub struct CcxtAdapter {
     venue: String,
     bridge_url: String,
     client: HttpClient,
+    live_opt_in: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for CcxtAdapter {
@@ -236,6 +258,7 @@ impl CcxtAdapter {
             venue,
             bridge_url,
             client,
+            live_opt_in: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -249,6 +272,15 @@ impl CcxtAdapter {
 
     pub fn bridge_url(&self) -> &str {
         &self.bridge_url
+    }
+
+    /// Enables or disables testnet order placement/cancellation (off by default).
+    pub fn set_live_opt_in(&self, enabled: bool) {
+        self.live_opt_in.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn live_opt_in(&self) -> bool {
+        self.live_opt_in.load(Ordering::SeqCst)
     }
 
     pub fn account_key(&self) -> AccountKey {
@@ -291,20 +323,47 @@ impl CcxtAdapter {
     }
 
     async fn get_json(&self, path: &str, op: &str) -> Result<Value, ApiError> {
+        self.send_json("GET", path, None, op).await
+    }
+
+    async fn post_json(&self, path: &str, payload: &Value, op: &str) -> Result<Value, ApiError> {
+        self.send_json("POST", path, Some(payload), op).await
+    }
+
+    async fn send_json(
+        &self,
+        method: &str,
+        path: &str,
+        payload: Option<&Value>,
+        op: &str,
+    ) -> Result<Value, ApiError> {
         let url = format!("{}{}", self.bridge_url, path);
-        let req = Request::builder()
-            .method("GET")
+        let body_bytes = match payload {
+            Some(v) => Bytes::from(serde_json::to_vec(v).unwrap_or_default()),
+            None => Bytes::new(),
+        };
+        let mut builder = Request::builder()
+            .method(method)
             .uri(&url)
             .header("User-Agent", USER_AGENT)
             .header("Accept", "application/json")
-            .body(Empty::<Bytes>::new())
-            .map_err(|e| {
-                ccxt_error(
-                    ErrorCode::InvalidArgument,
-                    format!("Некорректный URL запроса ccxt: {e}"),
-                    op,
-                )
-            })?;
+            .header("X-TradingDesk-Bridge", "1");
+        if payload.is_some() {
+            builder = builder.header("Content-Type", "application/json");
+        }
+        if let Ok(token) = std::env::var(CCXT_BRIDGE_TOKEN_ENV) {
+            let trimmed = token.trim();
+            if !trimmed.is_empty() {
+                builder = builder.header("X-TradingDesk-Bridge-Token", trimmed);
+            }
+        }
+        let req = builder.body(Full::new(body_bytes)).map_err(|e| {
+            ccxt_error(
+                ErrorCode::InvalidArgument,
+                format!("Некорректный URL запроса ccxt: {e}"),
+                op,
+            )
+        })?;
 
         let response = tokio::time::timeout(REQUEST_TIMEOUT, self.client.request(req))
             .await
@@ -354,8 +413,11 @@ impl CcxtAdapter {
                 .unwrap_or("Ошибка локального моста ccxt.");
             let code = match status.as_u16() {
                 400 => ErrorCode::InvalidArgument,
+                401 => ErrorCode::Unauthenticated,
+                403 => ErrorCode::PermissionDenied,
                 404 => ErrorCode::NotFound,
                 429 => ErrorCode::Unavailable,
+                501 => ErrorCode::Unsupported,
                 503 => ErrorCode::AdapterUnavailable,
                 _ => ErrorCode::AdapterUnavailable,
             };
@@ -397,6 +459,251 @@ impl CcxtAdapter {
             rules.symbol = target;
         }
         Ok(rules)
+    }
+
+    fn require_live_opt_in(&self, op: &str) -> Result<(), ApiError> {
+        if !self.live_opt_in() {
+            return Err(ccxt_error(
+                ErrorCode::LiveDisabled,
+                "Выставление и снятие крипто-заявок (тестовая сеть ccxt sandbox) выключены для этого подключения. Включите live opt-in.",
+                op,
+            ));
+        }
+        Ok(())
+    }
+
+    fn parse_testnet_order(&self, item: &Value) -> CcxtTestnetOrder {
+        let order_id = item
+            .get("orderId")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let client_order_id = item
+            .get("clientOrderId")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        let symbol = item
+            .get("symbol")
+            .and_then(Value::as_str)
+            .map(normalize_crypto_symbol)
+            .unwrap_or_default();
+        let side = match item
+            .get("side")
+            .and_then(Value::as_str)
+            .unwrap_or("buy")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "sell" => Side::Sell,
+            _ => Side::Buy,
+        };
+        let order_type = item
+            .get("orderType")
+            .or_else(|| item.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("limit")
+            .to_ascii_lowercase();
+        let amount = item
+            .get("amount")
+            .and_then(decimal_from_value)
+            .map(|d| d.as_str().to_string())
+            .unwrap_or_else(|| "0".to_string());
+        let filled = item
+            .get("filled")
+            .and_then(decimal_from_value)
+            .map(|d| d.as_str().to_string())
+            .unwrap_or_else(|| "0".to_string());
+        let price = item
+            .get("price")
+            .and_then(decimal_from_value)
+            .map(|d| d.as_str().to_string())
+            .unwrap_or_else(|| "0".to_string());
+        let status = match item
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("new")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "filled" | "closed" => OrderStatus::Filled,
+            "partially_filled" | "partiallyfilled" => OrderStatus::PartiallyFilled,
+            "cancelled" | "canceled" | "expired" => OrderStatus::Cancelled,
+            "rejected" => OrderStatus::Rejected,
+            _ => OrderStatus::New,
+        };
+        let cancellable = item
+            .get("cancellable")
+            .and_then(Value::as_bool)
+            .unwrap_or(matches!(
+                status,
+                OrderStatus::New | OrderStatus::PartiallyFilled
+            ));
+        let created_at = item
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        CcxtTestnetOrder {
+            order_id,
+            client_order_id,
+            symbol,
+            venue: self.venue.clone(),
+            side,
+            order_type,
+            amount,
+            filled,
+            price,
+            status,
+            cancellable,
+            created_at,
+        }
+    }
+
+    /// P6-2b: places a fractional limit order on the exchange TESTNET (ccxt sandbox).
+    /// Runs P6-2 dry-run validation and sends rounded quantity & price to the local bridge.
+    pub async fn place_testnet_limit(
+        &self,
+        account: &AccountKey,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        qty_raw: &str,
+        price_raw: &str,
+        client_order_id: Option<&str>,
+    ) -> Result<CcxtTestnetOrder, ApiError> {
+        self.check_account(account, "place_order")?;
+        self.require_live_opt_in("place_order")?;
+        let rules = self.market_rules(ticker, venue).await?;
+        let preview = preview_crypto_limit(&rules, side, qty_raw, price_raw);
+        if !preview.ok {
+            let reason = preview
+                .checks
+                .iter()
+                .filter(|c| !c.ok)
+                .map(|c| c.message.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Err(ccxt_error(
+                ErrorCode::InvalidArgument,
+                if reason.is_empty() {
+                    "Проверка параметров лимитной заявки не прошла.".to_string()
+                } else {
+                    reason
+                },
+                "place_order",
+            ));
+        }
+        let path = format!(
+            "/v1/exchanges/{}/testnet/orders",
+            url_encode(&self.exchange)
+        );
+        let payload = serde_json::json!({
+            "symbol": rules.symbol,
+            "side": match side { Side::Buy => "buy", Side::Sell => "sell" },
+            "type": "limit",
+            "amount": preview.qty_rounded,
+            "price": preview.price_rounded,
+            "clientOrderId": client_order_id,
+        });
+        let resp = self.post_json(&path, &payload, "place_order").await?;
+        let item = resp.get("order").unwrap_or(&resp);
+        Ok(self.parse_testnet_order(item))
+    }
+
+    /// P6-2b: cancels an order on the exchange TESTNET (ccxt sandbox).
+    pub async fn cancel_testnet_order(
+        &self,
+        account: &AccountKey,
+        order_id: &str,
+        symbol: Option<&str>,
+    ) -> Result<(), ApiError> {
+        self.check_account(account, "cancel_order")?;
+        self.require_live_opt_in("cancel_order")?;
+        let id = order_id.trim();
+        if id.is_empty() {
+            return Err(ccxt_error(
+                ErrorCode::InvalidArgument,
+                "Не указан orderId для снятия заявки.",
+                "cancel_order",
+            ));
+        }
+        let path = format!(
+            "/v1/exchanges/{}/testnet/orders/cancel",
+            url_encode(&self.exchange)
+        );
+        let sym = symbol
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(normalize_crypto_symbol);
+        let payload = serde_json::json!({
+            "orderId": id,
+            "symbol": sym,
+        });
+        let _ = self.post_json(&path, &payload, "cancel_order").await?;
+        Ok(())
+    }
+
+    /// P6-2b: fetches open orders on the exchange TESTNET (ccxt sandbox).
+    pub async fn list_testnet_orders(
+        &self,
+        account: &AccountKey,
+        symbol: Option<&str>,
+    ) -> Result<Vec<CcxtTestnetOrder>, ApiError> {
+        self.check_account(account, "list_orders")?;
+        let path = format!(
+            "/v1/exchanges/{}/testnet/orders/list",
+            url_encode(&self.exchange)
+        );
+        let sym = symbol
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(normalize_crypto_symbol);
+        let payload = serde_json::json!({ "symbol": sym });
+        let resp = self.post_json(&path, &payload, "list_orders").await?;
+        let rows = resp
+            .get("orders")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(rows
+            .iter()
+            .map(|item| self.parse_testnet_order(item))
+            .collect())
+    }
+
+    /// P6-2b: fetches one order status on the exchange TESTNET (ccxt sandbox).
+    pub async fn get_testnet_order(
+        &self,
+        account: &AccountKey,
+        order_id: &str,
+        symbol: Option<&str>,
+    ) -> Result<CcxtTestnetOrder, ApiError> {
+        self.check_account(account, "get_order")?;
+        let id = order_id.trim();
+        if id.is_empty() {
+            return Err(ccxt_error(
+                ErrorCode::InvalidArgument,
+                "Не указан orderId.",
+                "get_order",
+            ));
+        }
+        let path = format!(
+            "/v1/exchanges/{}/testnet/orders/status",
+            url_encode(&self.exchange)
+        );
+        let sym = symbol
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(normalize_crypto_symbol);
+        let payload = serde_json::json!({
+            "orderId": id,
+            "symbol": sym,
+        });
+        let resp = self.post_json(&path, &payload, "get_order").await?;
+        let item = resp.get("order").unwrap_or(&resp);
+        Ok(self.parse_testnet_order(item))
     }
 
     fn parse_instrument(&self, item: &Value) -> Option<Instrument> {
@@ -710,7 +1017,7 @@ impl AccountProvider for CcxtAdapter {
         Box::pin(async move {
             Ok(vec![AccountSummary {
                 account_key: self.account_key(),
-                name: format!("ccxt · {} (рыночные данные)", self.venue),
+                name: format!("ccxt · {} (тестовая сеть)", self.venue),
                 kind: AccountKind::Other,
                 status: AccountStatus::Active,
                 mode: AccountMode::Sandbox,
@@ -739,12 +1046,34 @@ impl TradingProvider for CcxtAdapter {
         account: &'a AccountKey,
     ) -> AdapterFuture<'a, Result<Vec<BrokerOrder>, ApiError>> {
         Box::pin(async move {
-            self.check_account(account, "list_orders")?;
-            Err(ccxt_error(
-                ErrorCode::AdapterUnavailable,
-                "Ордера ccxt запланированы в срезе P6-2 (сейчас только рыночные данные).",
-                "list_orders",
-            ))
+            let orders = self.list_testnet_orders(account, None).await?;
+            Ok(orders
+                .into_iter()
+                .map(|o| {
+                    let qty_lots = o
+                        .amount
+                        .parse::<f64>()
+                        .map(|v| v.round().max(1.0) as i64)
+                        .unwrap_or(1);
+                    let filled_qty_lots = o
+                        .filled
+                        .parse::<f64>()
+                        .map(|v| v.round().max(0.0) as i64)
+                        .unwrap_or(0);
+                    BrokerOrder {
+                        order_id: o.order_id,
+                        account_key: account.clone(),
+                        ticker: o.symbol,
+                        venue: o.venue,
+                        side: o.side,
+                        qty_lots,
+                        filled_qty_lots,
+                        price: Some(o.price),
+                        status: o.status,
+                        created_at: o.created_at,
+                    }
+                })
+                .collect())
         })
     }
 
@@ -753,28 +1082,31 @@ impl TradingProvider for CcxtAdapter {
         request: PlaceOrderRequest,
     ) -> AdapterFuture<'_, Result<PlacedOrderRef, ApiError>> {
         Box::pin(async move {
-            self.check_account(&request.account, "place_limit_order")?;
-            Err(ccxt_error(
-                ErrorCode::LiveDisabled,
-                "Торговля выключена: адаптер ccxt в P6-1 работает только на чтение рыночных данных (ордера запланированы в P6-2).",
-                "place_limit_order",
-            ))
+            let placed = self
+                .place_testnet_limit(
+                    &request.account,
+                    &request.instrument.ticker,
+                    Some(&request.instrument.venue),
+                    request.side,
+                    &request.qty_lots.to_string(),
+                    request.price.as_str(),
+                    request.client_order_id.as_deref(),
+                )
+                .await?;
+            Ok(PlacedOrderRef {
+                order_id: placed.order_id,
+                account_key: request.account,
+                status: placed.status,
+            })
         })
     }
 
     fn cancel_order<'a>(
         &'a self,
         account: &'a AccountKey,
-        _order_id: &'a str,
+        order_id: &'a str,
     ) -> AdapterFuture<'a, Result<(), ApiError>> {
-        Box::pin(async move {
-            self.check_account(account, "cancel_order")?;
-            Err(ccxt_error(
-                ErrorCode::LiveDisabled,
-                "Торговля выключена: отмена крипто-ордеров через ccxt запланирована в P6-2.",
-                "cancel_order",
-            ))
-        })
+        Box::pin(async move { self.cancel_testnet_order(account, order_id, None).await })
     }
 }
 

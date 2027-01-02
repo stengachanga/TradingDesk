@@ -5,13 +5,14 @@ use std::net::SocketAddr;
 
 use bytes::Bytes;
 use http::{Response, StatusCode};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
@@ -68,9 +69,25 @@ fn json_response(status: StatusCode, value: Value) -> Response<Full<Bytes>> {
         .unwrap()
 }
 
-async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
-    let path = req.uri().path();
-    let query = req.uri().query().unwrap_or("");
+#[derive(Default)]
+struct MockState {
+    orders: Mutex<Vec<Value>>,
+    next_id: Mutex<u64>,
+}
+
+async fn handle(
+    req: Request<Incoming>,
+    state: Arc<MockState>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
+    let bridge_hdr = req
+        .headers()
+        .get("x-tradingdesk-bridge")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
 
     if path == "/health" {
         return Ok(json_response(
@@ -80,6 +97,104 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
     }
 
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if method == hyper::Method::POST
+        && parts.len() >= 5
+        && parts[0] == "v1"
+        && parts[1] == "exchanges"
+        && parts[3] == "testnet"
+        && parts[4] == "orders"
+    {
+        if bridge_hdr != "1" {
+            return Ok(json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "Отсутствует заголовок X-TradingDesk-Bridge: 1." }),
+            ));
+        }
+        let exchange = parts[2].to_ascii_lowercase();
+        let venue = exchange.to_ascii_uppercase();
+        if exchange == "nosandbox" {
+            return Ok(json_response(
+                StatusCode::NOT_IMPLEMENTED,
+                json!({ "error": "Биржа NOSANDBOX не поддерживает тестовую сеть (ccxt sandbox); выставление заявок на mainnet запрещено." }),
+            ));
+        }
+        if exchange == "nokeys" {
+            return Ok(json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": "Не заданы ключи тестовой сети для NOKEYS. Задайте CCXT_TESTNET_NOKEYS_API_KEY и CCXT_TESTNET_NOKEYS_SECRET." }),
+            ));
+        }
+        let body_bytes = req
+            .into_body()
+            .collect()
+            .await
+            .map(|c| c.to_bytes())
+            .unwrap_or_default();
+        let body: Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
+        let action = parts.get(5).copied().unwrap_or("");
+        if parts.len() == 5 {
+            let mut id_guard = state.next_id.lock().unwrap();
+            *id_guard += 1;
+            let oid = format!("tn-mock-{}", *id_guard);
+            let order = json!({
+                "orderId": oid,
+                "clientOrderId": body.get("clientOrderId").cloned().unwrap_or(Value::Null),
+                "symbol": body["symbol"].as_str().unwrap_or("BTC/USDT"),
+                "venue": venue,
+                "side": body["side"].as_str().unwrap_or("buy"),
+                "orderType": "limit",
+                "amount": body["amount"],
+                "filled": "0",
+                "price": body["price"],
+                "status": "new",
+                "cancellable": true,
+                "createdAt": "2027-01-02T00:00:00Z",
+                "testnet": true,
+            });
+            state.orders.lock().unwrap().push(order.clone());
+            return Ok(json_response(
+                StatusCode::OK,
+                json!({ "order": order, "testnet": true }),
+            ));
+        }
+        if action == "list" {
+            let orders = state.orders.lock().unwrap().clone();
+            return Ok(json_response(
+                StatusCode::OK,
+                json!({ "orders": orders, "testnet": true }),
+            ));
+        }
+        if action == "cancel" {
+            let oid = body["orderId"].as_str().unwrap_or("");
+            let mut orders = state.orders.lock().unwrap();
+            let before = orders.len();
+            orders.retain(|o| o["orderId"].as_str() != Some(oid));
+            if orders.len() == before {
+                return Ok(json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "order not found" }),
+                ));
+            }
+            return Ok(json_response(
+                StatusCode::OK,
+                json!({ "ok": true, "orderId": oid, "status": "cancelled", "testnet": true }),
+            ));
+        }
+        if action == "status" {
+            let oid = body["orderId"].as_str().unwrap_or("");
+            let orders = state.orders.lock().unwrap();
+            if let Some(found) = orders.iter().find(|o| o["orderId"].as_str() == Some(oid)) {
+                return Ok(json_response(
+                    StatusCode::OK,
+                    json!({ "order": found, "testnet": true }),
+                ));
+            }
+            return Ok(json_response(
+                StatusCode::NOT_FOUND,
+                json!({ "error": "order not found" }),
+            ));
+        }
+    }
     if parts.len() != 4 || parts[0] != "v1" || parts[1] != "exchanges" {
         return Ok(json_response(
             StatusCode::NOT_FOUND,
@@ -141,7 +256,7 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
 
     match resource {
         "market" => {
-            let sym = decode_query_param(query, "symbol")
+            let sym = decode_query_param(&query, "symbol")
                 .unwrap_or_default()
                 .to_ascii_uppercase();
             match markets.iter().find(|m| {
@@ -158,7 +273,7 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
             }
         }
         "markets" => {
-            let q = decode_query_param(query, "query")
+            let q = decode_query_param(&query, "query")
                 .unwrap_or_default()
                 .to_ascii_uppercase();
             let filtered: Vec<Value> = markets
@@ -178,7 +293,7 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
             ))
         }
         "ticker" => {
-            let sym = decode_query_param(query, "symbol")
+            let sym = decode_query_param(&query, "symbol")
                 .unwrap_or_default()
                 .to_ascii_uppercase();
             match sym.as_str() {
@@ -211,7 +326,7 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
             }
         }
         "orderbook" => {
-            let sym = decode_query_param(query, "symbol")
+            let sym = decode_query_param(&query, "symbol")
                 .unwrap_or_default()
                 .to_ascii_uppercase();
             if sym != "BTC/USDT" && sym != "ETH/USDT" {
@@ -232,7 +347,7 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
             ))
         }
         "ohlcv" => {
-            let sym = decode_query_param(query, "symbol")
+            let sym = decode_query_param(&query, "symbol")
                 .unwrap_or_default()
                 .to_ascii_uppercase();
             if sym != "BTC/USDT" && sym != "ETH/USDT" {
@@ -278,6 +393,7 @@ pub async fn start_mock_ccxt() -> MockCcxtServer {
         .expect("bind mock ccxt");
     let addr: SocketAddr = listener.local_addr().unwrap();
     let (tx, mut rx) = oneshot::channel();
+    let state = Arc::new(MockState::default());
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -285,9 +401,10 @@ pub async fn start_mock_ccxt() -> MockCcxtServer {
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { break; };
                     let io = TokioIo::new(stream);
+                    let state = state.clone();
                     tokio::spawn(async move {
                         let _ = http1::Builder::new()
-                            .serve_connection(io, service_fn(handle))
+                            .serve_connection(io, service_fn({ let st = state.clone(); move |req| handle(req, st.clone()) }))
                             .await;
                     });
                 }

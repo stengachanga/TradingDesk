@@ -77,8 +77,9 @@ impl DeskBackend {
                 obj.insert("brokerId".into(), json!("ccxt"));
                 obj.insert("accountId".into(), json!(key.account_id()));
                 obj.insert("mode".into(), json!(conn.mode));
-                obj.insert("liveTrading".into(), json!(false));
-                obj.insert("readOnly".into(), json!(true));
+                obj.insert("liveTrading".into(), json!(self.manager.live_allowed(&key)));
+                obj.insert("readOnly".into(), json!(false));
+                obj.insert("testnet".into(), json!(true));
                 obj.insert("exchange".into(), json!(adapter.exchange()));
                 obj.insert("venue".into(), json!(adapter.venue()));
             }
@@ -94,9 +95,9 @@ impl DeskBackend {
             ErrorCode::AdapterUnavailable
         };
         let message = if live_gate {
-            "P6-2: выставление, снятие и изменение крипто-заявок ccxt выключены, в том числе на testnet и mainnet; доступен только dry-run лимитной заявки (preview_order)."
+            "Изменение крипто-заявок ccxt не поддерживается; отмените заявку и выставьте новую в тестовой сети (ccxt sandbox)."
         } else {
-            "Портфель, список заявок и изменение заявок для счёта ccxt пока недоступны; dry-run лимитной заявки доступен через preview_order (P6-2)."
+            "Портфель и изменение заявок для счёта ccxt не поддерживаются в срезе P6-2b; доступны dry-run, выставление, снятие и список заявок тестовой сети (ccxt sandbox)."
         };
         ApiError::new(code, message)
             .with_detail("brokerId", "ccxt")
@@ -237,7 +238,7 @@ fn iso_to_unix(value: &str) -> i64 {
 pub(crate) fn ccxt_market_unsupported() -> ApiError {
     ApiError::new(
         ErrorCode::Unsupported,
-        "Рыночные заявки для крипто-счетов ccxt не поддерживаются: в P6-2 доступны только лимитные заявки (dry-run).",
+        "Рыночные заявки для крипто-счетов ccxt не поддерживаются: доступны только лимитные заявки (dry-run и тестовая сеть ccxt sandbox).",
     )
     .with_detail("brokerId", "ccxt")
     .with_detail("orderType", "market")
@@ -323,11 +324,150 @@ impl DeskBackend {
             "lot": 1,
             "checks": checks,
             "issues": issues,
-            "placementNote": "P6-2: выставление и снятие крипто-заявок выключены (LiveDisabled), включая testnet и mainnet.",
+            "placementNote": "Тестовая сеть биржи (ccxt sandbox). Выставление и снятие доступны только при включённом live-переключателе подключения; mainnet запрещён.",
+            "testnet": true,
             "accountKey": account_key.to_canonical_string(),
             "brokerId": binding.broker_id,
             "mode": binding.mode,
-            "liveTrading": false,
+            "liveTrading": self.manager.live_allowed(account_key),
+        }))
+    }
+
+    /// P6-2b: open orders for a ccxt account on the exchange TESTNET (ccxt sandbox).
+    pub(crate) async fn ccxt_orders(
+        &self,
+        connection_id: &str,
+        account_id: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let adapter = self.ccxt_adapter(connection_id)?;
+        let expected_venue = adapter.venue();
+        let target_id = account_id.unwrap_or(expected_venue);
+        let key = AccountKey::new(
+            desk_core::ConnectionId::parse(connection_id)?,
+            BrokerId::Ccxt,
+            target_id,
+        )?;
+        let orders = adapter.list_testnet_orders(&key, None).await?;
+        let items: Vec<Value> = orders
+            .into_iter()
+            .map(|o| {
+                let quote = o.symbol.split('/').nth(1).unwrap_or("USDT").to_string();
+                json!({
+                    "orderId": o.order_id,
+                    "clientOrderId": o.client_order_id,
+                    "accountId": key.account_id(),
+                    "accountKey": key.to_canonical_string(),
+                    "brokerId": "ccxt",
+                    "testnet": true,
+                    "ticker": o.symbol,
+                    "venue": o.venue,
+                    "side": o.side,
+                    "orderType": o.order_type,
+                    "qty": o.amount,
+                    "filledQty": o.filled,
+                    "qtyLots": o.amount.parse::<f64>().unwrap_or(0.0),
+                    "filledQtyLots": o.filled.parse::<f64>().unwrap_or(0.0),
+                    "price": o.price,
+                    "currency": quote,
+                    "status": o.status,
+                    "cancellable": o.cancellable,
+                    "createdAt": o.created_at,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "accountId": key.account_id(),
+            "accountKey": key.to_canonical_string(),
+            "brokerId": "ccxt",
+            "mode": "sandbox",
+            "testnet": true,
+            "items": items,
+        }))
+    }
+
+    /// P6-2b: place a limit order on the exchange TESTNET (ccxt sandbox).
+    /// Runs P6-2 dry-run validation first and submits the rounded quantity and price.
+    pub(crate) async fn ccxt_place(
+        &self,
+        key: &AccountKey,
+        ticker: &str,
+        venue: Option<&str>,
+        side: Side,
+        body: &Value,
+    ) -> Result<Value, ApiError> {
+        let adapter = self.ccxt_adapter(key.connection_id().as_str())?;
+        let live = self.manager.live_allowed(key);
+        adapter.set_live_opt_in(live);
+        if !live {
+            self.manager.require_trade(Some(key))?;
+        }
+        let preview = self.ccxt_preview(key, ticker, venue, side, body).await?;
+        if preview.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return Ok(preview);
+        }
+        let qty_rounded = preview
+            .get("qtyRounded")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let price_rounded = preview
+            .get("priceRounded")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let client_order_id = body
+            .get("clientOrderId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let placed = adapter
+            .place_testnet_limit(
+                key,
+                ticker,
+                venue,
+                side,
+                qty_rounded,
+                price_rounded,
+                client_order_id,
+            )
+            .await?;
+        Ok(json!({
+            "dryRun": false,
+            "testnet": true,
+            "orderId": placed.order_id,
+            "clientOrderId": placed.client_order_id,
+            "ticker": placed.symbol,
+            "venue": placed.venue,
+            "side": placed.side,
+            "orderType": "limit",
+            "qty": placed.amount,
+            "filledQty": placed.filled,
+            "price": placed.price,
+            "status": placed.status,
+            "accountKey": key.to_canonical_string(),
+            "brokerId": "ccxt",
+            "mode": "sandbox",
+        }))
+    }
+
+    /// P6-2b: cancel an order on the exchange TESTNET (ccxt sandbox).
+    pub(crate) async fn ccxt_cancel(
+        &self,
+        key: &AccountKey,
+        order_id: &str,
+        symbol: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let adapter = self.ccxt_adapter(key.connection_id().as_str())?;
+        let live = self.manager.live_allowed(key);
+        adapter.set_live_opt_in(live);
+        if !live {
+            self.manager.require_trade(Some(key))?;
+        }
+        adapter.cancel_testnet_order(key, order_id, symbol).await?;
+        Ok(json!({
+            "ok": true,
+            "testnet": true,
+            "orderId": order_id,
+            "accountKey": key.to_canonical_string(),
+            "brokerId": "ccxt",
         }))
     }
 }

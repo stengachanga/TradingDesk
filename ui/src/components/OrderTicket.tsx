@@ -165,11 +165,15 @@ export function OrderTicket({
   const previewOk =
     result?.ok === true && checkedKey === currentKey && accountKey !== null && bindingMatches;
   const accountLive = account?.liveTrading ?? liveTrading;
-  const canPlace = !crypto && accountLive && previewOk && !pending;
+  const canPlace = accountLive && previewOk && !pending;
   const sideLabel = side === "buy" ? "покупку" : "продажу";
 
   const placeHint = crypto
-    ? "Крипто-заявки ccxt в P6-2 не выставляются: доступен только dry-run лимитной заявки."
+    ? !accountLive
+      ? "Выставление в тестовую сеть (ccxt sandbox) выключено: включите live у подключения в «Подключениях». Доступен dry-run."
+      : !previewOk
+        ? "Сначала нажмите «Проверить (dry-run)» для текущих стороны, количества и цены. Заявка уйдёт только в тестовую сеть биржи (ccxt sandbox)."
+        : `«Выставить» отправит лимитную заявку на ${sideLabel} в тестовую сеть биржи (ccxt sandbox), не на mainnet.`
     : !accountKey
     ? "Выберите конкретный счёт в верхней панели: place и cancel требуют accountKey."
     : !accountLive
@@ -276,7 +280,13 @@ export function OrderTicket({
         body: JSON.stringify({
           ticker,
           side,
-          qtyLots: Number(qtyLots),
+          ...(crypto
+            ? {
+                qty: qtyLots.trim().replace(",", "."),
+                orderType: "limit",
+                ...(venue ? { venue } : {}),
+              }
+            : { qtyLots: Number(qtyLots) }),
           price: effectivePrice,
           accountKey,
           previewAccountKey: previewBinding?.accountKey ?? accountKey,
@@ -293,7 +303,9 @@ export function OrderTicket({
         setCheckedKey(null);
         setLastOrderId(body.orderId);
         setPlaced(
-          `Песочница приняла заявку на ${sideLabel} ${body.orderId}, статус ${body.status ?? "new"}. Исполнение только внутри песочницы.`,
+          crypto
+            ? `Тестовая сеть (ccxt sandbox) приняла лимитную заявку на ${sideLabel} ${body.orderId}, статус ${body.status ?? "new"}. Только тестовая сеть, не mainnet.`
+            : `Песочница приняла заявку на ${sideLabel} ${body.orderId}, статус ${body.status ?? "new"}. Исполнение только внутри песочницы.`,
         );
         onOrderPlaced?.();
       } else if (!response.ok || isApiErrorBody(body)) {
@@ -333,6 +345,7 @@ export function OrderTicket({
       const listBody = (await listResponse.json()) as {
         items?: Array<{
           orderId: string;
+          ticker?: string | null;
           cancellable: boolean;
           createdAt?: string | null;
           accountKey?: string | null;
@@ -354,6 +367,9 @@ export function OrderTicket({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           orderId: target.orderId,
+          ticker:
+            listBody.items?.find((item) => item.orderId === target.orderId)?.ticker ??
+            ticker,
           accountKey:
             listBody.items?.find((item) => item.orderId === target.orderId)?.accountKey ??
             accountKey ??
@@ -419,15 +435,24 @@ export function OrderTicket({
         {account ? (
           <span className="truncate font-mono">
             {brokerLabel(account.brokerId)} · {account.name} ·{" "}
-            <span
-              className={
-                account.mode === "live"
-                  ? "font-semibold text-[var(--color-ask)]"
-                  : "font-semibold text-[var(--color-accent)]"
-              }
-            >
-              {account.mode === "live" ? "LIVE" : "SANDBOX"}
-            </span>
+            {crypto ? (
+              <span
+                data-testid="ticket-testnet-badge"
+                className="rounded-sm border border-[var(--color-accent)]/60 bg-[var(--color-accent)]/10 px-1 py-0.5 text-[10px] font-semibold text-[var(--color-accent)]"
+              >
+                ТЕСТОВАЯ СЕТЬ
+              </span>
+            ) : (
+              <span
+                className={
+                  account.mode === "live"
+                    ? "font-semibold text-[var(--color-ask)]"
+                    : "font-semibold text-[var(--color-accent)]"
+                }
+              >
+                {account.mode === "live" ? "LIVE" : "SANDBOX"}
+              </span>
+            )}
           </span>
         ) : (
           <span className="text-[var(--color-muted)]">не выбран (Все счета)</span>
@@ -570,10 +595,10 @@ export function OrderTicket({
           data-testid="ticket-crypto-note"
           className={result ? "sr-only" : "text-[11px] leading-snug text-[var(--color-muted)]"}
         >
-          Крипто-счёт ccxt: {ticker}
+          Крипто-счёт ccxt (ТЕСТОВАЯ СЕТЬ): {ticker}
           {venue ? " · " + venue : ""}. Только лимитная заявка, количество дробное.
-          «Проверить (dry-run)» сверяет шаг количества и цены, минимальное количество и
-          сумму и оценивает комиссию. Выставление и снятие крипто-заявок выключены.
+          «Проверить (dry-run)» сверяет шаг, лимиты и комиссию; выставление работает только
+          в тестовой сети биржи (ccxt sandbox) при включённом live подключения, mainnet запрещён.
         </p>
       )}
       <p

@@ -947,7 +947,9 @@ impl DeskBackend {
     ) -> Result<Value, ApiError> {
         let target = self.read_target(key, legacy_account_id)?;
         if self.broker_of(&target.connection_id) == Some(BrokerId::Ccxt) {
-            return Err(self.ccxt_readonly_error("list_orders", false));
+            return self
+                .ccxt_orders(&target.connection_id, target.account_id.as_deref())
+                .await;
         }
         if self.broker_of(&target.connection_id) == Some(BrokerId::Quik) {
             return self
@@ -1526,19 +1528,14 @@ impl DeskBackend {
     /// Place on the explicit accountKey. Returns Ok(value) for success or preview failure body.
     pub async fn place(&self, body: &Value) -> Result<Value, ApiError> {
         let (key, token, live) = self.check_trade(body, "place_order", true)?;
-        // P6-2: ccxt placement is always refused with the explicit crypto message,
-        // before the generic live-gate error.
-        if key.broker_id() == BrokerId::Ccxt {
-            let requested_type = body
-                .get("orderType")
-                .and_then(|v| v.as_str())
-                .unwrap_or("limit")
-                .trim()
-                .to_ascii_lowercase();
-            if requested_type == "market" {
-                return Err(ccxt_market_unsupported());
-            }
-            return Err(self.ccxt_readonly_error("place_order", true));
+        let requested_type = body
+            .get("orderType")
+            .and_then(|v| v.as_str())
+            .unwrap_or("limit")
+            .trim()
+            .to_ascii_lowercase();
+        if key.broker_id() == BrokerId::Ccxt && requested_type == "market" {
+            return Err(ccxt_market_unsupported());
         }
         if !live {
             self.manager.require_trade(Some(&key))?;
@@ -1549,7 +1546,12 @@ impl DeskBackend {
             .unwrap_or("")
             .to_string();
         let side = parse_side(body.get("side"))?;
-        let qty_lots = parse_qty(body.get("qtyLots"))?;
+        // P6-2b: ccxt uses fractional quantities parsed inside ccxt_place/ccxt_preview.
+        let qty_lots = if key.broker_id() == BrokerId::Ccxt {
+            0
+        } else {
+            parse_qty(body.get("qtyLots"))?
+        };
         let price = body
             .get("price")
             .and_then(|v| v.as_str())
@@ -1582,7 +1584,8 @@ impl DeskBackend {
         let account_id = key.account_id().to_string();
         if key.broker_id() == BrokerId::Ccxt {
             let _ = token;
-            return Err(self.ccxt_readonly_error("place_order", true));
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self.ccxt_place(&key, &ticker, venue, side, body).await;
         }
         if key.broker_id() == BrokerId::Quik {
             let _ = token;
@@ -2170,10 +2173,6 @@ impl DeskBackend {
             .trim()
             .to_string();
         let (key, token, live) = self.check_trade(body, "cancel_order", false)?;
-        // P6-2: explicit ccxt refusal before the generic live-gate error.
-        if key.broker_id() == BrokerId::Ccxt {
-            return Err(self.ccxt_readonly_error("cancel_order", true));
-        }
         if !live {
             self.manager.require_trade(Some(&key))?;
         }
@@ -2183,13 +2182,14 @@ impl DeskBackend {
                     .with_detail("field", "orderId"),
             );
         }
-        if key.broker_id() == BrokerId::Ccxt {
-            return Err(self.ccxt_readonly_error("cancel_order", true));
-        }
         before(&order_id);
         if key.broker_id() == BrokerId::Ccxt {
             let _ = (token, live);
-            return Err(self.ccxt_readonly_error("cancel_order", true));
+            let symbol = body
+                .get("symbol")
+                .or_else(|| body.get("ticker"))
+                .and_then(|v| v.as_str());
+            return self.ccxt_cancel(&key, &order_id, symbol).await;
         }
         if key.broker_id() == BrokerId::Quik {
             let _ = (token, live);

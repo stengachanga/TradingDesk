@@ -110,7 +110,18 @@ export function Connections() {
                 </span>
               </td>
               <td className="px-2 py-1">{brokerLabel(c.brokerId)}</td>
-              <td className="px-2 py-1 uppercase">{c.mode}</td>
+              <td className="px-2 py-1 uppercase">
+                {c.brokerId === "ccxt" ? (
+                  <span
+                    data-testid="ccxt-testnet-badge"
+                    className="inline-block rounded-sm border border-[var(--color-accent)]/60 bg-[var(--color-accent)]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-accent)]"
+                  >
+                    ТЕСТОВАЯ СЕТЬ
+                  </span>
+                ) : (
+                  c.mode
+                )}
+              </td>
               <td className="px-2 py-1">{c.tokenConfigured ? (c.tokenSource ? "задан · " + tokenSourceLabel(c.tokenSource) : "задан") : "нет"}</td>
               <td className="px-2 py-1">
                 <button
