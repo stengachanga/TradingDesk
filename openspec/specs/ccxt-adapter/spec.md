@@ -107,20 +107,48 @@
 - **WHEN** preview или place для счёта ccxt указывает `orderType: "market"`
 - **THEN** возвращается `Unsupported` с сообщением, что доступны только лимитные заявки
 
-### Requirement: Crypto order placement stays disabled in P6-2
+### Requirement: Testnet-only limit order placement and cancellation for ccxt accounts
 
-В срезе P6-2 выставление и снятие заявок для счёта `ccxt` SHALL возвращать `LiveDisabled`, включая testnet и mainnet. Мост `scripts/ccxt-bridge.mjs` SHALL принимать только GET и SHALL слушать только `127.0.0.1`. Ключи API бирж SHALL NOT использоваться.
+В срезе P6-2b выставление, снятие и список открытых заявок для счёта `ccxt` SHALL работать исключительно в тестовой сети биржи (`exchange.setSandboxMode(true)`) и SHALL быть защищены тем же per-connection live opt-in, что и остальные брокеры. Выставление и снятие на mainnet SHALL быть невозможны: код моста SHALL NOT иметь флага отключения sandbox, а биржи без sandbox URL SHALL отклоняться с `Unsupported` (HTTP 501). Перед выставлением SHALL выполняться dry-run проверка P6-2, и на мост SHALL отправляться округлённые количество и цена. Рыночные заявки SHALL возвращать `Unsupported`, изменение заявок (`modify`) SHALL оставаться неподдерживаемым.
 
-#### Scenario: Place on a ccxt account
+#### Scenario: Testnet limit place, list and cancel with live opt-in
 
-- **WHEN** клиент вызывает place или cancel с `accountKey` счёта ccxt
-- **THEN** возвращается `LiveDisabled` с пояснением, что доступен только dry-run лимитной заявки
+- **WHEN** у подключения `ccxt` (sandbox) включён live opt-in и клиент отправляет лимитную заявку с дробным количеством
+- **THEN** адаптер выполняет dry-run округление, выставляет заявку через `POST /v1/exchanges/<биржа>/testnet/orders`, заявка появляется в `list_orders` и снимается через `cancel`
 
-### Requirement: W-ticket crypto mode
+#### Scenario: Live opt-in is off for ccxt account
 
-Когда активен счёт `ccxt`, `W-ticket` SHALL показывать пару и площадку, поле «Количество» с дробным вводом и кнопку «Проверить (dry-run)», SHALL показывать результат dry-run (округление, сумма, оценка комиссии, проверки) и SHALL оставлять кнопку выставления недоступной.
+- **WHEN** live opt-in подключения `ccxt` выключен и клиент вызывает `place` или `cancel`
+- **THEN** возвращается `LiveDisabled` без обращения к бирже
 
-#### Scenario: Dry-run button on a ccxt account
+#### Scenario: Exchange without sandbox URL
 
-- **WHEN** активен счёт ccxt и пользователь нажимает «Проверить (dry-run)»
-- **THEN** тикет показывает результат проверки, а заявка не выставляется
+- **WHEN** клиент пытается выставить заявку на бирже ccxt без объявленного sandbox URL
+- **THEN** мост отклоняет запрос с HTTP 501 (`Unsupported`), не обращаясь к mainnet
+
+### Requirement: Bridge testnet credentials and CSRF protection
+
+Мост `scripts/ccxt-bridge.mjs` SHALL слушать только `127.0.0.1`, SHALL отклонять не-loopback заголовок `Host` (HTTP 403), и на POST-запросах SHALL отклонять браузерные `Origin`/`Referer`, требовать заголовок `X-TradingDesk-Bridge: 1` и при заданном `CCXT_BRIDGE_TOKEN` проверять `X-TradingDesk-Bridge-Token`. Ключи API тестовой сети SHALL читаться только из переменных окружения процесса моста (`CCXT_TESTNET_<EXCHANGE>_API_KEY`, `_SECRET`, опционально `_PASSWORD`), SHALL NOT приниматься по HTTP, SHALL NOT логироваться или возвращаться и SHALL маскироваться как `[REDACTED]` в любых текстах ошибок.
+
+#### Scenario: Cross-origin POST or secret in error
+
+- **WHEN** POST приходит с заголовком `Origin` или без `X-TradingDesk-Bridge: 1`, либо внутренняя ошибка содержит значение ключа из env
+- **THEN** мост возвращает HTTP 403 в первом случае и заменяет секрет на `[REDACTED]` во втором
+
+### Requirement: W-ticket, W-connections and Blotter testnet indicators
+
+Для счёта `ccxt` интерфейс `W-connections`, `W-ticket` и блоттер SHALL явно показывать бейдж «ТЕСТОВАЯ СЕТЬ». В `W-ticket` при выключенном live opt-in кнопка выставления SHALL оставаться недоступной; при включённом live opt-in и пройденном dry-run кнопка SHALL выставлять лимитную заявку в тестовую сеть биржи, а заявка SHALL отображаться в блоттере с дробным количеством и кнопкой снятия.
+
+#### Scenario: Testnet badge and dry-run before place
+
+- **WHEN** активен счёт `ccxt` в `W-ticket`
+- **THEN** отображается бейдж «ТЕСТОВАЯ СЕТЬ», кнопка «Проверить (dry-run)» показывает округление и проверки, а выставление доступно только после успешного dry-run при включённом live opt-in
+
+### Requirement: Sandbox trading capability is shown before placing an order
+
+Мост SHALL сообщать `sandboxTrading` (true/false) через `GET /v1/exchanges/<биржа>/capabilities`, а также в ответах markets и market, без использования ключей и без сетевых запросов для определения этой возможности. Backend SHALL передавать этот флаг в счёт ccxt и в ответ dry-run; если флаг определить нельзя, SHALL возвращаться `null` без удаления счёта. При `sandboxTrading: false` интерфейс `W-ticket` и `W-connections` SHALL сразу показывать «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run», кнопка выставления SHALL быть неактивна, а рыночные данные и dry-run SHALL продолжать работать.
+
+#### Scenario: Kraken account without a sandbox
+
+- **WHEN** пользователь открывает подключение Kraken, у которого в установленной версии ccxt нет sandbox URL
+- **THEN** счёт возвращает `sandboxTrading: false`, тикет и подключения сразу показывают уведомление, выставление отключено, а dry-run остаётся доступным

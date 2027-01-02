@@ -191,3 +191,36 @@ All MVP milestones (**M1–M12**) are complete. v2 progress: V2-1 (multi-account
 
 Apache License 2.0. See `LICENSE` and `NOTICE` (includes the Lightweight
 Charts attribution).
+
+## Крипто-заявки в тестовой сети (ccxt sandbox, P6-2b)
+
+Локальный мост `scripts/ccxt-bridge.mjs` слушает только `127.0.0.1:3931` и работает с `ccxt` (MIT), установленным пользователем отдельно (`npm install ccxt`). Выставление и снятие лимитных крипто-заявок поддерживается **только в тестовой сети биржи** (`exchange.setSandboxMode(true)`); mainnet в этом срезе невозможен.
+
+Ключи тестовой сети задаются **только** через переменные окружения процесса моста (не хранятся в репозитории, не передаются по HTTP, не логируются и маскируются в ошибках):
+
+```bash
+# Пример для Binance Spot Testnet (https://testnet.binance.vision/)
+export CCXT_TESTNET_BINANCE_API_KEY="ваш_ключ_тестовой_сети"
+export CCXT_TESTNET_BINANCE_SECRET="ваш_секрет_тестовой_сети"
+# Опционально (для бирж с passphrase, например OKX):
+# export CCXT_TESTNET_OKX_PASSWORD="ваш_пароль_тестовой_сети"
+# Опционально (общий локальный секрет между backend и мостом):
+# export CCXT_BRIDGE_TOKEN="случайный_локальный_токен"
+
+node scripts/ccxt-bridge.mjs
+```
+
+В интерфейсе: добавьте подключение «Крипта (ccxt)» в `W-connections`, при необходимости включите `live` именно для этого подключения (бейдж «ТЕСТОВАЯ СЕТЬ»), выберите криптопару, проверьте заявку кнопкой «Проверить (dry-run)» и выставьте лимитную заявку в тестовую сеть.
+
+### Какие биржи поддерживают заявки в тестовой сети
+
+| Биржа (id ccxt) | Лимитные заявки в тестовой сети |
+| --- | --- |
+| Binance (`binance`) | Да |
+| Bybit (`bybit`) | Да |
+| OKX (`okx`) | Да |
+| Kraken (`kraken`) | Нет — только рыночные данные и dry-run |
+
+Таблица проверена локально, без обращений к биржам, для ccxt 4.6.0. Мост определяет возможность по установленной версии ccxt: у биржи должен быть адрес тестовой сети (`urls.test`) и метод `setSandboxMode`. Поэтому список может отличаться в другой версии ccxt. Если тестовой сети нет, `W-ticket` и `W-connections` сразу показывают «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run», а кнопка выставления неактивна; рыночные данные и dry-run продолжают работать.
+
+В ccxt 4.6.0 тестовый режим доступен у следующих бирж, поддерживаемых мостом: `alpaca`, `apex`, `bequant`, `binance`, `binancecoinm`, `binanceus`, `binanceusdm`, `bingx`, `bitso`, `blofin`, `btse`, `bullish`, `bybit`, `bybiteu`, `bybitid`, `cryptocom`, `delta`, `deribit`, `derive`, `dydx`, `extended`, `fmfwio`, `gate`, `gateeu`, `gemini`, `grvt`, `hashkey`, `hitbtc`, `hollaex`, `hyperliquid`, `kalshi`, `lighter`, `modetrade`, `myokx`, `nado`, `ndax`, `okx`, `okxus`, `pacifica`, `paradex`, `phemex`, `poloniex`, `weex`, `woo`, `woofipro`, `zebpay`. Это означает только наличие тестового адреса в ccxt; реальные заявки не проверялись, и часть бирж ориентирована на другие рынки, кроме спотовых. Тестового режима нет, например, у `kraken`, `coinbase`, `kucoin` и `bitget`.

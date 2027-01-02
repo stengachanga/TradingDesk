@@ -138,10 +138,7 @@ async fn p6_2_trading_and_portfolio_return_adapter_unavailable_and_isolate_accou
         adapter.get_portfolio(&foreign).await.unwrap_err().code,
         ErrorCode::AccountMismatch
     );
-    assert_eq!(
-        adapter.list_orders(&own).await.unwrap_err().code,
-        ErrorCode::AdapterUnavailable
-    );
+    assert!(adapter.list_orders(&own).await.unwrap().is_empty());
     assert_eq!(
         adapter.list_operations(&own).await.unwrap_err().code,
         ErrorCode::AdapterUnavailable
@@ -290,4 +287,113 @@ async fn p6_2_market_rules_come_from_bridge_market_endpoint() {
         "{}",
         foreign.message
     );
+}
+
+#[tokio::test]
+async fn p6_2b_testnet_place_list_status_cancel_and_error_modes() {
+    let mock = start_mock_ccxt().await;
+    let adapter = CcxtAdapter::new(
+        ConnectionId::parse("ccxt-bin").unwrap(),
+        "binance",
+        Some(&mock.base_url),
+    )
+    .unwrap();
+    let own = adapter.account_key();
+
+    // Gate OFF -> LiveDisabled
+    let err = adapter
+        .place_testnet_limit(
+            &own,
+            "BTC/USDT",
+            Some("BINANCE"),
+            Side::Buy,
+            "0.00155",
+            "10000.005",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::LiveDisabled);
+
+    // Gate ON -> rounds qty/price via P6-2 dry-run and places on mock testnet
+    adapter.set_live_opt_in(true);
+    let placed = adapter
+        .place_testnet_limit(
+            &own,
+            "BTC/USDT",
+            Some("BINANCE"),
+            Side::Buy,
+            "0.00155",
+            "10000.005",
+            Some("cid-1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(placed.amount, "0.0015");
+    assert_eq!(placed.price, "10000");
+    assert_eq!(placed.symbol, "BTC/USDT");
+
+    let open = adapter.list_testnet_orders(&own, None).await.unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].order_id, placed.order_id);
+
+    let status = adapter
+        .get_testnet_order(&own, &placed.order_id, Some("BTC/USDT"))
+        .await
+        .unwrap();
+    assert_eq!(status.order_id, placed.order_id);
+
+    adapter
+        .cancel_testnet_order(&own, &placed.order_id, Some("BTC/USDT"))
+        .await
+        .unwrap();
+    assert!(adapter
+        .list_testnet_orders(&own, None)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Exchange without sandbox -> Unsupported (501)
+    let no_sb = CcxtAdapter::new(
+        ConnectionId::parse("ccxt-nosb").unwrap(),
+        "nosandbox",
+        Some(&mock.base_url),
+    )
+    .unwrap();
+    no_sb.set_live_opt_in(true);
+    let nosb_err = no_sb
+        .place_testnet_limit(
+            &no_sb.account_key(),
+            "BTC/USDT",
+            Some("NOSANDBOX"),
+            Side::Buy,
+            "0.0015",
+            "10000",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(nosb_err.code, ErrorCode::Unsupported);
+
+    // Missing testnet keys -> Unauthenticated (401)
+    let no_keys = CcxtAdapter::new(
+        ConnectionId::parse("ccxt-nokeys").unwrap(),
+        "nokeys",
+        Some(&mock.base_url),
+    )
+    .unwrap();
+    no_keys.set_live_opt_in(true);
+    let nokeys_err = no_keys
+        .place_testnet_limit(
+            &no_keys.account_key(),
+            "BTC/USDT",
+            Some("NOKEYS"),
+            Side::Buy,
+            "0.0015",
+            "10000",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(nokeys_err.code, ErrorCode::Unauthenticated);
 }

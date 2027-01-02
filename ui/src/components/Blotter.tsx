@@ -22,6 +22,9 @@ export type SandboxOrder = {
   orderType: string;
   qtyLots: number;
   filledQtyLots: number;
+  qty?: string | null;
+  filledQty?: string | null;
+  testnet?: boolean;
   price?: string | null;
   avgFillPrice?: string | null;
   currency: string;
@@ -390,7 +393,8 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
   }
 
   async function cancelOrder(orderId: string) {
-    const orderKey = orders.find((o) => o.orderId === orderId)?.accountKey ?? activeKey;
+    const orderObj = orders.find((o) => o.orderId === orderId);
+    const orderKey = orderObj?.accountKey ?? activeKey;
     if (!orderLiveTrading(accountState.accounts, orderKey, liveTrading) || cancellingId) return;
     setCancellingId(orderId);
     setNotice(null);
@@ -401,6 +405,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           orderId,
+          ticker: orderObj?.ticker ?? undefined,
           accountKey:
             orderKey ?? undefined,
         }),
@@ -588,6 +593,14 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                     </td>
                     <td className="px-2 py-1.5">
                       <BrokerBadge brokerId={orderBroker(order)} />
+                      {(orderBroker(order) === "ccxt" || order.testnet) && (
+                        <span
+                          data-testid="blotter-testnet-badge"
+                          className="ml-1 inline-block whitespace-nowrap rounded-sm border border-[var(--color-accent)]/60 bg-[var(--color-accent)]/10 px-1 text-[10px] font-semibold text-[var(--color-accent)]"
+                        >
+                          ТЕСТОВАЯ СЕТЬ
+                        </span>
+                      )}
                     </td>
                     <td className="px-2 py-1.5 text-[var(--color-text)]">
                       {order.ticker}
@@ -615,7 +628,7 @@ export function Blotter({ liveTrading, feed, refreshNonce }: BlotterProps) {
                       {order.orderType}
                     </td>
                     <td className="px-2 py-1.5 text-right text-[var(--color-text)]">
-                      {order.filledQtyLots}/{order.qtyLots}
+                      {order.filledQty ?? order.filledQtyLots}/{order.qty ?? order.qtyLots}
                     </td>
                     <td className="px-2 py-1.5 text-right text-[var(--color-text)]">
                       {formatPrice(order.price)}

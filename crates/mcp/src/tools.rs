@@ -226,18 +226,22 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "place_order",
-            "description": "Place a limit order in T-Invest sandbox. Defaults to dryRun=true. Live placement requires dryRun=false AND TINVEST_SANDBOX_LIVE=1.",
+            "description": "Place a limit order (sandbox/testnet). Defaults to dryRun=true. Placement requires dryRun=false AND per-connection live opt-in. For ccxt accounts (P6-2b): TESTNET (ccxt sandbox) only, fractional qty supported, mainnet impossible.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "ticker": { "type": "string" },
+                    "venue": { "type": "string" },
+                    "accountKey": { "type": "string" },
                     "side": { "type": "string", "enum": ["buy", "sell"], "default": "buy" },
                     "type": { "type": "string", "enum": ["limit"], "default": "limit" },
-                    "qtyLots": { "type": "integer", "minimum": 1 },
+                    "qtyLots": { "type": ["integer", "number", "string"], "description": "Lots for brokers; fractional quantity accepted for ccxt." },
+                    "qty": { "type": ["string", "number"], "description": "P6-2b: fractional crypto quantity for ccxt accounts." },
                     "price": { "type": "string", "description": "Decimal price string, e.g. \"273.97\"." },
+                    "clientOrderId": { "type": "string" },
                     "dryRun": { "type": "boolean", "default": true }
                 },
-                "required": ["ticker", "qtyLots", "price"],
+                "required": ["ticker", "price"],
                 "additionalProperties": false
             }
         }),
@@ -268,6 +272,9 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "orderId": { "type": "string" },
+                    "accountKey": { "type": "string" },
+                    "ticker": { "type": "string", "description": "Optional symbol (e.g. BTC/USDT) for ccxt cancelOrder." },
+                    "symbol": { "type": "string", "description": "Optional symbol alias for ccxt cancelOrder." },
                     "dryRun": { "type": "boolean", "default": true }
                 },
                 "required": ["orderId"],
@@ -462,7 +469,10 @@ struct PlaceOrderArgs {
     side: Side,
     #[serde(rename = "type", default = "default_limit_type")]
     order_type: String,
-    qty_lots: u32,
+    #[serde(default)]
+    qty_lots: Option<Value>,
+    #[serde(default)]
+    qty: Option<Value>,
     price: String,
     #[serde(default = "default_true")]
     dry_run: bool,
@@ -954,8 +964,26 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
         }
         "place_order" => {
             let parsed: PlaceOrderArgs = parse_args(args.clone(), "place_order")?;
-            let _ = (&parsed.ticker, parsed.side, parsed.qty_lots, &parsed.price);
+            let _ = (
+                &parsed.ticker,
+                parsed.side,
+                &parsed.qty_lots,
+                &parsed.qty,
+                &parsed.price,
+            );
+            let key = key_arg(&args)?;
             if !parsed.order_type.eq_ignore_ascii_case("limit") {
+                if key
+                    .as_ref()
+                    .is_some_and(|k| k.broker_id() == desk_core::BrokerId::Ccxt)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Unsupported,
+                        "Рыночные заявки для крипто-счетов ccxt не поддерживаются: доступны только лимитные заявки (dry-run и тестовая сеть ccxt sandbox).",
+                    )
+                    .with_detail("brokerId", "ccxt")
+                    .with_detail("orderType", parsed.order_type));
+                }
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
                     "В MVP поддерживается только тип заявки limit.",
@@ -963,7 +991,6 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                 .with_detail("field", "type"));
             }
             // C1: accountKey is required for place, dry-run or not.
-            let key = key_arg(&args)?;
             if key.is_none() {
                 return Err(desk_backend::missing_account_key("place_order"));
             }

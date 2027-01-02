@@ -31,6 +31,7 @@ describe("order-modify helpers", () => {
     assert.equal(modifyUnavailableReason(sampleOrder, "tinvest"), null);
     assert.equal(modifyUnavailableReason(sampleOrder, "alor"), null);
     assert.match(modifyUnavailableReason(sampleOrder, "finam") ?? "", /Финам Trade API v1/);
+    assert.match(modifyUnavailableReason(sampleOrder, "ccxt") ?? "", /ccxt не поддерживается/);
     assert.match(
       modifyUnavailableReason({ ...sampleOrder, orderType: "market" }, "alor") ?? "",
       /лимитных/,
