@@ -81,6 +81,7 @@ describe("W-connections form helpers (R-5)", () => {
     assert.equal(body.endpoint, "127.0.0.1:3900");
     assert.equal(body.dllPath, "C:\\TXmlConnector.dll");
     assert.equal(transaqAccountKey("tx-win:transaq:CL01"), "tx-win:transaq:CL01");
+    assert.equal(transaqAccountKey("ccxt-bin:ccxt:BINANCE"), "ccxt-bin:ccxt:BINANCE");
     assert.equal(transaqAccountKey("finam-1:finam:TRQD01"), null);
   });
 

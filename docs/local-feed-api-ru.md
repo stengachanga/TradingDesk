@@ -610,3 +610,12 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 
 - `POST /api/orders/modify/preview` — локальная проверка по правилам брокера-исполнителя (лот, шаг цены, `qtyLots >= filledQtyLots`, поддержка `modify_orders`). Ничего не отправляет на биржу; работает и при выключенном live. Для Финама возвращает `{ ok: false, modifySupported: false, issues: [{ code: "Unsupported", ... }] }`.
 - `POST /api/orders/modify` — требует `accountKey`, `orderId`, `ticker`, `side`, `qtyLots`, `price`, проверяет привязку `previewAccountKey`/`previewBrokerId`/`previewMode`, live-замок (`LiveDisabled` при выключенном live), гонки состояния (`AlreadyFilled` / `Rejected`) и частичное исполнение (`qtyLots < filledQtyLots`). Возвращает `{ ok: true, dryRun: false, orderId, previousOrderId, accountKey, brokerId, status, lotsRequested, lotsExecuted }`. Для Финама возвращает HTTP 501 `Unsupported`.
+
+
+## Подключение `ccxt` (P6-1, read-only)
+
+- `POST /api/connections` принимает `brokerId: "ccxt"`, `mode: "sandbox"`, необязательный `clientId` (биржа ccxt: `binance`, `bybit`, `okx`, `kraken`, по умолчанию `binance`; `MOEX`/`SPBX` запрещены) и необязательный `endpoint` (URL локального моста, по умолчанию `http://127.0.0.1:3931`). Токен не требуется.
+- `GET /api/accounts` возвращает read-only счёт `<connectionId>:ccxt:<VENUE>` (`liveTrading: false`, `readOnly: true`).
+- При передаче `accountKey=<connectionId>:ccxt:<VENUE>` маршруты `/api/instruments/search`, `/api/instrument`, `/api/orderbook` и `/api/candles` обслуживаются адаптером `desk-adapter-ccxt` через локальный мост `node scripts/ccxt-bridge.mjs` (использует публичные unauthenticated методы `ccxt` (MIT), установленного пользователем отдельно).
+- Канонический ключ криптопары — `tv:BTC/USDT@BINANCE`; с `MOEX` он не склеивается (`venue=MOEX` возвращает `NotFound`).
+- `/api/portfolio`, `/api/orders`, `/api/preview` возвращают `AdapterUnavailable`, а `/api/place`, `/api/cancel` и `set_live(true)` — `LiveDisabled` (запланировано в P6-2).

@@ -3,7 +3,7 @@ import { Search, Plus, X } from "lucide-react";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { extractApiError, isApiErrorBody, type ApiErrorEnvelope } from "@/lib/errors";
 import type { WatchlistRow } from "@/lib/watchlist";
-import { transaqAccountKey, useAccountState } from "@/lib/accounts";
+import { brokerOfAccountKey, transaqAccountKey, useAccountState } from "@/lib/accounts";
 
 export type SearchInstrumentItem = {
   ticker: string;
@@ -34,6 +34,8 @@ function kindLabel(kind: string): string {
       return "опцион";
     case "currency":
       return "валюта";
+    case "crypto":
+      return "крипто";
     default:
       return kind;
   }
@@ -112,7 +114,7 @@ export function InstrumentSearch({ onAddAndSelect }: InstrumentSearchProps) {
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Тикер, имя, ISIN…"
+            placeholder={brokerOfAccountKey(accounts.activeKey) === "ccxt" ? "Криптопара (BTC/USDT, ETH/USDT…)" : "Тикер, имя, ISIN…"}
             aria-label="Поиск инструмента"
             className="h-7 w-full rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] pl-7 pr-6 text-[11px] text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:outline-none"
           />

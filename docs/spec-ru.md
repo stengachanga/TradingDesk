@@ -1138,7 +1138,7 @@ KLineChart подключаем только если на канве нужны
 
 | ID | Фича | Сдано, когда | Виджет |
 | --- | --- | --- | --- |
-| P6-1 | Адаптер ccxt | Пара `BTC/USDT` как ticker + venue биржи. Ключ не склеивается с MOEX | `W-watch`, `W-search` |
+| P6-1 | Адаптер ccxt | Пара `BTC/USDT` как `ticker` + `venue` биржи (`tv:BTC/USDT@BINANCE`, `BrokerId::Ccxt`, `InstrumentKind::Crypto`, `desk-adapter-ccxt` + локальный read-only мост `scripts/ccxt-bridge.mjs` на `127.0.0.1:3931`). Ключ не склеивается с MOEX (`venue=MOEX` -> `NotFound`); ордера и портфель выключены до P6-2 | `W-watch`, `W-search`, `W-connections` |
 | P6-2 | Те же заявки | limit + dry-run на криптосчете, если биржа это умеет. Иначе `Rejected` с понятным code | `W-ticket` |
 | P6-3 | Опциональный бэктест | Отдельная команда вне `tauri dev`. Результат не смешивается с live-блоттером | `W-backtest` |
 

@@ -56,6 +56,7 @@ pub enum BrokerId {
     Alor,
     Transaq,
     Quik,
+    Ccxt,
 }
 
 impl BrokerId {
@@ -66,6 +67,7 @@ impl BrokerId {
             Self::Alor => "alor",
             Self::Transaq => "transaq",
             Self::Quik => "quik",
+            Self::Ccxt => "ccxt",
         }
     }
 
@@ -76,6 +78,7 @@ impl BrokerId {
             "alor" => Ok(Self::Alor),
             "transaq" => Ok(Self::Transaq),
             "quik" => Ok(Self::Quik),
+            "ccxt" => Ok(Self::Ccxt),
             _ => Err(invalid("Неизвестный brokerId.").with_detail("brokerId", value)),
         }
     }
@@ -85,7 +88,7 @@ impl BrokerId {
     pub const fn adapter_ready(self) -> bool {
         matches!(
             self,
-            Self::TInvest | Self::Finam | Self::Alor | Self::Transaq | Self::Quik
+            Self::TInvest | Self::Finam | Self::Alor | Self::Transaq | Self::Quik | Self::Ccxt
         )
     }
 
@@ -112,6 +115,7 @@ pub fn broker_catalog(os: &str) -> Vec<BrokerCatalogItem> {
         (BrokerId::Alor, "Алор"),
         (BrokerId::Transaq, "TRANSAQ"),
         (BrokerId::Quik, "QUIK"),
+        (BrokerId::Ccxt, "Крипта (ccxt)"),
     ]
     .into_iter()
     .map(|(broker_id, name)| {
@@ -1622,5 +1626,25 @@ mod tests {
         assert!(!adapter.capabilities().live_trading);
         let _: AdapterFuture<'_, Result<Vec<Instrument>, ApiError>> =
             adapter.find_instruments("SBER", None);
+    }
+
+    #[test]
+    fn ccxt_crypto_pair_key_never_merges_with_moex() {
+        assert_eq!(BrokerId::parse("ccxt").unwrap(), BrokerId::Ccxt);
+        for os in ["linux", "macos", "windows"] {
+            let catalog = broker_catalog(os);
+            let item = catalog
+                .iter()
+                .find(|i| i.broker_id == BrokerId::Ccxt)
+                .unwrap();
+            assert!(item.available, "ccxt must be available on {os}");
+            assert_eq!(item.reason, None);
+        }
+        let binance = CanonicalInstrumentKey::ticker_venue("BTC/USDT", "BINANCE").unwrap();
+        let bybit = CanonicalInstrumentKey::ticker_venue("BTC/USDT", "BYBIT").unwrap();
+        let moex = CanonicalInstrumentKey::ticker_venue("BTC/USDT", "MOEX").unwrap();
+        assert_eq!(binance.to_canonical_string(), "tv:BTC/USDT@BINANCE");
+        assert_ne!(binance, bybit);
+        assert_ne!(binance, moex);
     }
 }

@@ -326,7 +326,9 @@ export function Connections() {
                   ? "Пароль TRANSAQ"
                   : brokerId === "quik"
                     ? "Не нужен: QUIK уже открыт"
-                    : "Токен (в хранилище секретов)"
+                    : brokerId === "ccxt"
+                      ? "Не нужен (публичные данные ccxt)"
+                      : "Токен (в хранилище секретов)"
           }
           type="password"
           autoComplete="off"
@@ -436,6 +438,24 @@ export function Connections() {
             />
           </>
         )}
+        {brokerId === "ccxt" && (
+          <>
+            <input
+              aria-label="Биржа ccxt"
+              placeholder="Биржа (binance, bybit, okx…)"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              className="h-7 shrink-0 w-44 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+            <input
+              aria-label="URL моста ccxt"
+              placeholder="URL моста (http://127.0.0.1:3931)"
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+              className="h-7 shrink-0 w-52 rounded-sm border border-[var(--color-line)] bg-[var(--color-bg)] px-2 font-mono"
+            />
+          </>
+        )}
         <button
           type="submit"
           disabled={pending || !connectionId.trim()}
@@ -449,7 +469,9 @@ export function Connections() {
                 ? "Добавить TRANSAQ"
                 : brokerId === "quik"
                   ? "Добавить QUIK"
-                  : "Добавить sandbox"}
+                  : brokerId === "ccxt"
+                    ? "Добавить ccxt"
+                    : "Добавить sandbox"}
         </button>
       </form>
     </div>

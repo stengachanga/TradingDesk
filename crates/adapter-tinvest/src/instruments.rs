@@ -37,6 +37,7 @@ pub fn parse_instrument_kind(value: &str) -> Option<InstrumentKind> {
         "future" | "futures" => Some(InstrumentKind::Future),
         "option" | "options" => Some(InstrumentKind::Option),
         "currency" | "currencies" => Some(InstrumentKind::Currency),
+        "crypto" => Some(InstrumentKind::Crypto),
         "metal" | "commodity" => Some(InstrumentKind::Metal),
         "index" => Some(InstrumentKind::Index),
         "other" | "sp" | "dfa" => Some(InstrumentKind::Other),
@@ -69,7 +70,7 @@ fn proto_instrument_type(kind: InstrumentKind) -> Option<i32> {
         InstrumentKind::Currency => InstrumentType::Currency as i32,
         InstrumentKind::Metal => InstrumentType::Commodity as i32,
         InstrumentKind::Index => InstrumentType::Index as i32,
-        InstrumentKind::Other => return None,
+        InstrumentKind::Crypto | InstrumentKind::Other => return None,
     };
     Some(code)
 }
@@ -309,7 +310,7 @@ fn kind_rank(kind: InstrumentKind) -> u8 {
         InstrumentKind::Currency | InstrumentKind::Metal => 1,
         InstrumentKind::Bond => 2,
         InstrumentKind::Future | InstrumentKind::Option => 3,
-        InstrumentKind::Index | InstrumentKind::Other => 4,
+        InstrumentKind::Crypto | InstrumentKind::Index | InstrumentKind::Other => 4,
     }
 }
 

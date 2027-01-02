@@ -18,13 +18,14 @@ describe("V2-5 Finam connections", () => {
   it("offers T-Invest and Finam and labels Finam in Russian", () => {
     assert.deepEqual(
       BROKER_CHOICES.map((b) => b.id),
-      ["tinvest", "finam", "alor", "transaq", "quik"],
+      ["tinvest", "finam", "alor", "transaq", "quik", "ccxt"],
     );
     assert.equal(brokerLabel("finam"), "Финам");
     assert.equal(brokerLabel("alor"), "Алор");
     assert.equal(brokerLabel("tinvest"), "T-Invest");
     assert.equal(brokerLabel("transaq"), "TRANSAQ");
     assert.equal(brokerLabel("quik"), "QUIK");
+    assert.equal(brokerLabel("ccxt"), "Крипта (ccxt)");
   });
 
   it("builds a Finam connection request with optional clientId and endpoint", () => {
@@ -223,5 +224,37 @@ describe("v2.0.1 live badge follows the selected connection", () => {
   it("labels token sources", () => {
     assert.equal(tokenSourceLabel("env"), "env");
     assert.equal(tokenSourceLabel("memory"), "память");
+  });
+});
+
+describe("P6-1 ccxt crypto connections and key isolation", () => {
+  it("builds a ccxt connection payload with lowercase exchange id and optional bridge URL", () => {
+    assert.deepEqual(
+      buildConnectionRequest({
+        connectionId: " ccxt-bin ",
+        brokerId: "ccxt",
+        label: "Binance",
+        token: "",
+        clientId: " Binance ",
+        endpoint: " http://127.0.0.1:3931 ",
+      }),
+      {
+        connectionId: "ccxt-bin",
+        brokerId: "ccxt",
+        mode: "sandbox",
+        label: "Binance",
+        clientId: "binance",
+        endpoint: "http://127.0.0.1:3931",
+      },
+    );
+  });
+
+  it("keeps BTC/USDT@BINANCE isolated from MOEX and other crypto exchanges", () => {
+    const binance = canonicalInstrumentKey({ ticker: "BTC/USDT", venue: "BINANCE" });
+    const bybit = canonicalInstrumentKey({ ticker: "BTC/USDT", venue: "BYBIT" });
+    const moex = canonicalInstrumentKey({ ticker: "BTC/USDT", venue: "MOEX" });
+    assert.equal(binance, "tv:BTC/USDT@BINANCE");
+    assert.notEqual(binance, bybit);
+    assert.notEqual(binance, moex);
   });
 });
