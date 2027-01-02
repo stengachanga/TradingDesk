@@ -15,6 +15,7 @@ desk-adapter-transaq = { path = "../adapter-transaq" }
 desk-adapter-quik = { path = "../adapter-quik" }
 desk-adapter-ccxt = { path = "../adapter-ccxt" }
 desk-analytics = { path = "../analytics" }
+desk-backtest = { path = "../backtest" }
 desk-core.workspace = true
 desk-engine.workspace = true
 desk-robots = { path = "../robots" }

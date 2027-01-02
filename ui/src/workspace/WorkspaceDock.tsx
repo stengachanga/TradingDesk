@@ -80,6 +80,7 @@ import {
   RobotConfigWidget,
   KillWidget,
   RobotLogWidget,
+  BacktestWidget,
   TradeJournalWidget,
   CardWidget,
   ChartWidget,
@@ -121,6 +122,7 @@ const components = {
   "W-kill": KillWidget,
   "W-robot-log": RobotLogWidget,
   "W-trade-journal": TradeJournalWidget,
+  "W-backtest": BacktestWidget,
 };
 
 const SAVE_DEBOUNCE_MS = 400;

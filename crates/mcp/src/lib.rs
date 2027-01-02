@@ -39,6 +39,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_backtest_is_read_only_and_never_places_orders() {
+        let ctx = McpContext::in_memory(false, false);
+        let csv = "time,open,high,low,close,volume\n2026-01-01,100,102,99,101,100\n2026-01-02,101,104,100,103,120\n2026-01-03,103,106,102,105,130\n";
+        let resp = handle_line(
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 42,
+                "method": "tools/call",
+                "params": {
+                    "name": "run_backtest",
+                    "arguments": {
+                        "source": "csv",
+                        "csv": csv,
+                        "ticker": "DEMO",
+                        "venue": "MOEX",
+                        "strategy": "buy_and_hold",
+                        "params": { "qty": 5 }
+                    }
+                }
+            })
+            .to_string(),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let resp_val = serde_json::to_value(&resp).unwrap();
+        assert_eq!(resp_val["result"]["isError"], false, "{resp_val}");
+        let body: serde_json::Value =
+            serde_json::from_str(resp_val["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(body["status"], "done");
+        assert_eq!(body["result"]["metrics"]["tradesCount"], 1);
+    }
+
+    #[tokio::test]
     async fn initialize_returns_protocol_version_and_tools_capability() {
         let req = json!({
             "jsonrpc": "2.0",
@@ -78,8 +113,8 @@ mod tests {
         let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string();
         let resp = handle_line(&req, &test_ctx(false, false)).await.unwrap();
         let tools = resp.result.unwrap()["tools"].as_array().unwrap().clone();
-        assert_eq!(tools.len(), 20);
-        assert_eq!(tool_definitions().len(), 20);
+        assert_eq!(tools.len(), 21);
+        assert_eq!(tool_definitions().len(), 21);
 
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         for expected in [

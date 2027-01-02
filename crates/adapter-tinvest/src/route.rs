@@ -98,6 +98,16 @@ pub enum FeedRoute {
     },
     /// R-11: pull fills from connected brokers into the local trade journal.
     TradesSync,
+    /// P6-3: list built-in backtest strategies and parameter schemas.
+    BacktestStrategies,
+    /// P6-3: run a deterministic historical backtest (read-only, never places orders).
+    BacktestRun,
+    /// P6-3: poll status / progress / result of a backtest job.
+    BacktestStatus {
+        job_id: Option<String>,
+    },
+    /// P6-3: cooperatively cancel a running backtest job.
+    BacktestCancel,
     NotFound,
 }
 
@@ -201,6 +211,12 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
             query: query.to_string(),
         },
         ("POST", "/api/trades/sync") => FeedRoute::TradesSync,
+        ("GET" | "HEAD", "/api/backtest/strategies") => FeedRoute::BacktestStrategies,
+        ("POST", "/api/backtest/run") => FeedRoute::BacktestRun,
+        ("GET" | "HEAD", "/api/backtest/status") => FeedRoute::BacktestStatus {
+            job_id: query_value(query, "jobId").filter(|v| !v.is_empty()),
+        },
+        ("POST", "/api/backtest/cancel") => FeedRoute::BacktestCancel,
         _ => FeedRoute::NotFound,
     }
 }

@@ -224,3 +224,9 @@ node scripts/ccxt-bridge.mjs
 Таблица проверена локально, без обращений к биржам, для ccxt 4.6.0. Мост определяет возможность по установленной версии ccxt: у биржи должен быть адрес тестовой сети (`urls.test`) и метод `setSandboxMode`. Поэтому список может отличаться в другой версии ccxt. Если тестовой сети нет, `W-ticket` и `W-connections` сразу показывают «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run», а кнопка выставления неактивна; рыночные данные и dry-run продолжают работать.
 
 В ccxt 4.6.0 тестовый режим доступен у следующих бирж, поддерживаемых мостом: `alpaca`, `apex`, `bequant`, `binance`, `binancecoinm`, `binanceus`, `binanceusdm`, `bingx`, `bitso`, `blofin`, `btse`, `bullish`, `bybit`, `bybiteu`, `bybitid`, `cryptocom`, `delta`, `deribit`, `derive`, `dydx`, `extended`, `fmfwio`, `gate`, `gateeu`, `gemini`, `grvt`, `hashkey`, `hitbtc`, `hollaex`, `hyperliquid`, `kalshi`, `lighter`, `modetrade`, `myokx`, `nado`, `ndax`, `okx`, `okxus`, `pacifica`, `paradex`, `phemex`, `poloniex`, `weex`, `woo`, `woofipro`, `zebpay`. Это означает только наличие тестового адреса в ccxt; реальные заявки не проверялись, и часть бирж ориентирована на другие рынки, кроме спотовых. Тестового режима нет, например, у `kraken`, `coinbase`, `kucoin` и `bitget`.
+
+## Исторический бэктест (`W-backtest`, P6-3)
+
+Встроенный движок `desk-backtest` запускает стратегии (`sma_cross`, `rsi_reversion`, `buy_and_hold`, `limit_grid`, а также роботов фазы 4 по `robot IPC v1`) на исторических свечах подключённых адаптеров или из CSV без выставления реальных заявок. Подробная модель исполнения, формула Sharpe и бенчмарк (525 600 минутных свечей за 21 мс в release) описаны в [`docs/backtest-ru.md`](docs/backtest-ru.md).
+
+Лицензионная политика: **NautilusTrader (LGPL-3.0)** запрещён и не используется; **QuantConnect LEAN (Apache-2.0)** не встраивается в сборку (опциональный внешний follow-up через CSV/JSON экспорт).

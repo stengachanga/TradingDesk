@@ -23,6 +23,7 @@ import { RobotList } from "@/components/RobotList";
 import { RobotConfig } from "@/components/RobotConfig";
 import { KillSwitch } from "@/components/KillSwitch";
 import { RobotLog } from "@/components/RobotLog";
+import { Backtest } from "@/components/Backtest";
 import { Watchlist } from "@/components/Watchlist";
 import { quoteKey } from "@/lib/quotes";
 import type { WatchlistRow } from "@/lib/watchlist";
@@ -364,6 +365,16 @@ export function TradeJournalWidget() {
   return (
     <Frame>
       <TradeJournal feed={ws.feed} refreshNonce={ws.ordersRefresh} />
+    </Frame>
+  );
+}
+
+export function BacktestWidget(props: IDockviewPanelProps<WidgetParams>) {
+  const params = usePanelParams(props);
+  const { instrument } = usePanelInstrument(props, params);
+  return (
+    <Frame>
+      <Backtest ticker={instrument.ticker} venue={instrument.venue} />
     </Frame>
   );
 }

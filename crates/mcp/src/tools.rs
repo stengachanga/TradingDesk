@@ -368,6 +368,34 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "run_backtest",
+            "description": "Run a deterministic historical backtest of a built-in strategy or Phase 4 robot on historical candles (connected adapter, CSV text, or explicit bars). Strictly read-only: never places real orders.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "enum": ["adapter", "csv", "bars"], "description": "Data source: adapter candles, CSV text, or explicit bars." },
+                    "ticker": { "type": "string", "description": "Instrument ticker (e.g. BTC/USDT or DEMO)." },
+                    "venue": { "type": "string", "description": "Venue / exchange (e.g. MOEX, BINANCE)." },
+                    "accountKey": { "type": "string", "description": "Optional connectionId:brokerId:accountId for adapter candles." },
+                    "interval": { "type": "string", "enum": ["1m", "5m", "15m", "1h", "D", "1d", "W"], "default": "D" },
+                    "strategy": { "type": "string", "enum": ["sma_cross", "rsi_reversion", "buy_and_hold", "limit_grid", "robot_ipc"], "default": "sma_cross" },
+                    "params": { "type": "object", "description": "Strategy parameters (e.g. fastPeriod, slowPeriod, qty, orderType)." },
+                    "initialCash": { "type": "number", "default": 100000 },
+                    "commissionBps": { "type": "number", "default": 5 },
+                    "slippageBps": { "type": "number", "default": 2 },
+                    "lotSize": { "type": "number", "default": 1 },
+                    "priceStep": { "type": "number", "default": 0.01 },
+                    "fractional": { "type": "boolean", "default": false },
+                    "from": { "type": "integer", "description": "Optional start unix timestamp (seconds)." },
+                    "to": { "type": "integer", "description": "Optional end unix timestamp (seconds)." },
+                    "csv": { "type": "string", "description": "OHLCV CSV text when source=csv." },
+                    "bars": { "type": "array", "description": "Explicit OHLCV bars when source=bars." }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -1112,6 +1140,15 @@ pub async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> Result<Valu
                 sync: parsed.sync,
             };
             ctx.backend.trade_journal(&q).await
+        }
+        "run_backtest" => {
+            if !args.is_object() {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "Параметры run_backtest должны быть JSON-объектом.",
+                ));
+            }
+            ctx.backend.run_backtest_sync(&args).await
         }
         _ => Err(ApiError::new(
             ErrorCode::NotFound,

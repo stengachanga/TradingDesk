@@ -247,3 +247,8 @@ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
 - **P6-2b (тестовая сеть ccxt sandbox):** `place_order` (с `dryRun: false`, дробным `qty` и включённым per-connection live opt-in), `cancel_order` (принимает опциональный `ticker`/`symbol`) и `get_orders` работают против тестовой сети биржи через локальный мост (`setSandboxMode(true)`). Mainnet невозможен; при выключенном live opt-in возвращается `LiveDisabled`.
 - MCP `get_accounts` и `preview_order` возвращают для счёта ccxt флаг `sandboxTrading`. В ccxt 4.6.0 тестовые заявки доступны для `binance`, `bybit`, `okx`; у `kraken` флаг `false`: `preview_order` работает, а `place_order` при включённом live opt-in возвращает `Unsupported`. Полный список бирж — в README.
 - Поиск ранжирует результаты (точный символ, затем пары с базовым активом из запроса: `BTC/USDT`, `BTC/USD`, `BTC/USDC`), `get_instrument` ищет рынок по точному символу, площадка инструмента берётся из подключения.
+
+## Бэктест (`run_backtest`, P6-3, read-only)
+
+- Инструмент `run_backtest` (`readOnlyHint: true`) запускает детерминированный исторический бэктест встроенной стратегии или робота фазы 4 на свечах подключённого адаптера (`source: "adapter"`), CSV (`source: "csv"`) или явного массива свечей (`source: "bars"`).
+- Возвращает метрики (`totalReturnPct`, `maxDrawdownPct`, `winRatePct`, `profitFactor`, `sharpeRatio` с формулой, `tradesCount`, `exposurePct`), кривую капитала, список сделок, CSV-экспорт и предупреждение на русском языке. Реальные заявки никогда не выставляются.
