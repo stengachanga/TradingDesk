@@ -108,9 +108,38 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
             "priceStep": "0.01",
             "active": true
         }),
+        // A misbehaving bridge row that claims a foreign venue (must be dropped).
+        json!({
+            "symbol": "SOL/USDT",
+            "venue": "MOEX",
+            "name": "Solana / Tether (MOEX)",
+            "quote": "USDT",
+            "priceStep": "0.01",
+            "active": true
+        }),
+        // Kraken-like ordering: many pairs quoted in BTC come before BTC/USDT.
+        json!({ "symbol": "AAVE/BTC", "venue": venue, "name": format!("Aave / Bitcoin ({venue})"), "quote": "BTC", "priceStep": "0.000001", "active": true }),
+        json!({ "symbol": "ADA/BTC", "venue": venue, "name": format!("Cardano / Bitcoin ({venue})"), "quote": "BTC", "priceStep": "0.00000001", "active": true }),
     ];
 
     match resource {
+        "market" => {
+            let sym = decode_query_param(query, "symbol")
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            match markets.iter().find(|m| {
+                m["symbol"]
+                    .as_str()
+                    .unwrap_or("")
+                    .eq_ignore_ascii_case(&sym)
+            }) {
+                Some(m) => Ok(json_response(StatusCode::OK, json!({ "market": m }))),
+                None => Ok(json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": format!("symbol {sym} not found") }),
+                )),
+            }
+        }
         "markets" => {
             let q = decode_query_param(query, "query")
                 .unwrap_or_default()

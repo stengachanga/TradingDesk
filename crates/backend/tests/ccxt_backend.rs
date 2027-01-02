@@ -38,6 +38,17 @@ async fn start_simple_mock_ccxt() -> (String, oneshot::Sender<()>) {
                                     "active": true
                                 }]
                             }))
+                        } else if target.contains("/market?") {
+                            ("200 OK", json!({
+                                "market": {
+                                    "symbol": "BTC/USDT",
+                                    "venue": "BINANCE",
+                                    "name": "Bitcoin / Tether (BINANCE)",
+                                    "quote": "USDT",
+                                    "priceStep": "0.01",
+                                    "active": true
+                                }
+                            }))
                         } else if target.contains("/ticker") {
                             ("200 OK", json!({
                                 "symbol": "BTC/USDT",
@@ -190,5 +201,81 @@ async fn ccxt_connection_serves_read_only_market_data_and_blocks_live_and_moex_m
     assert_eq!(
         backend.portfolio(Some(&key), None).await.unwrap_err().code,
         ErrorCode::AdapterUnavailable
+    );
+}
+
+#[tokio::test]
+async fn ccxt_preview_modify_and_modify_are_refused_without_reaching_tinvest() {
+    let (mock_url, _shutdown) = start_simple_mock_ccxt().await;
+    let backend = DeskBackend::in_memory(false);
+    backend
+        .manager
+        .add(NewConnection {
+            connection_id: "ccxt-bin".into(),
+            broker_id: Some("ccxt".into()),
+            mode: Some("sandbox".into()),
+            label: Some("Binance".into()),
+            token: None,
+            client_id: Some("binance".into()),
+            endpoint: Some(mock_url),
+            auth_endpoint: None,
+            dll_path: None,
+        })
+        .unwrap();
+    let body = json!({
+        "accountKey": "ccxt-bin:ccxt:BINANCE",
+        "orderId": "ord-1",
+        "ticker": "BTC/USDT",
+        "venue": "BINANCE",
+        "side": "buy",
+        "qtyLots": 1,
+        "price": "10000.00"
+    });
+
+    let preview = backend.preview(&body).await.unwrap_err();
+    assert_eq!(preview.code, ErrorCode::AdapterUnavailable);
+
+    // Same honest read-only refusal as preview_order (previously fell through to T-Invest).
+    let preview_modify = backend.preview_modify(&body).await.unwrap_err();
+    assert_eq!(preview_modify.code, ErrorCode::AdapterUnavailable);
+    assert_eq!(
+        preview_modify
+            .details
+            .as_ref()
+            .unwrap()
+            .get("brokerId")
+            .map(String::as_str),
+        Some("ccxt")
+    );
+    assert_eq!(
+        preview_modify
+            .details
+            .as_ref()
+            .unwrap()
+            .get("operation")
+            .map(String::as_str),
+        Some("preview_modify")
+    );
+
+    // modify refuses with the read-only live gate error and never routes to T-Invest.
+    let modify = backend.modify(&body).await.unwrap_err();
+    assert_eq!(modify.code, ErrorCode::LiveDisabled);
+    assert_eq!(
+        modify
+            .details
+            .as_ref()
+            .unwrap()
+            .get("brokerId")
+            .map(String::as_str),
+        Some("ccxt")
+    );
+    assert_eq!(
+        modify
+            .details
+            .as_ref()
+            .unwrap()
+            .get("operation")
+            .map(String::as_str),
+        Some("modify_order")
     );
 }

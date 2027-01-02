@@ -369,12 +369,20 @@ impl CcxtAdapter {
             .or_else(|| item.get("ticker"))
             .and_then(Value::as_str)?;
         let symbol = normalize_crypto_symbol(raw_symbol);
-        let venue = item
+        // The venue always comes from this connection, never from the bridge response.
+        // A row that names a foreign venue (e.g. MOEX) is dropped so crypto keys
+        // can never be relabelled onto MOEX or another exchange.
+        if let Some(reported) = item
             .get("venue")
             .and_then(Value::as_str)
             .map(venue_from_exchange)
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| self.venue.clone());
+        {
+            if reported != self.venue {
+                return None;
+            }
+        }
+        let venue = self.venue.clone();
         // Validate canonical key does not violate ticker/venue rules.
         let _ = CanonicalInstrumentKey::ticker_venue(&symbol, &venue).ok()?;
         let name = item
@@ -468,17 +476,29 @@ impl MarketDataProvider for CcxtAdapter {
         Box::pin(async move {
             self.ensure_venue_matches(venue, "get_instrument")?;
             let target = normalize_crypto_symbol(ticker);
-            let found = self.find_instruments(&target, Some(25)).await?;
-            found
-                .into_iter()
-                .find(|i| i.ticker.eq_ignore_ascii_case(&target) && i.venue == self.venue)
-                .ok_or_else(|| {
-                    ccxt_error(
-                        ErrorCode::NotFound,
-                        format!("Криптопара {target} на бирже {} не найдена.", self.venue),
-                        "get_instrument",
-                    )
-                })
+            // Exact lookup through the bridge market endpoint: independent of search
+            // order and of any search limit.
+            let path = format!(
+                "/v1/exchanges/{}/market?symbol={}",
+                url_encode(&self.exchange),
+                url_encode(&target)
+            );
+            let not_found = || {
+                ccxt_error(
+                    ErrorCode::NotFound,
+                    format!("Криптопара {target} на бирже {} не найдена.", self.venue),
+                    "get_instrument",
+                )
+            };
+            let payload = match self.get_json(&path, "get_instrument").await {
+                Ok(payload) => payload,
+                Err(err) if err.code == ErrorCode::NotFound => return Err(not_found()),
+                Err(err) => return Err(err),
+            };
+            let item = payload.get("market").unwrap_or(&payload);
+            self.parse_instrument(item)
+                .filter(|i| i.ticker.eq_ignore_ascii_case(&target) && i.venue == self.venue)
+                .ok_or_else(not_found)
         })
     }
 

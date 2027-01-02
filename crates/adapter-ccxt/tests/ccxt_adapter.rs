@@ -191,3 +191,42 @@ async fn unreachable_bridge_returns_adapter_unavailable() {
     let err = adapter.find_instruments("BTC", Some(5)).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::AdapterUnavailable);
 }
+
+#[tokio::test]
+async fn search_rows_with_foreign_bridge_venue_are_dropped() {
+    let mock = start_mock_ccxt().await;
+    let adapter = CcxtAdapter::new(
+        ConnectionId::parse("ccxt-binance").unwrap(),
+        "binance",
+        Some(&mock.base_url),
+    )
+    .unwrap();
+    let all = adapter.find_instruments("", Some(50)).await.unwrap();
+    assert!(all.iter().all(|i| i.venue == "BINANCE"), "{all:?}");
+    assert!(all.iter().all(|i| i.exchange.as_deref() == Some("BINANCE")));
+    // SOL/USDT is reported by the mock with venue MOEX -> dropped.
+    let sol = adapter.find_instruments("SOL", Some(20)).await.unwrap();
+    assert!(sol.is_empty(), "{sol:?}");
+    let err = adapter
+        .get_instrument("SOL/USDT", Some("BINANCE"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn get_instrument_uses_exact_market_lookup() {
+    let mock = start_mock_ccxt().await;
+    let adapter = CcxtAdapter::new(
+        ConnectionId::parse("ccxt-kraken").unwrap(),
+        "kraken",
+        Some(&mock.base_url),
+    )
+    .unwrap();
+    // The mock lists AAVE/BTC and ADA/BTC before BTC/USDT; exact lookup still finds BTC/USDT.
+    let inst = adapter.get_instrument("btc/usdt", None).await.unwrap();
+    assert_eq!(inst.ticker, "BTC/USDT");
+    assert_eq!(inst.venue, "KRAKEN");
+    let err = adapter.get_instrument("DOGE/USDT", None).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}

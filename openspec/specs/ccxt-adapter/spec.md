@@ -51,3 +51,44 @@
 
 - **WHEN** клиент вызывает `get_portfolio` или `list_orders` для счёта `ccxt`
 - **THEN** ответ содержит ошибку `AdapterUnavailable`
+
+### Requirement: ccxt search ranks matches before applying the limit
+
+Мост `scripts/ccxt-bridge.mjs` SHALL собирать все совпадения поиска, ранжировать их (точный символ, затем пары с базовым активом, равным запросу, с приоритетом котируемых активов USDT, USD, USDC, затем остальные совпадения) и только после этого обрезать выдачу по `limit`. `get_instrument` SHALL получать рынок по точному символу через `GET /v1/exchanges/<биржа>/market?symbol=...` и SHALL NOT зависеть от порядка или лимита поиска.
+
+#### Scenario: BTC on a Kraken-like market list with limit 20
+
+- **WHEN** выполняется поиск `BTC` с `limit=20`, а пары `BTC/USDT` и `BTC/USD` стоят в списке рынков после более чем 20 пар, котируемых в BTC
+- **THEN** выдача начинается с `BTC/USDT`, `BTC/USD`, `BTC/USDC`
+
+#### Scenario: Instrument card does not depend on search order
+
+- **WHEN** запрашивается карточка `BTC/USDT` на подключении ccxt
+- **THEN** адаптер запрашивает рынок по точному символу и возвращает `BTC/USDT`, даже если поиск с лимитом не вернул бы эту пару
+
+### Requirement: Instrument venue comes from the ccxt connection
+
+Адаптер `desk-adapter-ccxt` SHALL брать `venue` инструмента из подключения и SHALL отбрасывать строки моста, у которых указан другой `venue` (включая `MOEX`).
+
+#### Scenario: Bridge row claims MOEX
+
+- **WHEN** мост возвращает рынок с `venue: "MOEX"` для подключения `binance`
+- **THEN** строка не попадает в результаты поиска, а карточка такого символа возвращает `NotFound`
+
+### Requirement: Order modification on a ccxt account is refused honestly
+
+Для счёта `ccxt` `preview_modify` SHALL возвращать `AdapterUnavailable`, а `modify` SHALL возвращать `LiveDisabled`; оба вызова SHALL NOT обращаться к T-Invest.
+
+#### Scenario: preview_modify for a ccxt account
+
+- **WHEN** клиент вызывает предпросмотр изменения заявки с `accountKey` `<connectionId>:ccxt:<VENUE>`
+- **THEN** ответ содержит `AdapterUnavailable` с `brokerId: "ccxt"`
+
+### Requirement: Watchlist and chart BBO show ccxt quotes when a ccxt account is active
+
+Когда активен счёт `ccxt`, UI SHALL периодически (интервал 2–5 с) запрашивать `GET /api/quote` с `accountKey` этого счёта для строк вочлиста на его бирже и выбранных инструментов (не более 20 за цикл, без перекрытия циклов), SHALL объединять полученные bid/ask с общей картой котировок `W-watch` и BBO графика и SHALL останавливать опрос, когда активный счёт больше не ccxt или окно закрыто. `GET /api/quote` без `accountKey` подключения `ccxt` SHALL возвращать `InvalidArgument`.
+
+#### Scenario: BTC/USDT in the watchlist with an active ccxt account
+
+- **WHEN** активен счёт `ccxt-bin:ccxt:BINANCE` и в вочлист добавлена пара `BTC/USDT · BINANCE`
+- **THEN** строка вочлиста и BBO графика показывают bid/ask, полученные через `get_quote` ccxt

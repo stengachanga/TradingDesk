@@ -1771,6 +1771,10 @@ impl DeskBackend {
             .to_string();
         let key = parse_account_key_value(body.get("accountKey"))?;
         let (account_key, token) = self.preview_account(key.as_ref()).await?;
+        if account_key.broker_id() == BrokerId::Ccxt {
+            // Same honest read-only refusal as preview_order; never fall through to T-Invest.
+            return Err(self.ccxt_readonly_error("preview_modify", false));
+        }
         let binding = self.manager.binding(&account_key)?;
 
         if account_key.broker_id() == BrokerId::Finam {
@@ -1895,6 +1899,11 @@ impl DeskBackend {
     /// live opt-in gate, executing-broker validation, and partial-fill / race guards.
     pub async fn modify(&self, body: &Value) -> Result<Value, ApiError> {
         let (key, token, live) = self.check_trade(body, "modify_order", true)?;
+        if key.broker_id() == BrokerId::Ccxt {
+            // ccxt is read-only in P6-1: refuse before the live gate and never reach T-Invest.
+            let _ = (token, live);
+            return Err(self.ccxt_readonly_error("modify_order", true));
+        }
         if !live {
             self.manager.require_trade(Some(&key))?;
         }

@@ -34,6 +34,12 @@ pub enum FeedRoute {
         depth: i32,
         account_key: Option<String>,
     },
+    /// P6-1 review: unary BBO quote for a ccxt account (W-watch bid/ask, chart BBO).
+    Quote {
+        ticker: String,
+        venue: Option<String>,
+        account_key: Option<String>,
+    },
     InstrumentSearch {
         query: Option<String>,
         ticker: Option<String>,
@@ -119,6 +125,11 @@ pub fn classify_request(method: &str, target: &str) -> FeedRoute {
         ("GET" | "HEAD", "/api/candles") => FeedRoute::Candles {
             ticker: query_value(query, "ticker").unwrap_or_default(),
             interval: query_value(query, "interval").unwrap_or_else(|| "D".into()),
+            venue: query_value(query, "venue").filter(|v| !v.is_empty()),
+            account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),
+        },
+        ("GET" | "HEAD", "/api/quote") => FeedRoute::Quote {
+            ticker: query_value(query, "ticker").unwrap_or_default(),
             venue: query_value(query, "venue").filter(|v| !v.is_empty()),
             account_key: query_value(query, "accountKey").filter(|v| !v.is_empty()),
         },

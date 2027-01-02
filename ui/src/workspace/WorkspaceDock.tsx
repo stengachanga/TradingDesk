@@ -65,6 +65,8 @@ import {
 import { WORKSPACE_STORAGE_KEY } from "./persistence";
 import type { ApiErrorEnvelope } from "@/lib/errors";
 import type { LiveQuote } from "@/lib/quotes";
+import { mergeQuoteOverlay, useCcxtQuoteOverlay } from "@/lib/ccxt-quotes";
+import { useAccountState } from "@/lib/accounts";
 import {
   BlotterWidget,
   BrokerWidget,
@@ -508,10 +510,23 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
       };
     }, [acceptSeq, selfId]);
 
+    // P6-1 review: when a ccxt account is active, poll ccxt get_quote for watchlist
+    // rows on that exchange and the selected instruments, merged into the quote map.
+    const accounts = useAccountState();
+    const selectedInstruments = useMemo(
+      () => [...Object.values(links.channels), ...Object.values(links.local)],
+      [links],
+    );
+    const ccxtOverlay = useCcxtQuoteOverlay(accounts.activeKey, props.rows, selectedInstruments);
+    const quotes = useMemo(
+      () => mergeQuoteOverlay(props.quotes, ccxtOverlay.quotes),
+      [props.quotes, ccxtOverlay.quotes],
+    );
+
     const context = useMemo<WorkspaceContextValue>(
       () => ({
         rows: props.rows,
-        quotes: props.quotes,
+        quotes,
         feed: props.feed,
         feedError: props.feedError,
         liveTrading: props.liveTrading,
@@ -528,7 +543,7 @@ export const WorkspaceDock = forwardRef<WorkspaceHandle, Props>(
       }),
       [
         props.rows,
-        props.quotes,
+        quotes,
         props.feed,
         props.feedError,
         props.liveTrading,

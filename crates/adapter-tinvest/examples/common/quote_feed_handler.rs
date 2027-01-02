@@ -208,6 +208,20 @@ pub(crate) async fn handle(
             )
             .await
         }
+        FeedRoute::Quote {
+            ticker,
+            venue,
+            account_key,
+        } => {
+            write_quote(
+                &mut socket,
+                &backend,
+                &ticker,
+                venue.as_deref(),
+                account_key.as_deref(),
+            )
+            .await
+        }
         FeedRoute::Instrument {
             ticker,
             venue,
@@ -529,6 +543,36 @@ async fn write_orderbook(
         }
         Err(err) => {
             eprintln!("orderbook failed ({ticker}): {:?}", err.code);
+            write_api_error(socket, &err).await
+        }
+    }
+}
+
+/// P6-1 review: unary BBO quote. Only ccxt accounts are served here; the T-Invest
+/// watchlist keeps using the SSE hub.
+async fn write_quote(
+    socket: &mut tokio::net::TcpStream,
+    backend: &DeskBackend,
+    ticker: &str,
+    venue: Option<&str>,
+    account_key: Option<&str>,
+) -> Result<(), std::io::Error> {
+    if ticker.trim().is_empty() {
+        let err = ApiError::new(ErrorCode::InvalidArgument, "Не указан тикер для котировки.")
+            .with_detail("operation", "get_quote");
+        return write_api_error(socket, &err).await;
+    }
+    match backend.ccxt_market_route(account_key).await {
+        Ok(Some(adapter)) => {
+            respond(socket, backend.ccxt_quote(&adapter, ticker, venue).await).await
+        }
+        Err(err) => write_api_error(socket, &err).await,
+        Ok(None) => {
+            let err = ApiError::new(
+                ErrorCode::InvalidArgument,
+                "GET /api/quote обслуживает только accountKey подключения ccxt; котировки T-Invest приходят потоком /api/hub/stream.",
+            )
+            .with_detail("operation", "get_quote");
             write_api_error(socket, &err).await
         }
     }
