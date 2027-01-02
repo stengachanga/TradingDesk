@@ -92,3 +92,35 @@
 
 - **WHEN** активен счёт `ccxt-bin:ccxt:BINANCE` и в вочлист добавлена пара `BTC/USDT · BINANCE`
 - **THEN** строка вочлиста и BBO графика показывают bid/ask, полученные через `get_quote` ccxt
+
+### Requirement: Crypto limit-order dry-run for ccxt accounts
+
+Для счёта `ccxt` `preview_order` (`POST /api/preview` и MCP `preview_order`) SHALL выполнять dry-run лимитной заявки и SHALL NOT отправлять заявку на биржу. Количество MAY быть дробным (`qty` или `qtyLots`). Адаптер SHALL проверять количество и цену по правилам рынка ccxt: шаг количества, шаг цены, минимальное и максимальное количество, минимальную и максимальную цену, минимальную и максимальную сумму, активность рынка. Количество SHALL округляться вниз до шага количества; цена покупки SHALL округляться вниз, цена продажи — вверх до шага цены. Ответ SHALL содержать округлённые значения, сумму, оценку комиссии по ставке maker (или taker, если maker неизвестна) и список проверок с русскими сообщениями. Рыночная заявка для счёта `ccxt` SHALL возвращать `Unsupported`.
+
+#### Scenario: Fractional limit dry-run
+
+- **WHEN** для счёта `ccxt-bin:ccxt:BINANCE` вызывается preview с `qty: "0.00155"` и `price: "10000.005"` по рынку с шагом количества `0.0001` и шагом цены `0.01`
+- **THEN** ответ содержит `dryRun: true`, `qtyRounded: "0.0015"`, `priceRounded: "10000"`, сумму и оценку комиссии, и заявка никуда не отправляется
+
+#### Scenario: Market order on a ccxt account
+
+- **WHEN** preview или place для счёта ccxt указывает `orderType: "market"`
+- **THEN** возвращается `Unsupported` с сообщением, что доступны только лимитные заявки
+
+### Requirement: Crypto order placement stays disabled in P6-2
+
+В срезе P6-2 выставление и снятие заявок для счёта `ccxt` SHALL возвращать `LiveDisabled`, включая testnet и mainnet. Мост `scripts/ccxt-bridge.mjs` SHALL принимать только GET и SHALL слушать только `127.0.0.1`. Ключи API бирж SHALL NOT использоваться.
+
+#### Scenario: Place on a ccxt account
+
+- **WHEN** клиент вызывает place или cancel с `accountKey` счёта ccxt
+- **THEN** возвращается `LiveDisabled` с пояснением, что доступен только dry-run лимитной заявки
+
+### Requirement: W-ticket crypto mode
+
+Когда активен счёт `ccxt`, `W-ticket` SHALL показывать пару и площадку, поле «Количество» с дробным вводом и кнопку «Проверить (dry-run)», SHALL показывать результат dry-run (округление, сумма, оценка комиссии, проверки) и SHALL оставлять кнопку выставления недоступной.
+
+#### Scenario: Dry-run button on a ccxt account
+
+- **WHEN** активен счёт ccxt и пользователь нажимает «Проверить (dry-run)»
+- **THEN** тикет показывает результат проверки, а заявка не выставляется

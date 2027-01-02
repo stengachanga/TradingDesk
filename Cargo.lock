@@ -681,6 +681,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "rust_decimal",
  "rustls",
  "serde",
  "serde_json",

@@ -17,6 +17,7 @@ pub mod window_layout;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::ccxt::ccxt_market_unsupported;
 use desk_adapter_alor::{AlorAdapter, AlorOrderRow};
 use desk_adapter_ccxt::CcxtAdapter;
 use desk_adapter_finam::{FinamAdapter, FinamOrderRow};
@@ -1153,7 +1154,14 @@ impl DeskBackend {
             .unwrap_or("")
             .to_string();
         let side = parse_side(body.get("side"))?;
-        let qty_lots = parse_qty(body.get("qtyLots"))?;
+        // P6-2: ccxt quantities are fractional decimals and are parsed in ccxt_preview.
+        let ccxt_request = parse_account_key_value(body.get("accountKey"))?
+            .is_some_and(|k| k.broker_id() == BrokerId::Ccxt);
+        let qty_lots = if ccxt_request {
+            0
+        } else {
+            parse_qty(body.get("qtyLots"))?
+        };
         let price = body
             .get("price")
             .and_then(|v| v.as_str())
@@ -1180,6 +1188,9 @@ impl DeskBackend {
             .with_detail("orderType", order_type));
         }
         let (account_key, token) = self.preview_account(key.as_ref()).await?;
+        if order_type == "market" && account_key.broker_id() == BrokerId::Ccxt {
+            return Err(ccxt_market_unsupported());
+        }
         if order_type == "market" && account_key.broker_id() != BrokerId::Alor {
             return Err(ApiError::new(
                 ErrorCode::InvalidArgument,
@@ -1189,7 +1200,10 @@ impl DeskBackend {
             .with_detail("brokerId", account_key.broker_id().as_str()));
         }
         if account_key.broker_id() == BrokerId::Ccxt {
-            return Err(self.ccxt_readonly_error("preview_order", false));
+            let venue = body.get("venue").and_then(|v| v.as_str());
+            return self
+                .ccxt_preview(&account_key, &ticker, venue, side, body)
+                .await;
         }
         if account_key.broker_id() == BrokerId::Quik {
             let venue = body.get("venue").and_then(|v| v.as_str());
@@ -1512,6 +1526,20 @@ impl DeskBackend {
     /// Place on the explicit accountKey. Returns Ok(value) for success or preview failure body.
     pub async fn place(&self, body: &Value) -> Result<Value, ApiError> {
         let (key, token, live) = self.check_trade(body, "place_order", true)?;
+        // P6-2: ccxt placement is always refused with the explicit crypto message,
+        // before the generic live-gate error.
+        if key.broker_id() == BrokerId::Ccxt {
+            let requested_type = body
+                .get("orderType")
+                .and_then(|v| v.as_str())
+                .unwrap_or("limit")
+                .trim()
+                .to_ascii_lowercase();
+            if requested_type == "market" {
+                return Err(ccxt_market_unsupported());
+            }
+            return Err(self.ccxt_readonly_error("place_order", true));
+        }
         if !live {
             self.manager.require_trade(Some(&key))?;
         }
@@ -1539,6 +1567,9 @@ impl DeskBackend {
                 "orderType должен быть limit или market.",
             )
             .with_detail("orderType", order_type));
+        }
+        if order_type == "market" && key.broker_id() == BrokerId::Ccxt {
+            return Err(ccxt_market_unsupported());
         }
         if order_type == "market" && key.broker_id() != BrokerId::Alor {
             return Err(ApiError::new(
@@ -2139,6 +2170,10 @@ impl DeskBackend {
             .trim()
             .to_string();
         let (key, token, live) = self.check_trade(body, "cancel_order", false)?;
+        // P6-2: explicit ccxt refusal before the generic live-gate error.
+        if key.broker_id() == BrokerId::Ccxt {
+            return Err(self.ccxt_readonly_error("cancel_order", true));
+        }
         if !live {
             self.manager.require_trade(Some(&key))?;
         }
@@ -2147,6 +2182,9 @@ impl DeskBackend {
                 ApiError::new(ErrorCode::InvalidArgument, "Не указан orderId.")
                     .with_detail("field", "orderId"),
             );
+        }
+        if key.broker_id() == BrokerId::Ccxt {
+            return Err(self.ccxt_readonly_error("cancel_order", true));
         }
         before(&order_id);
         if key.broker_id() == BrokerId::Ccxt {

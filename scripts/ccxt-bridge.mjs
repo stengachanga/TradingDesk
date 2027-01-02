@@ -156,6 +156,59 @@ export function findExactMarket(loaded, symbol, venue) {
   return null;
 }
 
+/** Decimal string from a ccxt numeric field, or null. */
+function decimalOrNull(v) {
+  if (v == null || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  let s = String(v);
+  if (/e/i.test(s)) {
+    s = n.toFixed(18).replace(/0+$/, "").replace(/\.$/, "");
+  }
+  return s;
+}
+
+/**
+ * Step for a ccxt precision value. precisionMode: 2 = DECIMAL_PLACES, 4 = TICK_SIZE
+ * (default), 3 = SIGNIFICANT_DIGITS (no fixed step -> null).
+ */
+export function stepFromPrecision(precision, mode) {
+  if (typeof precision !== "number" || !Number.isFinite(precision) || precision < 0) return null;
+  if (mode === 3) return null;
+  if (mode === 2 || (mode == null && Number.isInteger(precision) && precision > 0 && precision >= 1)) {
+    if (!Number.isInteger(precision) || precision > 18) return null;
+    return precision === 0 ? "1" : "0." + "0".repeat(precision - 1) + "1";
+  }
+  return decimalOrNull(precision);
+}
+
+/** Trading rules of one spot market for dry-run validation (P6-2). */
+export function marketRules(m, venue, ex) {
+  const mode = ex && typeof ex.precisionMode === "number" ? ex.precisionMode : null;
+  const limits = m.limits || {};
+  const amount = limits.amount || {};
+  const price = limits.price || {};
+  const cost = limits.cost || {};
+  const sym = String(m.symbol).toUpperCase();
+  return {
+    symbol: sym,
+    venue,
+    base: String(m.base || sym.split("/")[0] || "").toUpperCase(),
+    quote: String(m.quote || sym.split("/")[1] || "USDT").toUpperCase(),
+    active: m.active !== false,
+    amountStep: stepFromPrecision(m.precision && m.precision.amount, mode),
+    priceStep: stepFromPrecision(m.precision && m.precision.price, mode),
+    minAmount: decimalOrNull(amount.min),
+    maxAmount: decimalOrNull(amount.max),
+    minPrice: decimalOrNull(price.min),
+    maxPrice: decimalOrNull(price.max),
+    minCost: decimalOrNull(cost.min),
+    maxCost: decimalOrNull(cost.max),
+    taker: decimalOrNull(m.taker != null ? m.taker : ex && ex.fees && ex.fees.trading && ex.fees.trading.taker),
+    maker: decimalOrNull(m.maker != null ? m.maker : ex && ex.fees && ex.fees.trading && ex.fees.trading.maker),
+  };
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     if (req.method !== "GET") {
@@ -190,7 +243,9 @@ const server = http.createServer(async (req, res) => {
       if (!market) {
         return sendJson(res, 404, { error: "Криптопара " + exact + " на бирже " + venue + " не найдена." });
       }
-      return sendJson(res, 200, { market });
+      // P6-2: trading rules (steps, limits, fees) for the dry-run preview.
+      const raw = (loaded && (loaded[exact] || Object.values(loaded).find((m) => m && String(m.symbol).toUpperCase() === exact))) || null;
+      return sendJson(res, 200, { market: raw ? { ...market, rules: marketRules(raw, venue, ex) } : market });
     }
 
     const symbol = (url.searchParams.get("symbol") || "").trim().toUpperCase();

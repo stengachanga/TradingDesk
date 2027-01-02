@@ -11,6 +11,7 @@ description = "Crypto market-data adapter via local ccxt HTTP bridge (P6-1): BTC
 desk-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rust_decimal = { version = "1.43", default-features = false }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
 # Same transport as desk-adapter-alor / desk-adapter-finam: hyper + hyper-rustls (ring).
 # No reqwest: it pulls rustls-platform-verifier -> webpki-root-certs (CDLA-Permissive-2.0).

@@ -26,6 +26,24 @@ type PreviewResponse = {
   currency?: string | null;
   commission?: string | null;
   commissionNote?: string | null;
+  /** P6-2 crypto dry-run fields (ccxt accounts). */
+  price?: string;
+  crypto?: boolean;
+  ticker?: string;
+  venue?: string;
+  qty?: string;
+  qtyRounded?: string;
+  priceRounded?: string;
+  rounded?: boolean;
+  estimatedFee?: string | null;
+  feeRate?: string | null;
+  feeRole?: string | null;
+  feeCurrency?: string | null;
+  amountStep?: string | null;
+  minAmount?: string | null;
+  minCost?: string | null;
+  checks?: Array<{ code: string; ok: boolean; message: string }>;
+  placementNote?: string | null;
   accountKey?: string | null;
   brokerId?: string | null;
   mode?: string | null;
@@ -41,6 +59,8 @@ type OrderTicketProps = {
   onOrderPlaced?: () => void;
   priceHint?: { price: string; nonce: number } | null;
   qtyHint?: { qtyLots: string; nonce: number } | null;
+  /** Instrument venue; sent as venue for the ccxt crypto dry-run. */
+  venue?: string | null;
 };
 
 type PreviewKey = string;
@@ -73,6 +93,7 @@ export function OrderTicket({
   onOrderPlaced,
   priceHint,
   qtyHint,
+  venue,
 }: OrderTicketProps) {
   const [side, setSide] = useState<OrderSide>("buy");
   const [qtyLots, setQtyLots] = useState("1");
@@ -87,6 +108,7 @@ export function OrderTicket({
   const accountState = useAccountState();
   const account = activeAccount(accountState);
   const accountKey = account?.accountKey ?? null;
+  const crypto = account?.brokerId === "ccxt";
   const [previewBinding, setPreviewBinding] = useState<{
     accountKey?: string | null;
     brokerId?: string | null;
@@ -142,10 +164,12 @@ export function OrderTicket({
   const previewOk =
     result?.ok === true && checkedKey === currentKey && accountKey !== null && bindingMatches;
   const accountLive = account?.liveTrading ?? liveTrading;
-  const canPlace = accountLive && previewOk && !pending;
+  const canPlace = !crypto && accountLive && previewOk && !pending;
   const sideLabel = side === "buy" ? "покупку" : "продажу";
 
-  const placeHint = !accountKey
+  const placeHint = crypto
+    ? "Крипто-заявки ccxt в P6-2 не выставляются: доступен только dry-run лимитной заявки."
+    : !accountKey
     ? "Выберите конкретный счёт в верхней панели: place и cancel требуют accountKey."
     : !accountLive
     ? "«Выставить» недоступно: live песочницы выключен. Нужен quote_feed с TINVEST_SANDBOX_LIVE=1."
@@ -166,7 +190,9 @@ export function OrderTicket({
         body: JSON.stringify({
           ticker,
           side,
-          qtyLots: Number(qtyLots),
+          ...(crypto
+            ? { qty: qtyLots.trim().replace(",", "."), orderType: "limit", ...(venue ? { venue } : {}) }
+            : { qtyLots: Number(qtyLots) }),
           price: effectivePrice,
           ...(accountKey ? { accountKey } : {}),
         }),
@@ -409,11 +435,12 @@ export function OrderTicket({
           </div>
         </div>
         <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
-          Лоты
+          {crypto ? "Количество" : "Лоты"}
           <input
             value={qtyLots}
             onChange={(event) => setQtyLots(event.target.value)}
-            inputMode="numeric"
+            inputMode={crypto ? "decimal" : "numeric"}
+            data-testid="ticket-qty"
             className="h-8 w-20 rounded-sm border border-[var(--color-line)] bg-[var(--color-panel)] px-2 font-mono text-[13px] text-[var(--color-text)]"
           />
         </label>
@@ -432,7 +459,7 @@ export function OrderTicket({
           title="Проверить заявку (Enter)"
           className="h-8 rounded-sm bg-[var(--color-panel-2)] px-3 font-medium text-[var(--color-text)] disabled:opacity-50"
         >
-          Проверить
+          {crypto ? "Проверить (dry-run)" : "Проверить"}
         </button>
         <button
           type="button"
@@ -454,6 +481,17 @@ export function OrderTicket({
               : "Выставить продажу"}
         </button>
       </div>
+      {crypto && (
+        <p
+          data-testid="ticket-crypto-note"
+          className="text-[11px] leading-snug text-[var(--color-muted)]"
+        >
+          Крипто-счёт ccxt: {ticker}
+          {venue ? " · " + venue : ""}. Только лимитная заявка, количество дробное.
+          «Проверить (dry-run)» сверяет шаг количества и цены, минимальное количество и
+          сумму и оценивает комиссию. Выставление и снятие крипто-заявок выключены.
+        </p>
+      )}
       <p
         id="place-hint"
         className="text-[11px] leading-snug text-[var(--color-muted)]"
@@ -493,7 +531,41 @@ export function OrderTicket({
           {placed}
         </p>
       )}
-      {result && (
+      {result && crypto && (
+        <div
+          data-testid="ticket-crypto-preview"
+          className="flex flex-col gap-1 font-mono text-[11px] leading-snug text-[var(--color-muted)]"
+        >
+          <p className={result.ok ? "text-[var(--color-bid)]" : "text-[var(--color-ask)]"}>
+            {result.ok ? "Dry-run прошёл" : "Dry-run не прошёл"}: {result.ticker ?? ticker} ·{" "}
+            {result.venue ?? venue ?? ""} · {side === "buy" ? "покупка" : "продажа"}
+          </p>
+          <p>
+            Количество {result.qtyRounded || "—"}
+            {result.qty && result.qtyRounded && result.qty !== result.qtyRounded ? " (введено " + result.qty + ")" : ""}
+            , цена {result.priceRounded || "—"}
+            {result.price && result.priceRounded && result.price !== result.priceRounded ? " (введено " + result.price + ")" : ""}
+            , сумма {result.notional ?? "—"} {result.currency ?? ""}
+          </p>
+          <p>
+            {result.estimatedFee
+              ? "Оценка комиссии (" + (result.feeRole ?? "maker") + ", ставка " + (result.feeRate ?? "—") + "): " + result.estimatedFee + " " + (result.feeCurrency ?? result.currency ?? "")
+              : (result.commissionNote ?? "Комиссия неизвестна.")}
+            {result.amountStep ? " · шаг количества " + result.amountStep : ""}
+            {result.priceStep ? " · шаг цены " + result.priceStep : ""}
+            {result.minCost ? " · мин. сумма " + result.minCost : ""}
+          </p>
+          <ul data-testid="ticket-crypto-checks" className="flex flex-col">
+            {(result.checks ?? []).map((c) => (
+              <li key={c.code} className={c.ok ? "" : "text-[var(--color-ask)]"}>
+                {c.ok ? "✓" : "✗"} {c.message}
+              </li>
+            ))}
+          </ul>
+          <p>Заявка не отправлена. {result.placementNote ?? ""}</p>
+        </div>
+      )}
+      {result && !crypto && (
         <p className="font-mono text-[11px] leading-snug text-[var(--color-muted)]">
           {(result.issues ?? []).length > 0
             ? result

@@ -13,6 +13,9 @@
 //! bridge (default `http://127.0.0.1:3931`, script `scripts/ccxt-bridge.mjs`) or an
 //! explicit `https://` bridge URL configured on the connection.
 
+mod orders;
+pub use orders::{preview_crypto_limit, CcxtMarketRules, CryptoCheck, CryptoOrderPreview};
+
 use std::fmt;
 use std::time::Duration;
 
@@ -361,6 +364,39 @@ impl CcxtAdapter {
             );
         }
         Ok(body)
+    }
+
+    /// P6-2: trading rules (steps, min/max amount and cost, maker/taker fees) of one spot market.
+    pub async fn market_rules(
+        &self,
+        ticker: &str,
+        venue: Option<&str>,
+    ) -> Result<CcxtMarketRules, ApiError> {
+        self.ensure_venue_matches(venue, "preview_order")?;
+        let target = normalize_crypto_symbol(ticker);
+        let _ = CanonicalInstrumentKey::ticker_venue(&target, &self.venue)?;
+        let path = format!(
+            "/v1/exchanges/{}/market?symbol={}",
+            url_encode(&self.exchange),
+            url_encode(&target)
+        );
+        let payload = self.get_json(&path, "preview_order").await.map_err(|err| {
+            if err.code == ErrorCode::NotFound {
+                ccxt_error(
+                    ErrorCode::NotFound,
+                    format!("Криптопара {target} на бирже {} не найдена.", self.venue),
+                    "preview_order",
+                )
+            } else {
+                err
+            }
+        })?;
+        let item = payload.get("market").unwrap_or(&payload);
+        let mut rules = CcxtMarketRules::from_market_json(item);
+        if rules.symbol.is_empty() {
+            rules.symbol = target;
+        }
+        Ok(rules)
     }
 
     fn parse_instrument(&self, item: &Value) -> Option<Instrument> {

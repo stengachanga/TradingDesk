@@ -272,3 +272,14 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | Карточка по точному символу и чужой `venue` моста | `crates/adapter-ccxt/tests/ccxt_adapter.rs` | `get_instrument` находит `BTC/USDT` независимо от порядка поиска; строка с `venue: "MOEX"` отбрасывается |
 | Изменение заявки на счёте ccxt | `crates/backend/tests/ccxt_backend.rs` | `preview_modify` → `AdapterUnavailable`, `modify` → `LiveDisabled`, без обращения к T-Invest |
 | Bid/ask ccxt в `W-watch` и BBO графика | `ui/src/lib/ccxt-quotes.test.ts`, `GET /api/quote` | При активном счёте ccxt строки вочлиста и выбранный инструмент получают bid/ask опросом `/api/quote` раз в 3 с (не больше 20 инструментов), результат попадает в общую карту котировок |
+
+### Срез P6-2 — крипто-ордера (`limit` + dry-run)
+
+| Проверка | Где | Ожидание |
+| --- | --- | --- |
+| Правила рынка моста | `scripts/ccxt-bridge.test.mjs` | Шаг из точности (десятичные знаки или тик), лимиты и ставки maker/taker отдаются строками; significant digits дают `null` |
+| Валидация и округление | `crates/adapter-ccxt/src/orders.rs` | Дробное количество округляется вниз до шага, цена покупки вниз, продажи вверх; сумма ниже `minCost` даёт непройденную проверку с русским текстом |
+| Правила рынка адаптера | `crates/adapter-ccxt/tests/ccxt_adapter.rs` | `market_rules` читает `market.rules`; неизвестная пара и чужая площадка — `NotFound` |
+| Dry-run backend | `crates/backend/tests/ccxt_backend.rs` | `preview` для ccxt: `dryRun: true`, округление, сумма, комиссия maker; `market` — `Unsupported` |
+| Выставление и снятие | `crates/backend/tests/ccxt_backend.rs` | `place` и `cancel` для ccxt — `LiveDisabled` (testnet и mainnet выключены) |
+| W-ticket, крипто-режим | `scripts/ui-e2e-p62.test.mjs` | Для счёта ccxt поле «Количество», кнопка «Проверить (dry-run)», результат с округлением, суммой, комиссией и проверками; «Выставить» недоступно |

@@ -380,6 +380,7 @@ export function ChartPane({
       {showTicket && (
       <OrderTicket
         ticker={instrument.ticker}
+        venue={instrument.venue}
         quote={quote}
         liveTrading={liveTrading}
         onOrderPlaced={onOrderPlaced}
