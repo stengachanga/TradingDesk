@@ -67,6 +67,7 @@ impl DeskBackend {
             .map(|a| a.account_key.account_id().to_string())
             .collect();
         self.manager.register_accounts(connection_id, &ids);
+        let sandbox_trading = adapter.sandbox_trading().await;
         let mut rows = Vec::new();
         for account in accounts {
             let key = account.account_key.clone();
@@ -80,6 +81,10 @@ impl DeskBackend {
                 obj.insert("liveTrading".into(), json!(self.manager.live_allowed(&key)));
                 obj.insert("readOnly".into(), json!(false));
                 obj.insert("testnet".into(), json!(true));
+                obj.insert("sandboxTrading".into(), json!(sandbox_trading));
+                if sandbox_trading == Some(false) {
+                    obj.insert("readOnly".into(), json!(true));
+                }
                 obj.insert("exchange".into(), json!(adapter.exchange()));
                 obj.insert("venue".into(), json!(adapter.venue()));
             }
@@ -324,7 +329,12 @@ impl DeskBackend {
             "lot": 1,
             "checks": checks,
             "issues": issues,
-            "placementNote": "Тестовая сеть биржи (ccxt sandbox). Выставление и снятие доступны только при включённом live-переключателе подключения; mainnet запрещён.",
+            "placementNote": if rules.sandbox_trading == Some(false) {
+                "Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run"
+            } else {
+                "Тестовая сеть биржи (ccxt sandbox). Выставление и снятие доступны только при включённом live-переключателе подключения; mainnet запрещён."
+            },
+            "sandboxTrading": rules.sandbox_trading,
             "testnet": true,
             "accountKey": account_key.to_canonical_string(),
             "brokerId": binding.broker_id,
@@ -402,6 +412,13 @@ impl DeskBackend {
             self.manager.require_trade(Some(key))?;
         }
         let preview = self.ccxt_preview(key, ticker, venue, side, body).await?;
+        if preview.get("sandboxTrading").and_then(Value::as_bool) == Some(false) {
+            return Err(ApiError::new(
+                ErrorCode::Unsupported,
+                "Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run",
+            )
+            .with_detail("brokerId", "ccxt"));
+        }
         if preview.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return Ok(preview);
         }

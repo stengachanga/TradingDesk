@@ -2,6 +2,12 @@
 // Fixture markets are Kraken-like and use no prices (market metadata only).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { spawn } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { once } from "node:events";
 import {
   checkBridgeSecurity,
   collectSecrets,
@@ -249,5 +255,79 @@ describe("ccxt bridge P6-2b testnet security, sandbox enforcement and redaction"
     assert.equal(row.status, "new");
     assert.equal(row.cancellable, true);
     assert.equal(row.testnet, true);
+  });
+});
+
+
+describe("ccxt bridge sandbox capability discovery", () => {
+  it("reports sandboxTrading without keys and keeps Kraken market data available", async (t) => {
+    const tmp = mkdtempSync(path.join(tmpdir(), "ccxt-capability-"));
+    let child = null;
+    t.after(async () => {
+      if (child && child.exitCode === null) {
+        const exited = once(child, "exit");
+        child.kill();
+        await exited;
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    });
+    const scripts = path.join(tmp, "scripts");
+    const pkg = path.join(tmp, "node_modules", "ccxt");
+    mkdirSync(scripts, { recursive: true });
+    mkdirSync(pkg, { recursive: true });
+    copyFileSync(new URL("./ccxt-bridge.mjs", import.meta.url), path.join(scripts, "ccxt-bridge.mjs"));
+    writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ type: "module", exports: "./index.js" }));
+    writeFileSync(path.join(pkg, "index.js"), [
+      "class Exchange {",
+      " constructor() { this.urls = { api: 'https://mainnet.invalid' }; }",
+      " setSandboxMode(flag) { if (flag !== true) throw new Error('mainnet forbidden'); this.urls.api = this.urls.test; }",
+      " async loadMarkets() { return { 'BTC/USDT': { symbol: 'BTC/USDT', base: 'BTC', quote: 'USDT', spot: true, active: true, precision: { price: 0.01, amount: 0.0001 } } }; }",
+      " async fetchTicker() { return { bid: 100, ask: 101, last: 100.5, datetime: '2027-01-02T00:00:00Z' }; }",
+      "}",
+      "class Sandbox extends Exchange { constructor() { super(); this.urls.test = 'https://testnet.invalid'; } }",
+      "class NoMethod extends Exchange { constructor() { super(); this.urls.test = 'https://testnet.invalid'; this.setSandboxMode = undefined; } }",
+      "export default { binance: Sandbox, bybit: Sandbox, okx: Sandbox, kraken: Exchange, nomethod: NoMethod };"
+    ].join("\n"));
+    const probe = net.createServer();
+    probe.listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+
+    const env = { ...process.env, CCXT_BRIDGE_PORT: String(port) };
+    for (const k of Object.keys(env)) {
+      if (k.startsWith("CCXT_TESTNET_") || k === "CCXT_BRIDGE_TOKEN") delete env[k];
+    }
+    child = spawn(process.execPath, [path.join(scripts, "ccxt-bridge.mjs")], {
+      env, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("bridge start timeout: " + output)), 10000);
+      child.stdout.on("data", (d) => {
+        output += String(d);
+        if (output.includes("listening on")) { clearTimeout(timer); resolve(); }
+      });
+      child.stderr.on("data", (d) => { output += String(d); });
+      child.once("exit", (code) => { clearTimeout(timer); reject(new Error("bridge exited " + code + ": " + output)); });
+    });
+    const base = "http://127.0.0.1:" + port + "/v1/exchanges/";
+    const get = async (exchange, resource) => {
+      const r = await fetch(base + exchange + "/" + resource);
+      assert.equal(r.status, 200);
+      return r.json();
+    };
+    for (const [exchange, expected] of [
+      ["binance", true], ["bybit", true], ["okx", true], ["kraken", false], ["nomethod", false],
+    ]) {
+      assert.equal((await get(exchange, "capabilities")).sandboxTrading, expected);
+      assert.equal((await get(exchange, "markets?query=BTC")).sandboxTrading, expected);
+      const market = await get(exchange, "market?symbol=BTC%2FUSDT");
+      assert.equal(market.sandboxTrading, expected);
+      assert.equal(market.market.sandboxTrading, expected);
+      assert.equal(market.market.symbol, "BTC/USDT");
+    }
+    await get("kraken", "ticker?symbol=BTC%2FUSDT");
+    assert.equal((await fetch(base + "unknown/capabilities")).status, 404);
   });
 });

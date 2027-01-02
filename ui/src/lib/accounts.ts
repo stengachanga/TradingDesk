@@ -13,6 +13,8 @@ export type AccountChoice = {
   name: string;
   mode: "sandbox" | "live" | string;
   liveTrading: boolean;
+  /** ccxt only: false when the exchange has no testnet; null/absent when unknown. */
+  sandboxTrading?: boolean | null;
 };
 
 export type ConnectionInfo = {
@@ -100,6 +102,7 @@ export async function refreshAccounts(): Promise<void> {
         brokerId?: string;
         mode?: string;
         liveTrading?: boolean;
+        sandboxTrading?: boolean | null;
       }>;
     };
     const connBody = (await connResp.json()) as { items?: ConnectionInfo[] };
@@ -113,6 +116,9 @@ export async function refreshAccounts(): Promise<void> {
         name: a.name || a.accountId,
         mode: a.mode ?? "sandbox",
         liveTrading: Boolean(a.liveTrading),
+        ...(typeof a.sandboxTrading === "boolean" || a.brokerId === "ccxt"
+          ? { sandboxTrading: typeof a.sandboxTrading === "boolean" ? a.sandboxTrading : null }
+          : {}),
       }));
     let activeKey = state.loaded ? state.activeKey : readStored();
     if (activeKey && !accounts.some((a) => a.accountKey === activeKey)) {

@@ -295,3 +295,11 @@ node scripts/live-check.mjs   # только вручную, в торговые
 | Принудительный `setSandboxMode(true)` | `scripts/ccxt-bridge.test.mjs`, `crates/adapter-ccxt/tests/ccxt_adapter.rs` | Биржа без sandbox URL отклоняется с HTTP 501 (`Unsupported`); mainnet недоступен |
 | Адаптер и backend: place / list / cancel / gate | `crates/adapter-ccxt/tests/ccxt_adapter.rs`, `crates/backend/tests/ccxt_backend.rs` | При live OFF → `LiveDisabled`; при live ON → dry-run округление, выставление на mock testnet, отображение в `orders()`, снятие `cancel()`; `market` → `Unsupported`; `mode: "live"` → `PermissionDenied` |
 | UI: «ТЕСТОВАЯ СЕТЬ», W-ticket → блоттер → отмена | `scripts/ui-e2e-p62b.test.mjs`, `ui/src/lib/order-modify.test.ts` | Бейдж «ТЕСТОВАЯ СЕТЬ» в тикете и блоттере, дробное количество `0/0.0015`, `Изменить` честно недоступно, `Отменить` передаёт `ticker` |
+
+### P6-2b — биржи без тестовой сети
+
+| Проверка | Где | Ожидание |
+| --- | --- | --- |
+| Флаг `sandboxTrading` моста | `scripts/ccxt-bridge.test.mjs` | Без ключей: Binance, Bybit, OKX — `true`; Kraken — `false`; рыночные данные Kraken доступны |
+| Счёт, dry-run и отказ выставления | `crates/backend/tests/ccxt_backend.rs` | Флаг передаётся в счета; dry-run Kraken успешен; выставление → `LiveDisabled` при live OFF и `Unsupported` при live ON |
+| Уведомление в W-ticket и W-connections | `ui/src/lib/ccxt-sandbox.test.ts`, `scripts/ui-e2e-p62b.test.mjs` | Для Kraken заранее показывается «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run»; выставление неактивно даже после успешного dry-run при live ON |

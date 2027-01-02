@@ -143,3 +143,12 @@
 
 - **WHEN** активен счёт `ccxt` в `W-ticket`
 - **THEN** отображается бейдж «ТЕСТОВАЯ СЕТЬ», кнопка «Проверить (dry-run)» показывает округление и проверки, а выставление доступно только после успешного dry-run при включённом live opt-in
+
+### Requirement: Sandbox trading capability is shown before placing an order
+
+Мост SHALL сообщать `sandboxTrading` (true/false) через `GET /v1/exchanges/<биржа>/capabilities`, а также в ответах markets и market, без использования ключей и без сетевых запросов для определения этой возможности. Backend SHALL передавать этот флаг в счёт ccxt и в ответ dry-run; если флаг определить нельзя, SHALL возвращаться `null` без удаления счёта. При `sandboxTrading: false` интерфейс `W-ticket` и `W-connections` SHALL сразу показывать «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run», кнопка выставления SHALL быть неактивна, а рыночные данные и dry-run SHALL продолжать работать.
+
+#### Scenario: Kraken account without a sandbox
+
+- **WHEN** пользователь открывает подключение Kraken, у которого в установленной версии ccxt нет sandbox URL
+- **THEN** счёт возвращает `sandboxTrading: false`, тикет и подключения сразу показывают уведомление, выставление отключено, а dry-run остаётся доступным

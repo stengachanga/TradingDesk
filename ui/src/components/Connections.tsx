@@ -13,6 +13,7 @@ import {
   useAccountState,
 } from "@/lib/accounts";
 import { notifyBrokerConnected, requestMarketDataNotice } from "@/lib/market-data-notice";
+import { CCXT_NO_SANDBOX_MESSAGE, isCcxtSandboxUnavailable } from "@/lib/ccxt-sandbox";
 
 /** W-connections: named broker connections, token status and per-connection live opt-in. */
 export function Connections() {
@@ -108,6 +109,17 @@ export function Connections() {
                 <span className="ml-1 font-mono text-[10px] text-[var(--color-muted)]">
                   {c.connectionId}
                 </span>
+                {c.brokerId === "ccxt" &&
+                  state.accounts.some(
+                    (a) => a.connectionId === c.connectionId && isCcxtSandboxUnavailable(a),
+                  ) && (
+                    <p
+                      data-testid="ccxt-connection-no-sandbox"
+                      className="mt-0.5 max-w-xs whitespace-normal text-[10px] leading-snug text-[var(--color-ask)]"
+                    >
+                      {CCXT_NO_SANDBOX_MESSAGE}
+                    </p>
+                  )}
               </td>
               <td className="px-2 py-1">{brokerLabel(c.brokerId)}</td>
               <td className="px-2 py-1 uppercase">
@@ -126,7 +138,14 @@ export function Connections() {
               <td className="px-2 py-1">
                 <button
                   type="button"
-                  disabled={pending}
+                  disabled={
+                    pending ||
+                    (c.brokerId === "ccxt" &&
+                      !c.liveEnabled &&
+                      state.accounts.some(
+                        (a) => a.connectionId === c.connectionId && isCcxtSandboxUnavailable(a),
+                      ))
+                  }
                   aria-pressed={c.liveEnabled}
                   className={
                     c.liveTrading

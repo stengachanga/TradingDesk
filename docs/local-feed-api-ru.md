@@ -615,7 +615,7 @@ V2-5: `/api/accounts` включает счета подключений Фин�
 ## Подключение `ccxt` (P6-1, read-only)
 
 - `POST /api/connections` принимает `brokerId: "ccxt"`, `mode: "sandbox"`, необязательный `clientId` (биржа ccxt: `binance`, `bybit`, `okx`, `kraken`, по умолчанию `binance`; `MOEX`/`SPBX` запрещены) и необязательный `endpoint` (URL локального моста, по умолчанию `http://127.0.0.1:3931`). Токен не требуется.
-- `GET /api/accounts` возвращает read-only счёт `<connectionId>:ccxt:<VENUE>` (`liveTrading: false`, `readOnly: true`).
+- `GET /api/accounts` возвращает счёт `<connectionId>:ccxt:<VENUE>` с флагом `sandboxTrading`; `liveTrading` включается отдельно для подключения (P6-2b). Если у биржи нет тестовой сети, `readOnly: true`.
 - При передаче `accountKey=<connectionId>:ccxt:<VENUE>` маршруты `/api/instruments/search`, `/api/instrument`, `/api/orderbook`, `/api/candles` и `/api/quote` обслуживаются адаптером `desk-adapter-ccxt` через локальный мост `node scripts/ccxt-bridge.mjs` (использует публичные unauthenticated методы `ccxt` (MIT), установленного пользователем отдельно).
 - Канонический ключ криптопары — `tv:BTC/USDT@BINANCE`; с `MOEX` он не склеивается (`venue=MOEX` возвращает `NotFound`).
 - Поиск `/api/instruments/search` ранжирует выдачу моста: сначала точный символ, затем пары, у которых базовый актив равен запросу (`BTC` → `BTC/USDT`, `BTC/USD`, `BTC/USDC`, затем другие котируемые активы), затем остальные совпадения; обрезка по `limit` выполняется после ранжирования. Поэтому `BTC` с `limit=20` на Kraken возвращает `BTC/USDT`.
@@ -633,3 +633,9 @@ V2-5: `/api/accounts` включает счета подключений Фин�
   - `POST /api/place` и `POST /api/cancel` защищены стандартным per-connection live opt-in (`POST /api/connections/live`, по умолчанию выключен → `LiveDisabled`). Перед выставлением всегда выполняется dry-run P6-2 и на биржу уходят округлённые `qtyRounded` и `priceRounded`. Дробное количество передаётся в `qty` (или `qtyLots`). Рыночные заявки возвращают `Unsupported`, изменение заявок (`modify`) не поддерживается.
   - Ключи API тестовой сети задаются только переменными окружения процесса моста (`CCXT_TESTNET_<EXCHANGE>_API_KEY`, `CCXT_TESTNET_<EXCHANGE>_SECRET`, опционально `_PASSWORD`), не принимаются по HTTP, не логируются и маскируются как `[REDACTED]` в любых ошибках.
   - Защита моста (`127.0.0.1` only): проверка loopback `Host` (защита от DNS-rebinding), запрет браузерных `Origin`/`Referer` на POST (CSRF), обязательный заголовок `X-TradingDesk-Bridge: 1` и опциональный общий локальный секрет `CCXT_BRIDGE_TOKEN` (`X-TradingDesk-Bridge-Token`).
+
+### Поддержка тестовой сети у биржи ccxt
+
+`GET /v1/exchanges/<биржа>/capabilities` локального моста возвращает `{ "exchange": "kraken", "venue": "KRAKEN", "sandboxTrading": false }`. Мост не использует ключи и не обращается к бирже для этой проверки. Тот же флаг `sandboxTrading` (true/false) есть в ответах `/v1/exchanges/<биржа>/markets` и `/market` (а также внутри `market`), в счетах ccxt `GET /api/accounts` и в ответе dry-run `POST /api/preview`. Флаг не зависит от наличия ключей. Если мост недоступен или это старая версия моста, backend возвращает `sandboxTrading: null`, а список счетов остаётся доступным.
+
+В ccxt 4.6.0 `sandboxTrading: true` у `binance`, `bybit` и `okx`, `false` у `kraken` (полный список — в README). При `false` в `W-ticket` и `W-connections` показывается «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run», кнопка выставления неактивна, dry-run работает; backend отклоняет выставление с `Unsupported` (при выключенном live opt-in по-прежнему `LiveDisabled`).

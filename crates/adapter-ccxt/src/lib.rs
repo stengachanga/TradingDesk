@@ -428,6 +428,19 @@ impl CcxtAdapter {
         Ok(body)
     }
 
+    /// Local bridge capability of this exchange. None means unknown (bridge unavailable or older).
+    pub async fn sandbox_trading(&self) -> Option<bool> {
+        let path = format!("/v1/exchanges/{}/capabilities", url_encode(&self.exchange));
+        let payload = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.get_json(&path, "list_accounts"),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        payload.get("sandboxTrading").and_then(Value::as_bool)
+    }
+
     /// P6-2: trading rules (steps, min/max amount and cost, maker/taker fees) of one spot market.
     pub async fn market_rules(
         &self,
@@ -455,6 +468,9 @@ impl CcxtAdapter {
         })?;
         let item = payload.get("market").unwrap_or(&payload);
         let mut rules = CcxtMarketRules::from_market_json(item);
+        if rules.sandbox_trading.is_none() {
+            rules.sandbox_trading = payload.get("sandboxTrading").and_then(Value::as_bool);
+        }
         if rules.symbol.is_empty() {
             rules.symbol = target;
         }
@@ -592,6 +608,13 @@ impl CcxtAdapter {
                 } else {
                     reason
                 },
+                "place_order",
+            ));
+        }
+        if rules.sandbox_trading == Some(false) {
+            return Err(ccxt_error(
+                ErrorCode::Unsupported,
+                "Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run",
                 "place_order",
             ));
         }

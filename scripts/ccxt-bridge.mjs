@@ -143,6 +143,11 @@ export function hasSandboxUrl(instance) {
   return false;
 }
 
+/** Local capability check: no credentials and no exchange network requests. */
+export function supportsSandboxTrading(instance) {
+  return typeof instance?.setSandboxMode === "function" && hasSandboxUrl(instance);
+}
+
 /**
  * Instantiates a ccxt exchange strictly in sandbox/testnet mode.
  * Mainnet is structurally impossible: setSandboxMode(true) is unconditional and
@@ -643,11 +648,22 @@ const server = http.createServer(async (req, res) => {
     const ex = await getExchange(exchangeId);
     const venue = normalizeExchangeId(exchangeId).toUpperCase();
 
+    if (resource === "capabilities") {
+      return sendJson(res, 200, {
+        exchange: normalizeExchangeId(exchangeId),
+        venue,
+        sandboxTrading: supportsSandboxTrading(ex),
+      });
+    }
+
     if (resource === "markets") {
       const q = (url.searchParams.get("query") || "").trim().toUpperCase();
       const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit") || 25)));
       const loaded = await ex.loadMarkets();
-      return sendJson(res, 200, { markets: searchMarkets(loaded, q, limit, venue) });
+      return sendJson(res, 200, {
+        markets: searchMarkets(loaded, q, limit, venue),
+        sandboxTrading: supportsSandboxTrading(ex),
+      });
     }
 
     if (resource === "market") {
@@ -661,7 +677,13 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { error: "Криптопара " + exact + " на бирже " + venue + " не найдена." });
       }
       const raw = (loaded && (loaded[exact] || Object.values(loaded).find((m) => m && String(m.symbol).toUpperCase() === exact))) || null;
-      return sendJson(res, 200, { market: raw ? { ...market, rules: marketRules(raw, venue, ex) } : market });
+      return sendJson(res, 200, {
+        market: {
+          ...(raw ? { ...market, rules: marketRules(raw, venue, ex) } : market),
+          sandboxTrading: supportsSandboxTrading(ex),
+        },
+        sandboxTrading: supportsSandboxTrading(ex),
+      });
     }
 
     const symbol = (url.searchParams.get("symbol") || "").trim().toUpperCase();

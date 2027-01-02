@@ -211,3 +211,16 @@ node scripts/ccxt-bridge.mjs
 ```
 
 В интерфейсе: добавьте подключение «Крипта (ccxt)» в `W-connections`, при необходимости включите `live` именно для этого подключения (бейдж «ТЕСТОВАЯ СЕТЬ»), выберите криптопару, проверьте заявку кнопкой «Проверить (dry-run)» и выставьте лимитную заявку в тестовую сеть.
+
+### Какие биржи поддерживают заявки в тестовой сети
+
+| Биржа (id ccxt) | Лимитные заявки в тестовой сети |
+| --- | --- |
+| Binance (`binance`) | Да |
+| Bybit (`bybit`) | Да |
+| OKX (`okx`) | Да |
+| Kraken (`kraken`) | Нет — только рыночные данные и dry-run |
+
+Таблица проверена локально, без обращений к биржам, для ccxt 4.6.0. Мост определяет возможность по установленной версии ccxt: у биржи должен быть адрес тестовой сети (`urls.test`) и метод `setSandboxMode`. Поэтому список может отличаться в другой версии ccxt. Если тестовой сети нет, `W-ticket` и `W-connections` сразу показывают «Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run», а кнопка выставления неактивна; рыночные данные и dry-run продолжают работать.
+
+В ccxt 4.6.0 тестовый режим доступен у следующих бирж, поддерживаемых мостом: `alpaca`, `apex`, `bequant`, `binance`, `binancecoinm`, `binanceus`, `binanceusdm`, `bingx`, `bitso`, `blofin`, `btse`, `bullish`, `bybit`, `bybiteu`, `bybitid`, `cryptocom`, `delta`, `deribit`, `derive`, `dydx`, `extended`, `fmfwio`, `gate`, `gateeu`, `gemini`, `grvt`, `hashkey`, `hitbtc`, `hollaex`, `hyperliquid`, `kalshi`, `lighter`, `modetrade`, `myokx`, `nado`, `ndax`, `okx`, `okxus`, `pacifica`, `paradex`, `phemex`, `poloniex`, `weex`, `woo`, `woofipro`, `zebpay`. Это означает только наличие тестового адреса в ccxt; реальные заявки не проверялись, и часть бирж ориентирована на другие рынки, кроме спотовых. Тестового режима нет, например, у `kraken`, `coinbase`, `kucoin` и `bitget`.

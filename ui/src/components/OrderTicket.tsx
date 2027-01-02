@@ -10,6 +10,7 @@ import {
 import { formatPrice, type LiveQuote } from "@/lib/quotes";
 import { cn } from "@/lib/utils";
 import { activeAccount, brokerLabel, useAccountState } from "@/lib/accounts";
+import { CCXT_NO_SANDBOX_MESSAGE, isCcxtSandboxUnavailable } from "@/lib/ccxt-sandbox";
 import { ccxtVenueMismatch, createLatestRequest, type LatestRequestSequence } from "@/lib/latest-request";
 
 export type OrderSide = "buy" | "sell";
@@ -45,6 +46,7 @@ type PreviewResponse = {
   minCost?: string | null;
   checks?: Array<{ code: string; ok: boolean; message: string }>;
   placementNote?: string | null;
+  sandboxTrading?: boolean | null;
   accountKey?: string | null;
   brokerId?: string | null;
   mode?: string | null;
@@ -165,10 +167,16 @@ export function OrderTicket({
   const previewOk =
     result?.ok === true && checkedKey === currentKey && accountKey !== null && bindingMatches;
   const accountLive = account?.liveTrading ?? liveTrading;
-  const canPlace = accountLive && previewOk && !pending;
+  const sandboxUnavailable = isCcxtSandboxUnavailable(
+    account,
+    bindingMatches ? result?.sandboxTrading : null,
+  );
+  const canPlace = accountLive && previewOk && !pending && !sandboxUnavailable;
   const sideLabel = side === "buy" ? "покупку" : "продажу";
 
-  const placeHint = crypto
+  const placeHint = sandboxUnavailable
+    ? CCXT_NO_SANDBOX_MESSAGE
+    : crypto
     ? !accountLive
       ? "Выставление в тестовую сеть (ccxt sandbox) выключено: включите live у подключения в «Подключениях». Доступен dry-run."
       : !previewOk
@@ -458,6 +466,14 @@ export function OrderTicket({
           <span className="text-[var(--color-muted)]">не выбран (Все счета)</span>
         )}
       </div>
+      {sandboxUnavailable && (
+        <p
+          data-testid="ticket-no-sandbox"
+          className="shrink-0 text-[11px] leading-snug text-[var(--color-ask)]"
+        >
+          {CCXT_NO_SANDBOX_MESSAGE}
+        </p>
+      )}
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1 text-[10px] uppercase tracking-wider text-[var(--color-muted)]">
           <span>Сторона</span>
@@ -595,10 +611,12 @@ export function OrderTicket({
           data-testid="ticket-crypto-note"
           className={result ? "sr-only" : "text-[11px] leading-snug text-[var(--color-muted)]"}
         >
-          Крипто-счёт ccxt (ТЕСТОВАЯ СЕТЬ): {ticker}
+          {sandboxUnavailable ? "Крипто-счёт ccxt" : "Крипто-счёт ccxt (ТЕСТОВАЯ СЕТЬ)"}: {ticker}
           {venue ? " · " + venue : ""}. Только лимитная заявка, количество дробное.
-          «Проверить (dry-run)» сверяет шаг, лимиты и комиссию; выставление работает только
-          в тестовой сети биржи (ccxt sandbox) при включённом live подключения, mainnet запрещён.
+          «Проверить (dry-run)» сверяет шаг, лимиты и комиссию;{" "}
+          {sandboxUnavailable
+            ? "выставление заявок на этой бирже недоступно."
+            : "выставление работает только в тестовой сети биржи (ccxt sandbox) при включённом live подключения, mainnet запрещён."}
         </p>
       )}
       <p

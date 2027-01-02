@@ -37,7 +37,35 @@ async fn start_simple_mock_ccxt() -> (String, oneshot::Sender<()>) {
                             .split_once("\r\n\r\n")
                             .and_then(|(_, b)| serde_json::from_str(b.trim()).ok())
                             .unwrap_or_else(|| json!({}));
-                        let (status, body) = if target.contains("/markets") {
+                        let (status, body) = if target.ends_with("/capabilities") {
+                            ("200 OK", json!({ "sandboxTrading": !target.contains("/kraken/") }))
+                        } else if target.contains("/kraken/market?") {
+                            ("200 OK", json!({
+                                "market": {
+                                    "symbol": "BTC/USDT",
+                                    "venue": "KRAKEN",
+                                    "name": "Bitcoin / Tether (KRAKEN)",
+                                    "quote": "USDT",
+                                    "active": true,
+                                    "sandboxTrading": false,
+                                    "rules": {
+                                        "symbol": "BTC/USDT",
+                                        "venue": "KRAKEN",
+                                        "base": "BTC",
+                                        "quote": "USDT",
+                                        "active": true,
+                                        "amountStep": "0.0001",
+                                        "priceStep": "0.01",
+                                        "minAmount": "0.0001",
+                                        "minCost": "5",
+                                        "maker": "0.0008"
+                                    }
+                                },
+                                "sandboxTrading": false
+                            }))
+                        } else if target.contains("/kraken/testnet/orders") {
+                            ("500 Internal Server Error", json!({ "error": "Kraken order endpoint must not be called" }))
+                        } else if target.contains("/markets") {
                             ("200 OK", json!({
                                 "markets": [{
                                     "symbol": "BTC/USDT",
@@ -566,4 +594,98 @@ async fn ccxt_testnet_place_list_cancel_with_live_opt_in() {
         .await
         .unwrap();
     assert!(after["items"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ccxt_accounts_report_sandbox_capability_and_kraken_keeps_dry_run() {
+    let (mock_url, _shutdown) = start_simple_mock_ccxt().await;
+    let backend = DeskBackend::in_memory(false);
+    for exchange in ["binance", "bybit", "okx", "kraken"] {
+        backend
+            .manager
+            .add(NewConnection {
+                connection_id: format!("ccxt-{exchange}"),
+                broker_id: Some("ccxt".into()),
+                mode: Some("sandbox".into()),
+                label: Some(exchange.into()),
+                token: None,
+                client_id: Some(exchange.into()),
+                endpoint: Some(mock_url.clone()),
+                auth_endpoint: None,
+                dll_path: None,
+            })
+            .unwrap();
+    }
+    let accounts = backend.accounts().await.unwrap();
+    let rows = accounts["items"].as_array().unwrap();
+    for (exchange, expected) in [
+        ("binance", true),
+        ("bybit", true),
+        ("okx", true),
+        ("kraken", false),
+    ] {
+        let row = rows
+            .iter()
+            .find(|a| a["connectionId"] == format!("ccxt-{exchange}"))
+            .unwrap_or_else(|| panic!("missing {exchange}: {accounts}"));
+        assert_eq!(row["sandboxTrading"], expected, "{row}");
+    }
+
+    // Fictional prices only.
+    let order = json!({
+        "accountKey": "ccxt-kraken:ccxt:KRAKEN",
+        "ticker": "BTC/USDT",
+        "venue": "KRAKEN",
+        "side": "buy",
+        "qty": "0.00155",
+        "price": "10000.005"
+    });
+    let preview = backend.preview(&order).await.unwrap();
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert_eq!(preview["dryRun"], true);
+    assert_eq!(preview["sandboxTrading"], false);
+    assert_eq!(preview["qtyRounded"], "0.0015");
+    assert_eq!(
+        preview["placementNote"],
+        "Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run"
+    );
+
+    let disabled = backend.place(&order).await.unwrap_err();
+    assert_eq!(disabled.code, ErrorCode::LiveDisabled);
+    backend.manager.set_live("ccxt-kraken", true, None).unwrap();
+    let refused = backend.place(&order).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Unsupported);
+    assert!(refused
+        .message
+        .contains("Тестовая сеть у этой биржи недоступна"));
+
+    let unsupported = desk_adapter_ccxt::CcxtAdapter::new(
+        desk_core::ConnectionId::parse("ccxt-kraken").unwrap(),
+        "kraken",
+        Some(&mock_url),
+    )
+    .unwrap();
+    unsupported.set_live_opt_in(true);
+    let key = AccountKey::parse("ccxt-kraken:ccxt:KRAKEN").unwrap();
+    let err = unsupported
+        .place_testnet_limit(
+            &key,
+            "BTC/USDT",
+            Some("KRAKEN"),
+            desk_core::Side::Buy,
+            "0.0015",
+            "10000",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unsupported);
+
+    let unreachable = desk_adapter_ccxt::CcxtAdapter::new(
+        desk_core::ConnectionId::parse("ccxt-down").unwrap(),
+        "binance",
+        Some("http://127.0.0.1:1"),
+    )
+    .unwrap();
+    assert_eq!(unreachable.sandbox_trading().await, None);
 }

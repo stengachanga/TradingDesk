@@ -134,6 +134,7 @@ function readDevToolsActivePort(userDataDir) {
 function startMockAppServer() {
   const state = {
     liveTrading: false,
+    showKraken: false,
     orders: [],
     calls: { preview: 0, place: 0, modifyPreview: 0, modify: 0, cancel: 0 },
     lastPreview: null,
@@ -196,6 +197,56 @@ function startMockAppServer() {
           ],
         });
       }
+      if (state.showKraken) {
+        if (pathname === "/api/connections") {
+          return sendJson(200, {
+            items: [
+              { connectionId: "ccxt-kraken", brokerId: "ccxt", mode: "sandbox", label: "Kraken ccxt", isDefault: false,
+                tokenConfigured: false, tokenSource: null, liveEnabled: false, liveTrading: false, status: "ok" },
+              { connectionId: "ccxt-bin", brokerId: "ccxt", mode: "sandbox", label: "Binance ccxt", isDefault: false,
+                tokenConfigured: false, tokenSource: null, liveEnabled: true, liveTrading: true, status: "ok" },
+            ],
+          });
+        }
+        if (pathname === "/api/accounts") {
+          return sendJson(200, {
+            items: [
+              { accountId: "KRAKEN", accountKey: "ccxt-kraken:ccxt:KRAKEN", connectionId: "ccxt-kraken", brokerId: "ccxt",
+                name: "Kraken (ccxt)", kind: "crypto", status: "active", mode: "sandbox", liveTrading: state.liveTrading,
+                testnet: true, sandboxTrading: false },
+              { accountId: "BINANCE", accountKey: "ccxt-bin:ccxt:BINANCE", connectionId: "ccxt-bin", brokerId: "ccxt",
+                name: "Binance (ccxt)", kind: "crypto", status: "active", mode: "sandbox", liveTrading: true,
+                testnet: true, sandboxTrading: true },
+            ],
+            errors: [],
+          });
+        }
+        if (pathname === "/api/instrument" && url.searchParams.get("accountKey") === "ccxt-kraken:ccxt:KRAKEN") {
+          return sendJson(200, {
+            ticker: url.searchParams.get("ticker"), venue: "KRAKEN", name: "Demo crypto", kind: "crypto",
+            currency: "USDT", lot: 1, priceStep: "0.01", tradingStatus: "trading", apiTradeAvailable: true,
+          });
+        }
+        if (pathname === "/api/instruments/search" && url.searchParams.get("q") === "BTC") {
+          return sendJson(200, {
+            items: [{ ticker: "BTC/USDT", venue: "KRAKEN", name: "Demo crypto BTC/USDT", kind: "crypto", lot: 1 }],
+          });
+        }
+        if (pathname === "/api/preview" && body.accountKey === "ccxt-kraken:ccxt:KRAKEN") {
+          state.calls.preview += 1;
+          state.lastPreview = body;
+          return sendJson(200, {
+            ok: true, dryRun: true, side: body.side ?? "buy", orderType: "limit",
+            ticker: "BTC/USDT", venue: "KRAKEN", qty: body.qty, qtyRounded: "0.0015",
+            price: body.price, priceRounded: "10000", notional: "15", currency: "USDT",
+            estimatedFee: "0.012", feeCurrency: "USDT", checks: [], issues: [],
+            accountKey: "ccxt-kraken:ccxt:KRAKEN", brokerId: "ccxt", mode: "sandbox",
+            liveTrading: state.liveTrading, testnet: true, sandboxTrading: false,
+            placementNote: "Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run",
+          });
+        }
+      }
+
       if (pathname === "/api/connections") {
         return sendJson(200, {
           items: [
@@ -240,6 +291,7 @@ function startMockAppServer() {
               mode: "sandbox",
               liveTrading: state.liveTrading,
               testnet: true,
+              sandboxTrading: true,
             },
             {
               accountId: "mock-acc-1",
@@ -890,6 +942,47 @@ describe("P6-2b UI headless E2E crypto testnet place -> blotter -> cancel", () =
       assert.equal(state.calls.cancel, 1);
       assert.equal(state.lastCancel.orderId, "TN-E2E-1");
       assert.equal(state.lastCancel.ticker, "BTC/USDT");
+      // Kraken has no sandbox: show the limitation up front and keep dry-run available.
+      assert.equal(await cdp.evalJs('Boolean(document.querySelector("[data-testid=ticket-no-sandbox]"))'), false);
+      state.showKraken = true;
+      state.liveTrading = true;
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: "try { localStorage.setItem('tradingdesk.activeAccount.v1', 'ccxt-kraken:ccxt:KRAKEN'); } catch {}",
+      });
+      await cdp.send("Page.reload");
+      await cdp.waitFor('Boolean(document.querySelector("[data-testid=ticket-no-sandbox]"))', "Kraken no-sandbox notice");
+      const noSandbox = "Тестовая сеть у этой биржи недоступна — только рыночные данные и dry-run";
+      assert.equal(await cdp.evalJs('document.querySelector("[data-testid=ticket-no-sandbox]").textContent'), noSandbox);
+      const krakenPlaceDisabled = () => cdp.evalJs("[...document.querySelectorAll('[data-testid=order-ticket] button')].find((b) => b.textContent.includes('Выставить')).disabled");
+      assert.equal(await krakenPlaceDisabled(), true);
+
+      await cdp.evalJs("(() => { const input = document.querySelector('input[aria-label=\"Поиск инструмента\"]'); input.focus(); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(input, 'BTC'); input.dispatchEvent(new Event('input', { bubbles: true })); input.closest('form').requestSubmit(); })()");
+      await cdp.waitFor("Boolean(document.querySelector('[data-testid=instrument-search-results] li button'))", "Kraken search results");
+      await cdp.evalJs("document.querySelector('[data-testid=instrument-search-results] li button').click()");
+      await cdp.evalJs("(() => { const rows = [...document.querySelectorAll('tr, li, button, [role=row]')].filter((el) => el.textContent.includes('BTC/USDT') && el.textContent.includes('KRAKEN')); const row = rows.sort((a, b) => a.textContent.length - b.textContent.length)[0]; row?.click(); })()");
+      await cdp.waitFor("document.querySelector('[data-testid=ticket-crypto-note]').textContent.includes('BTC/USDT')", "Kraken pair selected", 5000);
+
+      await setInput('[data-testid="ticket-qty"]', "0.00155");
+      await cdp.evalJs("(() => { const inputs = [...document.querySelectorAll('[data-testid=order-ticket] input')]; inputs.find((i) => i.dataset.testid !== 'ticket-qty').setAttribute('data-testid', 'ticket-price'); })()");
+      await setInput('[data-testid="ticket-price"]', "10000.005");
+      await cdp.evalJs("[...document.querySelectorAll('[data-testid=order-ticket] button')].find((b) => b.textContent.includes('dry-run')).click()");
+      await cdp.waitFor("document.querySelector('[data-testid=ticket-crypto-preview]')?.textContent.includes('Dry-run прошёл')", "Kraken dry-run result");
+      assert.equal(state.lastPreview.accountKey, "ccxt-kraken:ccxt:KRAKEN");
+      assert.equal(await krakenPlaceDisabled(), true, "Kraken place stays disabled after successful dry-run with live ON");
+      assert.equal(await cdp.evalJs('Boolean(document.querySelector("[data-testid=ticket-no-sandbox]"))'), true);
+      assert.equal(state.calls.place, 1);
+
+      await cdp.evalJs("document.querySelector('[data-testid=add-widget]').click()");
+      await cdp.waitFor("Boolean(document.querySelector('[data-widget-id=W-connections]'))", "widget menu");
+      await cdp.evalJs("document.querySelector('[data-widget-id=W-connections]').click()");
+      await cdp.waitFor("Boolean(document.querySelector('[data-testid=ccxt-connection-no-sandbox]'))", "Kraken notice in connections");
+      const notices = await cdp.evalJs("[...document.querySelectorAll('[data-testid=ccxt-connection-no-sandbox]')].map((el) => ({ text: el.textContent, row: el.closest('tr').textContent, liveDisabled: el.closest('tr').querySelector('button[aria-pressed]').disabled }))");
+      assert.equal(notices.length, 1);
+      assert.equal(notices[0].text, noSandbox);
+      assert.match(notices[0].row, /Kraken/);
+      assert.equal(notices[0].liveDisabled, true);
+      const binanceLiveDisabled = await cdp.evalJs("[...document.querySelectorAll('tr')].find((tr) => tr.textContent.includes('Binance ccxt')).querySelector('button[aria-pressed]').disabled");
+      assert.equal(binanceLiveDisabled, false);
     };
     const journey = runJourney();
     journey.catch(() => {});

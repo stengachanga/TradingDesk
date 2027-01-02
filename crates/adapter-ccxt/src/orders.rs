@@ -24,6 +24,8 @@ pub struct CcxtMarketRules {
     pub max_cost: Option<Decimal>,
     pub taker: Option<Decimal>,
     pub maker: Option<Decimal>,
+    /// Whether the exchange declares a ccxt sandbox. None for an older bridge.
+    pub sandbox_trading: Option<bool>,
 }
 
 /// One check of the dry-run.
@@ -126,6 +128,10 @@ impl CcxtMarketRules {
             max_cost: dec(rules.get("maxCost")),
             taker: dec(rules.get("taker")),
             maker: dec(rules.get("maker")),
+            sandbox_trading: market
+                .get("sandboxTrading")
+                .or_else(|| rules.get("sandboxTrading"))
+                .and_then(Value::as_bool),
         }
     }
 }
@@ -482,6 +488,7 @@ mod tests {
             max_cost: None,
             taker: d("0.001"),
             maker: d("0.0008"),
+            sandbox_trading: None,
         }
     }
 
