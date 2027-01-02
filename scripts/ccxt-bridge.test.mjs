@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -298,7 +298,11 @@ describe("ccxt bridge sandbox capability discovery", () => {
     for (const k of Object.keys(env)) {
       if (k.startsWith("CCXT_TESTNET_") || k === "CCXT_BRIDGE_TOKEN") delete env[k];
     }
-    child = spawn(process.execPath, [path.join(scripts, "ccxt-bridge.mjs")], {
+    // Reproduce macOS temporary directories, where /var is a symlink to /private/var.
+    // A junction does not require administrator privileges on Windows.
+    const linkedScripts = path.join(tmp, "linked-scripts");
+    symlinkSync(scripts, linkedScripts, process.platform === "win32" ? "junction" : "dir");
+    child = spawn(process.execPath, [path.join(linkedScripts, "ccxt-bridge.mjs")], {
       env, stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
