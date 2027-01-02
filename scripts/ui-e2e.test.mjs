@@ -16,6 +16,9 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "ui", "dist");
+const CDP_LAUNCH_TIMEOUT_MS = 30_000;
+const CDP_CALL_TIMEOUT_MS = 15_000;
+const E2E_TIMEOUT_MS = 90_000;
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -37,6 +40,95 @@ function findBrowser() {
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   ].filter(Boolean);
   return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  promise.catch(() => {});
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function drainStream(stream) {
+  if (!stream) return;
+  stream.on("data", () => {});
+  stream.on("error", () => {});
+}
+
+function killBrowserProcess(proc) {
+  if (!proc?.pid) return;
+  try {
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+      return;
+    }
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+    } catch {
+      proc.kill("SIGKILL");
+    }
+  } catch {
+    try {
+      proc.kill("SIGKILL");
+    } catch {}
+  }
+}
+
+async function waitForExit(proc, ms = 2000) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  let timer;
+  try {
+    await Promise.race([
+      new Promise((resolve) => proc.once("exit", resolve)),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function removeTempDir(dir) {
+  if (!dir) return;
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  } catch (err) {
+    console.error(`UI e2e: failed to remove temp dir ${dir}:`, err);
+  }
+}
+
+async function closeServer(server) {
+  if (!server) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 2000);
+    try {
+      server.closeAllConnections?.();
+    } catch {}
+    server.close(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+function readDevToolsActivePort(userDataDir) {
+  try {
+    const raw = readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8");
+    const [portLine, pathLine] = raw.split(/\r?\n/);
+    const port = portLine?.trim();
+    const wsPath = pathLine?.trim();
+    if (port && /^\d+$/.test(port) && wsPath?.startsWith("/")) {
+      return `ws://127.0.0.1:${port}${wsPath}`;
+    }
+  } catch {}
+  return null;
 }
 
 function startMockAppServer() {
@@ -312,114 +404,212 @@ function startMockAppServer() {
   });
 }
 
-async function launchCdp(browserBin, url) {
-  const userDataDir = mkdtempSync(path.join(tmpdir(), "desk-e2e-"));
-  const proc = spawn(
-    browserBin,
-    [
-      "--headless=new",
-      "--no-sandbox",
-      "--disable-gpu",
-      "--disable-dev-shm-usage",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${userDataDir}`,
-      "--window-size=1440,900",
-      url,
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
+async function waitForCdpEndpoint(proc, userDataDir, timeoutMs) {
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    let output = "";
 
-  const wsUrl = await new Promise((resolve, reject) => {
-    let stderr = "";
-    const timer = setTimeout(() => reject(new Error(`Chrome CDP timeout: ${stderr}`)), 15000);
-    proc.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
-      if (m) {
+    const finish = (err, wsUrl) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(poll);
+      proc.stdout?.off("data", onData);
+      proc.stderr?.off("data", onData);
+      proc.off("exit", onExit);
+      proc.off("error", onError);
+      drainStream(proc.stdout);
+      drainStream(proc.stderr);
+      if (err) reject(err);
+      else resolve(wsUrl);
+    };
+
+    const tryDiscover = () => {
+      const fromOutput = /DevTools listening on (ws:\/\/[^\s]+)/.exec(output);
+      if (fromOutput) return fromOutput[1];
+      return readDevToolsActivePort(userDataDir);
+    };
+
+    const onData = (chunk) => {
+      output += chunk.toString();
+      const wsUrl = tryDiscover();
+      if (wsUrl) finish(null, wsUrl);
+    };
+    const onExit = (code) => finish(new Error(`Chrome exited early (${code}): ${output}`));
+    const onError = (err) => finish(err instanceof Error ? err : new Error(String(err)));
+
+    const timer = setTimeout(() => finish(new Error(`Chrome CDP timeout: ${output}`)), timeoutMs);
+    const poll = setInterval(() => {
+      const wsUrl = tryDiscover();
+      if (wsUrl) finish(null, wsUrl);
+    }, 50);
+
+    proc.stdout?.on("data", onData);
+    proc.stderr?.on("data", onData);
+    proc.on("exit", onExit);
+    proc.on("error", onError);
+    if (proc.exitCode !== null) onExit(proc.exitCode);
+    else {
+      const already = tryDiscover();
+      if (already) finish(null, already);
+    }
+  });
+}
+
+async function closeBrowserSession(session) {
+  if (!session || session.closed) return;
+  session.closed = true;
+  for (const { reject, timer } of session.pending?.values() ?? []) {
+    clearTimeout(timer);
+    reject(new Error("CDP session closed"));
+  }
+  session.pending?.clear();
+  try {
+    session.ws?.close();
+  } catch {}
+  killBrowserProcess(session.proc);
+  await waitForExit(session.proc);
+  try {
+    session.proc?.stdout?.destroy();
+    session.proc?.stderr?.destroy();
+  } catch {}
+  removeTempDir(session.userDataDir);
+}
+
+async function launchCdp(browserBin, url) {
+  const session = {
+    userDataDir: mkdtempSync(path.join(tmpdir(), "desk-e2e-")),
+    proc: null,
+    ws: null,
+    pending: new Map(),
+    closed: false,
+  };
+
+  try {
+    session.proc = spawn(
+      browserBin,
+      [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-debugging-port=0",
+        `--user-data-dir=${session.userDataDir}`,
+        "--window-size=1440,900",
+        url,
+      ],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      },
+    );
+
+    const wsUrl = await waitForCdpEndpoint(session.proc, session.userDataDir, CDP_LAUNCH_TIMEOUT_MS);
+    const base = wsUrl.replace(/^ws:\/\/([^/]+)\/.*/, "http://$1");
+    let pageWsUrl = null;
+    for (let i = 0; i < 50; i++) {
+      try {
+        const targets = await (await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
+        const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+        if (page) {
+          pageWsUrl = page.webSocketDebuggerUrl;
+          break;
+        }
+      } catch {}
+      await sleep(100);
+    }
+    assert.ok(pageWsUrl, "CDP page target found");
+
+    session.ws = new WebSocket(pageWsUrl);
+    await withTimeout(
+      new Promise((resolve, reject) => {
+        session.ws.addEventListener("open", resolve, { once: true });
+        session.ws.addEventListener("error", reject, { once: true });
+      }),
+      10_000,
+      "CDP WebSocket open",
+    );
+
+    let seq = 0;
+    session.ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(String(event.data));
+      if (msg.id && session.pending.has(msg.id)) {
+        const { resolve, reject, timer } = session.pending.get(msg.id);
+        session.pending.delete(msg.id);
         clearTimeout(timer);
-        resolve(m[1]);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
       }
     });
-    proc.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited early (${code}): ${stderr}`));
+    session.ws.addEventListener("close", () => {
+      for (const { reject, timer } of session.pending.values()) {
+        clearTimeout(timer);
+        reject(new Error("CDP WebSocket closed"));
+      }
+      session.pending.clear();
     });
-  });
 
-  const base = wsUrl.replace(/^ws:\/\/([^/]+)\/.*/, "http://$1");
-  let pageWsUrl = null;
-  for (let i = 0; i < 40; i++) {
-    const targets = await (await fetch(`${base}/json/list`)).json();
-    const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-    if (page) {
-      pageWsUrl = page.webSocketDebuggerUrl;
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 100));
+    const send = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        if (session.closed) {
+          reject(new Error("CDP session closed"));
+          return;
+        }
+        const id = ++seq;
+        const timer = setTimeout(() => {
+          session.pending.delete(id);
+          reject(new Error(`CDP timeout: ${method}`));
+        }, CDP_CALL_TIMEOUT_MS);
+        session.pending.set(id, { resolve, reject, timer });
+        try {
+          session.ws.send(JSON.stringify({ id, method, params }));
+        } catch (err) {
+          clearTimeout(timer);
+          session.pending.delete(id);
+          reject(err);
+        }
+      });
+
+    const evalJs = async (expression) => {
+      const res = await send("Runtime.evaluate", {
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (res.exceptionDetails) {
+        throw new Error(res.exceptionDetails.text ?? "JS evaluation error");
+      }
+      return res.result?.value;
+    };
+
+    const waitFor = async (predicateJs, label, timeoutMs = 10000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const val = await evalJs(predicateJs);
+        if (val) return val;
+        await sleep(100);
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    await send("Runtime.enable");
+    return {
+      evalJs,
+      waitFor,
+      send,
+      close: () => closeBrowserSession(session),
+    };
+  } catch (err) {
+    await closeBrowserSession(session);
+    throw err;
   }
-  assert.ok(pageWsUrl, "CDP page target found");
-
-  const ws = new WebSocket(pageWsUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve, { once: true });
-    ws.addEventListener("error", reject, { once: true });
-  });
-
-  let seq = 0;
-  const pending = new Map();
-  ws.addEventListener("message", (event) => {
-    const msg = JSON.parse(String(event.data));
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(msg.error.message));
-      else resolve(msg.result);
-    }
-  });
-
-  const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const id = ++seq;
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-
-  const evalJs = async (expression) => {
-    const res = await send("Runtime.evaluate", {
-      expression,
-      returnByValue: true,
-      awaitPromise: true,
-    });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.text ?? "JS evaluation error");
-    }
-    return res.result?.value;
-  };
-
-  const waitFor = async (predicateJs, label, timeoutMs = 10000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const val = await evalJs(predicateJs);
-      if (val) return val;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    throw new Error(`Timed out waiting for: ${label}`);
-  };
-
-  const close = async () => {
-    try {
-      ws.close();
-    } catch {}
-    proc.kill("SIGKILL");
-    rmSync(userDataDir, { recursive: true, force: true });
-  };
-
-  await send("Runtime.enable");
-  return { evalJs, waitFor, send, close };
 }
 
 describe("R-4 UI headless E2E (Persona P1)", () => {
-  it("runs first launch -> market-data notice -> preview (live off) -> live place -> blotter cancel", async (t) => {
+  it("runs first launch -> market-data notice -> preview (live off) -> live place -> blotter cancel", { timeout: E2E_TIMEOUT_MS + 10_000 }, async (t) => {
     const browser = findBrowser();
     if (!browser) {
       t.skip("No Chromium/Chrome binary found on this machine");
@@ -427,9 +617,18 @@ describe("R-4 UI headless E2E (Persona P1)", () => {
     }
     assert.ok(existsSync(path.join(DIST, "index.html")), "Run npm run build:ui before test:e2e");
 
-    const { server, url, state } = await startMockAppServer();
-    const cdp = await launchCdp(browser, url);
-    try {
+    let server;
+    let cdp;
+    let overallTimer;
+    const overallTimeout = new Promise((_, reject) => {
+      overallTimer = setTimeout(() => reject(new Error(`UI e2e exceeded ${E2E_TIMEOUT_MS}ms`)), E2E_TIMEOUT_MS);
+    });
+
+    const runJourney = async () => {
+      const started = await startMockAppServer();
+      server = started.server;
+      const { url, state } = started;
+      cdp = await launchCdp(browser, url);
       // 1. First launch shows Russian market-data notice
       await cdp.waitFor(
         `Boolean(document.querySelector('[data-testid="market-data-notice"]'))`,
@@ -561,9 +760,24 @@ describe("R-4 UI headless E2E (Persona P1)", () => {
       })()`);
       await cdp.waitFor(`document.body.textContent.toLowerCase().includes('снята')`, "order cancelled in blotter");
       assert.equal(state.calls.cancel, 1, "POST /api/cancel called once");
+    };
+
+    const journey = runJourney();
+    journey.catch(() => {});
+    try {
+      await Promise.race([journey, overallTimeout]);
     } finally {
-      await cdp.close();
-      server.close();
+      clearTimeout(overallTimer);
+      try {
+        await cdp?.close();
+      } catch (err) {
+        console.error("UI e2e: browser cleanup failed:", err);
+      }
+      try {
+        await closeServer(server);
+      } catch (err) {
+        console.error("UI e2e: server cleanup failed:", err);
+      }
     }
   });
 });

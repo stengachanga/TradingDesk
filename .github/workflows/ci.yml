@@ -35,6 +35,7 @@ jobs:
   check:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -64,4 +65,5 @@ jobs:
         run: npm run test:ui
       - name: UI headless E2E (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 5
         run: npm run test:e2e
